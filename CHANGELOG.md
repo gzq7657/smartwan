@@ -30,17 +30,28 @@
   但日志证明它在 `make package/…/compile` 结束时已被 `rm -rf` 删掉——
   拿它当硬判据同样会把正确构建判成失败。
 
-**修复 3：`CONFIG_USE_APK` 被 kconfig 算回 y（真 bug：ipk 的 job 产出 apk）**
+**修复 3：`CONFIG_USE_APK` 被 SDK 在每次 make 前重算回 y（真 bug：ipk 的 job 产出 apk）**
 
 - 原写法「先 `make defconfig`，再 `sed` 关掉 `CONFIG_USE_APK`，再 `make olddefconfig`」
   会把开关**算回默认 y**。实证：探针日志里 `本次构建目标格式：ipk` 之后立刻是
   `CONFIG_USE_APK=y`，产物是 `smartwan-1.0.4-r1.apk`（301KB）。也就是说
-  `fmt=ipk` 的组合一直在白跑，产出的还是 apk — 对 Kwrt 这类 opkg 固件没有意义。
-- 改为**先写种子 `.config` 再 `make defconfig`**，并在 defconfig 后**断言**
-  包格式与请求一致（不一致直接 `::error::` 退出，不再白跑 15 分钟）。
-  同时关掉 `CONFIG_BUILDBOT`（它 `select ALL_NONSHARED → ALL_KMODS`，
-  而且「编完就删构建目录」）：这才是 `CONFIG_ALL_KMODS` 关不掉、构建被拖到
-  15 分钟的真正原因。
+  `fmt=ipk` 的组合一直在白跑，产出的还是 apk —— 对 Kwrt 这类 opkg 固件没有意义。
+- 真正的根因在 `include/toplevel.mk`（25.12.6 原文）：
+  ```make
+  ifeq ($(SDK),1)
+  %::
+  	@+$(PREP_MK) $(NO_TRACE_MAKE) -r -s prereq
+  	@./scripts/config/conf $(KCONF_FLAGS) --defconfig=.config Config.in   # 每次 make 前重算
+  	@+$(ULIMIT_FIX) $(SUBMAKE) -r $@
+  ```
+  SDK 模式下**每次 make 都会按 kconfig 默认值把 `.config` 重算一遍**，
+  手改的开关一律作废；往 `.config` 里「预置种子」（`# CONFIG_X is not set`）也不被
+  `--defconfig` 采信（试过，仍是 y）。
+- 现在的做法：`make defconfig` 拿基线 → **把那行重算命令打成 shell no-op**
+  （打不上就 `::error::` 直接失败，绝不产出格式不对的包）→ 再手改 `.config`
+  （关 `USE_APK`/`ALL_KMODS`/`ALL_NONSHARED`/`ALL`/`BUILDBOT`）→ 断言格式 → 编译。
+  `BUILDBOT` 那个开关同时是「编整套内核模块」与「编完删构建目录」的来源，
+  关掉后构建应从 ~15 分钟回到 ~5 分钟。
 
 **产物校验现在的口径（可靠且真防回归）**
 

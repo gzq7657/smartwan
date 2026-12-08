@@ -80,40 +80,70 @@ tail -n 3 feeds.conf.default
 ./scripts/feeds install smartwan luci-app-smartwan
 
 # ---------------------------------------------------------------------------
-# 3) .config 种子 + defconfig
+# 3) defconfig + 关掉不需要的开关
 #
-# ★ 顺序很关键：**先把要关的开关写进种子 .config，再 make defconfig**。
-#   反过来（先 defconfig，再用 sed 改，再 olddefconfig）会被 kconfig 按默认值
-#   算回去 —— 实测 `CONFIG_USE_APK` 就这样被改回 y，导致 fmt=ipk 的 job 实际
-#   产出了 .apk；`CONFIG_ALL_KMODS` 同理被改回 y，于是顺带编整套内核模块
-#   （把 5 分钟的构建拖成 15 分钟）。
+# ★★ 关键坑（实测，别再用别的写法）：
+#    SDK 模式的 include/toplevel.mk 里有一条 match-anything 规则，**每次 make 之前**
+#    都会跑：
+#        ./scripts/config/conf $(KCONF_FLAGS) --defconfig=.config Config.in
+#    也就是把 .config 按 kconfig 默认值重算一遍。于是：
+#      * 先 make defconfig、再 sed 关 CONFIG_USE_APK → 下一次 make 立刻被打回 y，
+#        fmt=ipk 的 job 实际产出 .apk（白跑，还产出假产物）；
+#      * 同理 CONFIG_ALL_KMODS/BUILDBOT 被打回 y → 顺带编整套内核模块（+10 分钟）。
+#    往 .config 里“预置种子”也没用（`# CONFIG_X is not set` 在 --defconfig 模式下不被采信）。
 #
-#   BUILDBOT：SDK 的 defconfig 会默认打开它，而它 select ALL_NONSHARED → ALL_KMODS，
-#   还会「编完就删构建目录」。全关掉，只编我们要的两个包。
+#    所以：先 `make defconfig` 拿到基线，再**把那行重算命令打成 shell no-op**，
+#    然后手改 .config —— 手改的设置才能活到构建完成。
+#    补丁打不上（版本差异）就直接失败，绝不产出格式不对的包。
 # ---------------------------------------------------------------------------
-echo "== 生成 .config 种子（先写设置再 defconfig，顺序不能反）"
-{
-	echo "# CONFIG_BUILDBOT is not set"
-	echo "# CONFIG_ALL is not set"
-	echo "# CONFIG_ALL_NONSHARED is not set"
-	echo "# CONFIG_ALL_KMODS is not set"
-	# 25.12 仍保留 opkg 路径（CLEAN_IPKG depends on !USE_APK），
-	# 关掉 USE_APK 就走 opkg，产出 .ipk（Kwrt 等自制固件用 opkg）。
-	if [ "$FMT" = "ipk" ]; then
-		echo "# CONFIG_USE_APK is not set"
-	fi
-} >.config
-
+echo "== defconfig（生成基线 .config）"
 make defconfig
+
+echo "== 冻结 .config（阻止 SDK 在每次 make 前重算它）"
+if grep -q -- '--defconfig=.config Config.in' include/toplevel.mk 2>/dev/null; then
+	sed -i \
+		's|@\./scripts/config/conf \$(KCONF_FLAGS) --defconfig=\.config Config\.in|: # SW_PATCHED_no_config_regen|' \
+		include/toplevel.mk
+	if ! grep -q 'SW_PATCHED_no_config_regen' include/toplevel.mk; then
+		echo "::error::SDK 的 include/toplevel.mk 补丁没打上（上游写法变了？）"
+		echo "::error::拒绝继续：否则手改的 CONFIG_USE_APK 会被重算回 y，产出格式错误的包"
+		exit 1
+	fi
+	echo "  已打补丁：后续 make 不再重算 .config"
+else
+	echo "  ::notice::toplevel.mk 里没有预期的重算行（可能不是 SDK 构建），跳过补丁"
+fi
+
+# 把某个 bool 关掉（.config 里可能写成 X=y 或根本没有这一行）
+config_off() {
+	_key=$1
+	if grep -q "^${_key}=y" .config; then
+		sed -i "s|^${_key}=y|# ${_key} is not set|" .config
+	fi
+	if ! grep -q "^# ${_key} is not set" .config; then
+		printf '# %s is not set\n' "$_key" >>.config
+	fi
+}
+
+echo "== 关闭不需要的开关"
+# 整套内核模块（本包依赖里没有 kmod；真需要的仍由依赖图自动构建）
+config_off CONFIG_ALL
+config_off CONFIG_ALL_NONSHARED
+config_off CONFIG_ALL_KMODS
+# BUILDBOT 会 select 一堆「自动构建」默认值，并且「编完就删构建目录」
+config_off CONFIG_BUILDBOT
+# 25.12 仍保留 opkg 路径（CLEAN_IPKG depends on !USE_APK），
+# 关掉 USE_APK 就走 opkg，产出 .ipk（Kwrt 等自制固件用 opkg）
+if [ "$FMT" = "ipk" ]; then
+	config_off CONFIG_USE_APK
+fi
 
 echo "---- 关键符号（缺项 = 取默认；带 # 前缀 = 已关闭）----"
 grep -E '^(# )?CONFIG_(BUILDBOT|ALL|ALL_NONSHARED|ALL_KMODS|USE_APK|CLEAN_IPKG)[ =]' .config || true
 
-# 断言包格式真的按请求切了：这一步错了后面 15 分钟全是白跑，
-# 而且会产出「名字叫 ipk job、实际是 apk」的假产物（就是之前那样）。
-if [ "$FMT" = "ipk" ] && grep -q '^CONFIG_USE_APK=y' .config; then
-	echo "::error::请求 ipk，但 defconfig 后 CONFIG_USE_APK 仍是 y —— 该 SDK 关不掉 apk，产不出 .ipk"
-	echo "::error::（若 25.12 已移除 opkg 路径，ipk 需改用 24.10 SDK 构建）"
+# 断言包格式真的按请求切了：错了就直接停，不白跑十几分钟
+if [ "$FMT" = "ipk" ] && ! grep -q '^# CONFIG_USE_APK is not set' .config; then
+	echo "::error::请求 ipk，但 .config 里 CONFIG_USE_APK 没被关掉"
 	exit 1
 fi
 if [ "$FMT" = "apk" ] && grep -q '^# CONFIG_USE_APK is not set' .config; then

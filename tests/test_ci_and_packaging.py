@@ -136,26 +136,40 @@ class TestWorkflow(unittest.TestCase):
         for arch, fs in per_arch.items():
             self.assertEqual(fs, {"apk", "ipk"}, f"{arch} 缺少格式：{({'apk','ipk'} - fs)}")
 
-    def test_package_format_switch_lives_in_ci_script(self):
-        """CONFIG_USE_APK 的切换必须**先写种子 .config 再 defconfig**。
+    def test_config_freeze_before_switching_package_format(self):
+        """必须先冻结 SDK 的 .config，再关 CONFIG_USE_APK —— 否则会被重算回 y。
 
-        实测踩过：先 `make defconfig` 再 `sed` 改 `CONFIG_USE_APK`，然后
-        `make olddefconfig` 会把它按默认值算回 y —— 于是「ipk 的 job」实际
-        产出了 .apk（fmt=ipk 白跑，还产出假产物）。同理 CONFIG_ALL_KMODS 被算回 y，
-        顺带编整套内核模块，构建从 5 分钟变 15 分钟。
+        实测踩过两次：
+          1. 先 `make defconfig` 再 `sed` 关 USE_APK、再 `make olddefconfig` → 被打回 y；
+          2. 往 .config 预置 `# CONFIG_USE_APK is not set` 种子再 defconfig → 也不被采信，
+             仍是 y。
+        真正原因是 SDK 模式的 `include/toplevel.mk` 有一条 match-anything 规则，
+        **每次 make 之前**都会跑
+            ./scripts/config/conf $(KCONF_FLAGS) --defconfig=.config Config.in
+        按 kconfig 默认值把 .config 重算一遍。所以必须先把那行打成 no-op。
+        后果若不管：fmt=ipk 的 job 实际产出 .apk（白跑，且对 opkg 固件是假产物），
+        ALL_KMODS 被打回 y 还会顺带编整套内核模块（+10 分钟）。
         """
         script = read(os.path.join(ROOT, "scripts", "ci-build.sh"))
-        m_seed = re.search(r'echo "# CONFIG_USE_APK is not set"', script)
+
+        self.assertIn("SW_PATCHED_no_config_regen", script,
+                      "构建脚本没有冻结 SDK 的 .config 重算（否则手改的开关会被抹掉）")
+        self.assertIn("--defconfig=.config Config.in", script,
+                      "冻结补丁应针对 SDK 里那行 conf --defconfig=.config")
+
         m_defcfg = re.search(r"^make defconfig$", script, re.M)
-        self.assertIsNotNone(m_seed, "构建脚本没有把 USE_APK 写进种子 .config")
+        m_off = re.search(r"^[ \t]*config_off CONFIG_USE_APK$", script, re.M)
         self.assertIsNotNone(m_defcfg, "构建脚本没有 make defconfig")
-        self.assertLess(m_seed.start(), m_defcfg.start(),
-                        "必须先写种子 .config 再 make defconfig（顺序反了会被 kconfig 算回默认 y）")
+        self.assertIsNotNone(m_off, "构建脚本没有关闭 CONFIG_USE_APK")
+        self.assertLess(m_defcfg.start(), m_off.start(),
+                        "必须先 make defconfig 拿到基线，再关 CONFIG_USE_APK")
+
         self.assertNotIn("make olddefconfig", script,
                          "olddefconfig 会把关掉的开关算回默认值，不要再用它")
-        # BUILDBOT 会 select ALL_NONSHARED → ALL_KMODS（整套内核模块 + 编完删构建目录）
-        self.assertIn('echo "# CONFIG_BUILDBOT is not set"', script,
+        # BUILDBOT 会 select 「全选」系列并「编完删构建目录」
+        self.assertIn("config_off CONFIG_BUILDBOT", script,
                       "必须关掉 BUILDBOT，否则会顺带编译整套内核模块")
+        self.assertIn("config_off CONFIG_ALL_KMODS", script, "必须关掉 ALL_KMODS")
         self.assertIn("pkg-${{ env.ARCH }}-${{ env.FMT }}", self.raw, "artifact 名应带格式")
 
     def test_verify_script_checks_requested_package_format(self):
