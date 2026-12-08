@@ -1,0 +1,634 @@
+#!/bin/sh
+# -----------------------------------------------------------------------------
+# smartwan —— GEO 数据集更新脚本（/usr/sbin/smartwan-geo）
+# -----------------------------------------------------------------------------
+# 用途：
+#   按 uci `config geo` 里配置的 `list source '名字:类型:URL'` 拉取多份数据源，
+#   逐源校验并（对 APNIC 类型）转换为 CIDR，再按「名字 + 地址族」用
+#   smartwan-cidr 做校验/去重/连续区间聚合，最后生成
+#       /usr/share/smartwan/data/<集合名>_v4.nft
+#       /usr/share/smartwan/data/<集合名>_v6.nft
+#       /usr/share/smartwan/data/sets.json        （集合元数据，geo.uc 读取）
+#   全部数据源都成功才做「同目录临时文件 + mv」的原子替换；任何一步失败都保留
+#   旧数据、不动 uci、不做 ubus 通知，并以非零码退出。
+#   成功后半段：写 uci `smartwan.geo.last_update` → commit → `ubus call smartwan
+#   geo_reload`（守护进程重下发 nft；daemon 不在时只提示，不算失败）。
+#
+# 用法：
+#   smartwan-geo [--dry-run] [--force] [--quiet]
+#     --dry-run  只下载/合并/统计，不写数据目录、不写 uci、不调 ubus
+#     --force    忽略 geo.enabled=0 的“跳过”逻辑（手动强制刷新）
+#     --quiet    不输出 stdout 摘要（日志仍走 stderr + logger）
+#     --help     帮助
+#
+#   退出码：0 = 成功（含 dry-run、含 geo.enabled=0 被跳过）
+#           1 = 下载/转换/合并/写盘/uci 失败（旧数据保留）
+#           2 = 参数错误
+#
+# 集合名映射（与 geo.uc / nft.uc 一致，务必同步）：
+#   源名 cn                          -> 集合 cn_v4 / cn_v6
+#   源名 telecom|unicom|mobile|cernet -> 集合 isp_<源名>_v4 / isp_<源名>_v6
+#   其他源名 <name>                  -> 集合 <name>_v4 / <name>_v6
+#
+# 测试钩子（生产环境不设置即为默认值）：
+#   SMARTWAN_GEO_DATA_DIR   数据目录（默认 /usr/share/smartwan/data）
+#   SMARTWAN_CIDR_BIN       smartwan-cidr 路径（默认 /usr/sbin/smartwan-cidr）
+#   SMARTWAN_GEO_SOURCES    多行数据源清单，替代 uci（离线 fixture 测试用）
+#
+# 依赖（仅 POSIX sh + busybox 可用工具）：
+#   smartwan-cidr（必需）、uci（可选）、curl 或 wget（http 源必需）、
+#   logger（可选）、ubus（可选）、awk/sed/head/sort/cp/mv/mktemp（busybox 自带）
+#
+# 本脚本刻意只用 POSIX sh 语法：无 bash 数组、[[ ]]、local、$'..'，可在
+# OpenWrt 的 busybox ash 与 dash 下运行。
+# -----------------------------------------------------------------------------
+
+set -u
+
+PROG="smartwan-geo"
+DATA_DIR="${SMARTWAN_GEO_DATA_DIR:-/usr/share/smartwan/data}"
+CIDR_BIN="${SMARTWAN_CIDR_BIN:-/usr/sbin/smartwan-cidr}"
+STATE_DIR="/var/run/smartwan"
+
+DRY_RUN=0
+FORCE=0
+QUIET=0
+WORK=""
+
+# ------------------------------------------------------------------ 日志/清理
+
+log() {
+	printf '%s: %s\n' "$PROG" "$*" >&2
+	if command -v logger >/dev/null 2>&1; then
+		logger -t "$PROG" "$*" 2>/dev/null || true
+	fi
+}
+
+cleanup() {
+	if [ -n "$WORK" ] && [ -d "$WORK" ]; then
+		rm -rf "$WORK"
+	fi
+}
+
+# 清掉数据目录里本次可能残留的临时文件（旧数据保持不动）
+drop_tmps() {
+	if [ -n "$WORK" ] && [ -f "$WORK/tmps" ]; then
+		while read -r _a _b; do
+			[ -n "${_a:-}" ] && rm -f "$_a"
+		done < "$WORK/tmps"
+	fi
+}
+
+die() {
+	log "错误：$*"
+	drop_tmps
+	exit 1
+}
+
+cleanup_on_signal() {
+	drop_tmps
+	exit 1
+}
+
+trap cleanup EXIT
+trap cleanup_on_signal HUP INT TERM
+
+usage() {
+	cat <<'EOF'
+用法：smartwan-geo [--dry-run] [--force] [--quiet]
+
+  --dry-run   只下载/合并/统计，不写 /usr/share/smartwan/data、不写 uci、不调 ubus
+  --force     忽略 geo.enabled=0 的跳过逻辑（强制手动刷新）
+  --quiet     不输出 stdout 摘要
+  --help      显示本帮助
+
+退出码：0 成功 / 1 更新失败（旧数据保留） / 2 参数错误
+EOF
+}
+
+# ------------------------------------------------------------------ 参数
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--dry-run) DRY_RUN=1 ;;
+		--force) FORCE=1 ;;
+		--quiet) QUIET=1 ;;
+		-h|--help) usage; exit 0 ;;
+		*)
+			log "未知参数：$1"
+			usage >&2
+			exit 2
+			;;
+	esac
+	shift
+done
+
+# ------------------------------------------------------------------ 前置检查
+
+if [ ! -x "$CIDR_BIN" ]; then
+	log "错误：找不到可执行的 $CIDR_BIN（请先安装 smartwan 包）"
+	exit 1
+fi
+
+mkdir -p "$STATE_DIR" 2>/dev/null || true
+
+if [ -d "$STATE_DIR" ] && [ -w "$STATE_DIR" ]; then
+	WORK_ROOT="$STATE_DIR"
+else
+	WORK_ROOT="/tmp"
+	log "提示：$STATE_DIR 不可写，临时目录改用 $WORK_ROOT"
+fi
+
+if command -v mktemp >/dev/null 2>&1; then
+	WORK="$(mktemp -d "$WORK_ROOT/geo.XXXXXX")" || { log "错误：无法创建临时目录"; exit 1; }
+else
+	WORK="$WORK_ROOT/geo.$$"
+	mkdir -p "$WORK" || { log "错误：无法创建临时目录 $WORK"; exit 1; }
+fi
+
+mkdir -p "$WORK/out" || { log "错误：无法创建 $WORK/out"; exit 1; }
+: > "$WORK/tmps"
+
+# ------------------------------------------------------------------ 读取配置
+
+uci_get() {
+	if command -v uci >/dev/null 2>&1; then
+		uci -q get "smartwan.geo.$1" 2>/dev/null || true
+	fi
+}
+
+GEO_ENABLED="$(uci_get enabled)"
+[ -n "$GEO_ENABLED" ] || GEO_ENABLED=1
+
+case "$GEO_ENABLED" in
+	0|false|no|off|disabled)
+		if [ "$FORCE" -eq 0 ]; then
+			log "GEO 库已禁用（uci smartwan.geo.enabled=$GEO_ENABLED），跳过；如需强制更新请加 --force"
+			exit 0
+		fi
+		;;
+esac
+
+# 数据源清单：测试钩子优先，其次 uci 的 list source
+#   默认段名是 geo（config geo 'geo'）；用户改过段名时再按“段类型 = geo”扫一遍。
+read_sources() {
+	if [ -n "${SMARTWAN_GEO_SOURCES:-}" ]; then
+		printf '%s\n' "$SMARTWAN_GEO_SOURCES"
+		return 0
+	fi
+
+	if ! command -v uci >/dev/null 2>&1; then
+		return 1
+	fi
+
+	uci -q show smartwan.geo 2>/dev/null \
+		| sed -n 's/^smartwan\.geo\.source=//p' > "$WORK/sources.raw"
+
+	if [ ! -s "$WORK/sources.raw" ]; then
+		uci -q show smartwan 2>/dev/null \
+			| sed -n 's/^smartwan\.\([^.=]*\)=geo$/\1/p' > "$WORK/sources.sections"
+
+		while IFS= read -r _sec; do
+			[ -n "$_sec" ] || continue
+			uci -q show "smartwan.$_sec" 2>/dev/null \
+				| sed -n 's/^smartwan\.[^.]*\.source=//p' >> "$WORK/sources.raw"
+		done < "$WORK/sources.sections"
+	fi
+
+	sed -e "s/^'//" -e "s/'\$//" "$WORK/sources.raw" | grep -v '^$' || true
+	return 0
+}
+
+if ! read_sources > "$WORK/sources.list"; then
+	log "错误：无法从 uci 读取数据源（缺少 uci 或 /etc/config/smartwan 中无 geo 段）"
+	exit 1
+fi
+
+if [ ! -s "$WORK/sources.list" ]; then
+	log "错误：uci smartwan.geo 中没有配置任何数据源（list source '名字:类型:URL'）"
+	exit 1
+fi
+
+# ------------------------------------------------------------------ 下载/转换
+
+fetch() {
+	_gf_url="$1"
+	_gf_dest="$2"
+
+	if command -v curl >/dev/null 2>&1; then
+		if curl -fL --max-time 60 -o "$_gf_dest" "$_gf_url" >/dev/null 2>&1; then
+			return 0
+		fi
+		log "curl 下载失败，回退 wget：$_gf_url"
+	fi
+
+	if command -v wget >/dev/null 2>&1; then
+		if wget -q -T 60 -O "$_gf_dest" "$_gf_url" >/dev/null 2>&1; then
+			return 0
+		fi
+		# 个别 wget 只支持把内容写到 stdout（-O -）
+		if wget -q -T 60 -O - "$_gf_url" > "$_gf_dest" 2>/dev/null; then
+			return 0
+		fi
+	fi
+
+	return 1
+}
+
+# APNIC delegated stats -> CIDR
+#   apnic|CN|ipv4|1.0.1.0|256|20110412|allocated     （第 5 列 = 地址个数）
+#   apnic|CN|ipv6|2400:3200::|32|20110412|allocated   （第 5 列 = 前缀长度）
+# 只保留 RIR = apnic 且国家 = CN 的行；其他 RIR / 国家 / 汇总行全部丢弃。
+apnic_convert() {
+	_af="$1"
+	_src="$2"
+
+	awk -v fam="$_af" '
+	function ip2num(s,   a, i) {
+		if (split(s, a, ".") != 4)
+			return -1
+
+		for (i = 1; i <= 4; i++) {
+			if (a[i] !~ /^[0-9]+$/)
+				return -1
+			if (a[i] + 0 > 255)
+				return -1
+		}
+
+		return ((a[1] * 256 + a[2]) * 256 + a[3]) * 256 + a[4]
+	}
+
+	function num2ip(v) {
+		return int(v / 16777216) "." int(v / 65536) % 256 "." int(v / 256) % 256 "." v % 256
+	}
+
+	# [s, s+cnt-1] -> 最小 2 的幂次 CIDR 块集合
+	function emit4(s, cnt,   e, size, p) {
+		e = s + cnt - 1
+
+		while (s <= e) {
+			p = 32
+			size = 1
+
+			while (p > 0 && s % (size * 2) == 0) {
+				size *= 2
+				p--
+			}
+
+			while (size > 1 && s + size - 1 > e) {
+				size /= 2
+				p++
+			}
+
+			print num2ip(s) "/" p
+			s += size
+		}
+	}
+
+	BEGIN { FS = "|" }
+
+	/^[[:space:]]*#/ { next }
+
+	{
+		if (NF < 6)
+			next
+		if ($1 != "apnic")
+			next
+		if ($2 != "CN")
+			next
+
+		if ($3 == "ipv4") {
+			if (fam != 4)
+				next
+
+			cnt = $5 + 0
+
+			if (cnt <= 0)
+				next
+
+			s = ip2num($4)
+
+			if (s < 0)
+				next
+			if (s + cnt > 4294967296)
+				next
+
+			emit4(s, cnt)
+		}
+		else if ($3 == "ipv6") {
+			if (fam != 6)
+				next
+
+			p = $5 + 0
+
+			if (p < 0 || p > 128)
+				next
+
+			a = tolower($4)
+
+			if (a !~ /^[0-9a-f:.]+$/)
+				next
+			if (a !~ /:/)
+				next
+
+			print a "/" p
+		}
+	}
+	' "$_src"
+}
+
+# 源名 -> 集合名前缀（与 geo.uc 的 sw__geo_set_base 保持一致）
+set_base() {
+	case "$1" in
+		cn) printf 'cn\n' ;;
+		telecom|unicom|mobile|cernet) printf 'isp_%s\n' "$1" ;;
+		*) printf '%s\n' "$1" ;;
+	esac
+}
+
+# ------------------------------------------------------------------ 逐源处理
+
+: > "$WORK/manifest"
+seen=""
+nsrc=0
+
+while IFS= read -r entry; do
+	case "$entry" in
+		''|'#'*) continue ;;
+	esac
+
+	nsrc=$((nsrc + 1))
+
+	name="${entry%%:*}"
+	rest="${entry#*:}"
+
+	if [ "$rest" = "$entry" ]; then
+		die "数据源格式错误（应为 名字:类型:URL）：$entry"
+	fi
+
+	stype="${rest%%:*}"
+	url="${rest#*:}"
+
+	if [ "$url" = "$rest" ] || [ -z "$url" ]; then
+		die "数据源格式错误（缺少 URL）：$entry"
+	fi
+
+	name="$(printf '%s' "$name" | tr 'A-Z' 'a-z')"
+
+	case "$name" in
+		''|*[!a-z0-9_]*)
+			die "数据源名字非法（只允许 A-Za-z0-9_）：$entry"
+			;;
+	esac
+
+	if [ "${#name}" -gt 32 ]; then
+		die "数据源名字过长（上限 32 字符）：$name"
+	fi
+
+	case " $seen " in
+		*" $name "*)
+			die "数据源名字重复：$name"
+			;;
+	esac
+
+	seen="$seen $name"
+
+	case "$stype" in
+		cidr) ;;
+		apnic) ;;
+		*)
+			die "数据源类型非法（只支持 cidr / apnic）：$entry"
+			;;
+	esac
+
+	raw="$WORK/raw.$nsrc"
+
+	case "$url" in
+		http://*|https://*|ftp://*)
+			log "下载数据源 $name（$stype）：$url"
+			fetch "$url" "$raw" || die "下载失败：$url"
+			;;
+		*)
+			# 本地文件源：便于离线环境导入自备数据（绝对路径）
+			[ -r "$url" ] || die "本地数据源不存在或不可读：$url"
+			log "读取本地数据源 $name（$stype）：$url"
+			cp "$url" "$raw" || die "复制本地数据源失败：$url"
+			;;
+	esac
+
+	[ -s "$raw" ] || die "数据源为空（0 字节）：$url"
+
+	first="$(head -c 1 "$raw" 2>/dev/null || true)"
+	if [ "$first" = "<" ]; then
+		die "数据源返回的是 HTML/XML 而非纯文本（URL 可能失效或被劫持）：$url"
+	fi
+
+	case "$stype" in
+		cidr)
+			# 纯 CIDR 列表：可能 v4/v6 混排，两个地址族各登记一次，
+			# smartwan-cidr 会按 --family 过滤掉另一族（记为 filtered，不算错误）
+			cp "$raw" "$WORK/cidr.$name" || die "暂存数据源失败：$name"
+			printf '%s 4 %s\n' "$name" "$WORK/cidr.$name" >> "$WORK/manifest"
+			printf '%s 6 %s\n' "$name" "$WORK/cidr.$name" >> "$WORK/manifest"
+			;;
+		apnic)
+			v4out="$WORK/apnic.$name.v4"
+			v6out="$WORK/apnic.$name.v6"
+
+			apnic_convert 4 "$raw" > "$v4out" || die "APNIC 转换失败（IPv4）：$url"
+			apnic_convert 6 "$raw" > "$v6out" || die "APNIC 转换失败（IPv6）：$url"
+
+			got=0
+
+			if [ -s "$v4out" ]; then
+				printf '%s 4 %s\n' "$name" "$v4out" >> "$WORK/manifest"
+				got=1
+			fi
+
+			if [ -s "$v6out" ]; then
+				printf '%s 6 %s\n' "$name" "$v6out" >> "$WORK/manifest"
+				got=1
+			fi
+
+			[ "$got" -eq 1 ] || die "APNIC 数据源中没有 apnic|CN 的 ipv4/ipv6 记录：$url"
+			;;
+	esac
+done < "$WORK/sources.list"
+
+[ "$nsrc" -gt 0 ] || die "没有有效的 GEO 数据源"
+
+# ------------------------------------------------------------------ 合并 + 生成 nft 元素文件
+
+# 去重后的 (源名, 地址族) 组合
+awk '{ print $1, $2 }' "$WORK/manifest" | sort -u > "$WORK/combos"
+
+[ -s "$WORK/combos" ] || die "数据源清单为空，无法合并"
+
+while read -r name fam; do
+	[ -n "${name:-}" ] || continue
+
+	base="$(set_base "$name")"
+	setname="${base}_v${fam}"
+	flags=""
+
+	while read -r n2 f2 p2; do
+		if [ "$n2" = "$name" ] && [ "$f2" = "$fam" ]; then
+			flags="$flags --input $p2"
+		fi
+	done < "$WORK/manifest"
+
+	cidr="$WORK/merged.$setname.cidr"
+	out="$WORK/out/$setname.nft"
+
+	# shellcheck disable=SC2086  # flags 是有意做单词拆分的 --input 序列
+	"$CIDR_BIN" merge --family "$fam" --allow-empty --out "$cidr" $flags \
+		|| die "合并失败：数据源 $name（IPv$fam）"
+
+	# shellcheck disable=SC2086
+	"$CIDR_BIN" emit-nft --set "$setname" --family "$fam" --allow-empty \
+		--input "$cidr" --out "$out" \
+		|| die "生成 nft 元素文件失败：$setname"
+done < "$WORK/combos"
+
+gen=0
+for f in "$WORK"/out/*.nft; do
+	[ -f "$f" ] || continue
+	gen=$((gen + 1))
+done
+
+[ "$gen" -gt 0 ] || die "没有生成任何集合文件"
+
+now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+now_ts="$(date +%s 2>/dev/null || printf '0')"
+
+set_elements() {
+	# $1 = nft 元素文件；数元素个数（每行的逗号数 + 行数）
+	awk '{ c += gsub(/,/, ","); n++ } END { print (c + n) + 0 }' "$1" 2>/dev/null || printf '0\n'
+}
+
+set_family() {
+	# $1 = nft 元素文件；从集合名后缀（<base>_v4 / <base>_v6）取地址族
+	case "$(basename "$1" .nft)" in
+		*_v4) printf '4\n' ;;
+		*_v6) printf '6\n' ;;
+		*) printf '0\n' ;;
+	esac
+}
+
+# ------------------------------------------------------------------ dry-run
+
+if [ "$DRY_RUN" -eq 1 ]; then
+	log "预演（--dry-run）：不会写入 $DATA_DIR、不会修改 uci、不会调用 ubus"
+
+	if [ "$QUIET" -eq 0 ]; then
+		printf '%-26s %-8s %s\n' "集合" "地址族" "元素数 / 目标文件"
+		for f in "$WORK"/out/*.nft; do
+			[ -f "$f" ] || continue
+			sname="$(basename "$f" .nft)"
+			printf '%-26s %-8s %s / %s/%s.nft\n' \
+				"$sname" "IPv$(set_family "$f")" "$(set_elements "$f")" "$DATA_DIR" "$sname"
+		done
+	fi
+
+	exit 0
+fi
+
+# ------------------------------------------------------------------ 原子提交
+
+mkdir -p "$DATA_DIR" || die "无法创建数据目录 $DATA_DIR"
+
+# 阶段 1：全部内容先写成“同目录 + 唯一名”的临时文件（任何一步失败，旧数据不动）
+gen_names=""
+
+for f in "$WORK"/out/*.nft; do
+	[ -f "$f" ] || continue
+	sname="$(basename "$f" .nft)"
+	tmp="$DATA_DIR/.${sname}.nft.$$"
+	cp "$f" "$tmp" || die "写入临时文件失败：$tmp"
+	printf '%s %s\n' "$tmp" "$DATA_DIR/${sname}.nft" >> "$WORK/tmps"
+	gen_names="$gen_names $sname"
+done
+
+json_tmp="$DATA_DIR/.sets.json.$$"
+
+{
+	printf '{\n'
+	printf '  "version": 1,\n'
+	printf '  "updated": "%s",\n' "$now"
+	printf '  "updated_ts": %s,\n' "$now_ts"
+	printf '  "sources": %s,\n' "$nsrc"
+	printf '  "sets": {\n'
+	first_set=1
+	for f in "$WORK"/out/*.nft; do
+		[ -f "$f" ] || continue
+		sname="$(basename "$f" .nft)"
+		bytes="$(wc -c < "$f" | tr -d ' \t')"
+		if [ "$first_set" -eq 1 ]; then
+			first_set=0
+		else
+			printf ',\n'
+		fi
+		printf '    "%s": { "file": "%s.nft", "family": %s, "elements": %s, "bytes": %s }' \
+			"$sname" "$sname" "$(set_family "$f")" "$(set_elements "$f")" "$bytes"
+	done
+	printf '\n  }\n'
+	printf '}\n'
+} > "$json_tmp" || die "写入 sets.json 临时文件失败：$json_tmp"
+
+printf '%s %s\n' "$json_tmp" "$DATA_DIR/sets.json" >> "$WORK/tmps"
+
+# 阶段 2：逐个 rename 覆盖（同一文件系统内的 mv 是原子的）
+while read -r src dst; do
+	[ -n "${src:-}" ] || continue
+	mv -f "$src" "$dst" || die "原子替换失败：$dst"
+done < "$WORK/tmps"
+
+: > "$WORK/tmps"
+
+# 清理本次不再生成的旧集合文件：数据源被删除/改名后，残留的旧 .nft 会被
+# nft.uc 继续 include，造成“数据已删但仍在分流”。只动本插件自己的 *.nft。
+for old in "$DATA_DIR"/*.nft; do
+	[ -f "$old" ] || continue
+	oldname="$(basename "$old" .nft)"
+
+	case " $gen_names " in
+		*" $oldname "*) ;;
+		*)
+			if rm -f "$old"; then
+				log "已移除不再生成的旧集合文件：$old"
+			fi
+			;;
+	esac
+done
+
+# ------------------------------------------------------------------ 记录运行态
+
+if command -v uci >/dev/null 2>&1; then
+	if uci -q set "smartwan.geo.last_update=$now" && uci -q commit smartwan; then
+		log "已记录 uci smartwan.geo.last_update=$now"
+	else
+		log "警告：写入 uci smartwan.geo.last_update 失败（数据已更新，仅缺运行态时间戳）"
+	fi
+fi
+
+if command -v ubus >/dev/null 2>&1; then
+	if ubus call smartwan geo_reload >/dev/null 2>&1; then
+		log "已通知守护进程重下发（ubus call smartwan geo_reload）"
+	else
+		log "提示：ubus call smartwan geo_reload 失败（smartwand 可能未运行），规则将在下次 reconfigure 时生效"
+	fi
+fi
+
+# ------------------------------------------------------------------ 摘要
+
+if [ "$QUIET" -eq 0 ]; then
+	printf 'GEO 数据更新完成：%s（UTC）\n' "$now"
+	for f in "$WORK"/out/*.nft; do
+		[ -f "$f" ] || continue
+		sname="$(basename "$f" .nft)"
+		printf '  %-26s IPv%s 元素 %s\n' "$sname" "$(set_family "$f")" "$(set_elements "$f")"
+	done
+	printf '  数据目录：%s\n' "$DATA_DIR"
+fi
+
+exit 0

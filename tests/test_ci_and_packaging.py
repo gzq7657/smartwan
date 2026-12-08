@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""CI 与打包布局的离线校验（不联网、不需要 GitHub / SDK）
+
+覆盖两件「一旦写错就要等 CI 跑 20 分钟才发现」的事：
+  1. `.github/workflows/build.yml` 的结构与引用（job/needs/matrix/脚本路径/动作版本）
+  2. 两个 Makefile 的安装清单与仓库实际文件是否对得上（漏装 = 装上去跑不起来）
+
+运行：python -m unittest discover -s tests -v
+"""
+
+import os
+import re
+import unittest
+
+import yaml
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WF = os.path.join(ROOT, ".github", "workflows", "build.yml")
+MK = os.path.join(ROOT, "smartwan", "Makefile")
+LUCI_MK = os.path.join(ROOT, "luci-app-smartwan", "Makefile")
+FILES_DIR = os.path.join(ROOT, "smartwan", "files")
+LUCI_DIR = os.path.join(ROOT, "luci-app-smartwan")
+
+
+def read(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+class TestWorkflow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.raw = read(WF)
+        cls.wf = yaml.safe_load(cls.raw)
+        cls.jobs = cls.wf.get("jobs", {})
+
+    def test_triggers(self):
+        # YAML 1.1 会把裸 on 解析成 True，两种写法都兜住
+        trig = self.wf.get("on") or self.wf.get(True)
+        self.assertIsInstance(trig, dict, "workflow 缺少 on 触发定义")
+        self.assertIn("push", trig, "缺少 push 触发（推送后应自动构建）")
+        self.assertIn("workflow_dispatch", trig, "缺少手动触发（便于重跑）")
+
+    def test_expected_jobs(self):
+        self.assertEqual(sorted(self.jobs), ["build", "cidr-unit", "smoke"])
+
+    def test_needs_are_valid(self):
+        for name, job in self.jobs.items():
+            need = job.get("needs") or []
+            if isinstance(need, str):
+                need = [need]
+            for n in need:
+                self.assertIn(n, self.jobs, f"job {name} 的 needs 指向不存在的 {n}")
+
+    def test_every_step_has_run_or_uses(self):
+        for name, job in self.jobs.items():
+            steps = job.get("steps") or []
+            self.assertTrue(steps, f"job {name} 没有 steps")
+            for idx, step in enumerate(steps):
+                has_run = "run" in step
+                has_uses = "uses" in step
+                self.assertEqual(has_run, not has_uses,
+                                 f"job {name} 第 {idx + 1} 步必须二选一（run / uses）：{step}")
+
+    def test_action_versions_pinned(self):
+        for m in re.finditer(r"uses:\s*([A-Za-z0-9_.-]+)@(\S+)", self.raw):
+            action, ver = m.group(1), m.group(2)
+            self.assertRegex(ver, r"^v\d+(\.\d+)*$", f"动作 {action} 的版本应固定为主版本，实际 {ver}")
+
+    def test_build_matrix_matches_arch_contract(self):
+        build = self.jobs["build"]
+        matrix = (build.get("strategy") or {}).get("matrix") or {}
+        include = matrix.get("include") or []
+        self.assertGreaterEqual(len(include), 3, "build 矩阵应覆盖至少 3 个架构")
+        got = {(e.get("arch"), e.get("target"), str(e.get("subtarget"))) for e in include
+               if isinstance(e, dict)}
+        expect = {("x86_64", "x86", "64"),
+                  ("aarch64_generic", "armsr", "armv8"),
+                  ("mipsel_24kc", "ramips", "mt7621")}
+        self.assertTrue(expect.issubset(got), f"build 矩阵缺少: {expect - got}")
+
+    def test_matrix_builds_both_package_formats(self):
+        """同一份 SDK 必须同时产出 apk 与 ipk。
+
+        OpenWrt 25.12 的 USE_APK 可关（Kwrt 等自制固件就是 opkg），
+        只按版本号假定 apk 会让这类固件装不上。
+        """
+        include = self.jobs["build"]["strategy"]["matrix"]["include"]
+        fmts = {e.get("fmt") for e in include}
+        self.assertEqual(fmts, {"apk", "ipk"}, f"矩阵必须覆盖两种包格式，实际 {fmts}")
+        # 每个架构都要有两种格式
+        per_arch = {}
+        for e in include:
+            per_arch.setdefault(e["arch"], set()).add(e["fmt"])
+        for arch, fs in per_arch.items():
+            self.assertEqual(fs, {"apk", "ipk"}, f"{arch} 缺少格式：{({'apk','ipk'} - fs)}")
+        # 构建步骤必须真的切换 CONFIG_USE_APK
+        raw = read(WF)
+        self.assertIn("CONFIG_USE_APK is not set", raw, "build 步骤没有关闭 USE_APK 的逻辑")
+        self.assertIn("olddefconfig", raw, "改 .config 后必须 make olddefconfig")
+        self.assertIn("pkg-${{ matrix.arch }}-${{ matrix.fmt }}", raw, "artifact 名应带格式")
+
+    def test_ipk_docs_for_custom_firmware(self):
+        """文档必须说明「格式取决于构建配置，不是版本号」（Kwrt 场景）。"""
+        dep = read(os.path.join(ROOT, "docs", "deploy.md"))
+        self.assertIn("CONFIG_USE_APK", dep, "deploy.md 未解释包格式由 USE_APK 决定")
+        self.assertIn("Kwrt", dep, "deploy.md 未提到 Kwrt 这类 opkg 制 25.12 固件")
+
+    def test_smoke_depends_on_build(self):
+        self.assertEqual(self.jobs["smoke"].get("needs"), "build",
+                         "smoke 必须依赖 build（没有 ipk 就无从验证）")
+
+    def test_referenced_repo_paths_exist(self):
+        """run 脚本里出现的仓库路径必须真实存在（否则 CI 必红）。"""
+        missing = []
+        for m in re.finditer(r"(?<![\w/.-])((?:scripts|tools|tests|smartwan|luci-app-smartwan|docs)/[\w./-]+)",
+                             self.raw):
+            rel = m.group(1).rstrip("/.,")
+            if rel.endswith((".sh", ".py")) or "/" in rel:
+                if rel.endswith((".sh", ".py", ".yml", ".json")) or os.path.isdir(os.path.join(ROOT, rel)):
+                    if not os.path.exists(os.path.join(ROOT, rel)):
+                        missing.append(rel)
+        self.assertEqual(sorted(set(missing)), [], f"workflow 引用了不存在的路径: {sorted(set(missing))}")
+
+    def test_openwrt_version_shape(self):
+        env = self.wf.get("env") or {}
+        ver = str(env.get("OPENWRT_VERSION", ""))
+        self.assertRegex(ver, r"^\d+\.\d+\.\d+$", f"OPENWRT_VERSION 应为 X.Y.Z，实际 {ver!r}")
+
+    def test_sdk_is_cached(self):
+        """SDK 每个 250MB，6 个矩阵 job 不缓存会拖到十几分钟。"""
+        steps = self.jobs["build"]["steps"]
+        cache = [s for s in steps if str(s.get("uses", "")).startswith("actions/cache")]
+        self.assertTrue(cache, "build job 缺少 actions/cache 步骤")
+        key = str(cache[0].get("with", {}).get("key", ""))
+        self.assertIn("OPENWRT_VERSION", key, "缓存 key 应包含 OPENWRT_VERSION")
+        self.assertIn("matrix.target", key, "缓存 key 应区分 target/subtarget")
+        # 下载步骤要真的用缓存目录
+        dl = [s for s in steps if s.get("name") == "下载并校验官方 SDK"]
+        self.assertTrue(dl, "找不到 SDK 下载步骤")
+        self.assertIn("sdk-cache", dl[0]["run"], "下载步骤没有复用 sdk-cache")
+
+    def test_build_failures_are_fatal(self):
+        for idx, step in enumerate(self.jobs["build"].get("steps") or []):
+            self.assertNotEqual(step.get("continue-on-error"), True,
+                                f"build 第 {idx + 1} 步不允许 continue-on-error（构建失败必须暴露）")
+
+
+class TestSmartwanMakefile(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mk = read(MK)
+        # 只看非注释行：文件头有「这里刻意不写 PKGARCH:=all」这类说明
+        cls.code = "\n".join(l for l in cls.mk.splitlines() if not l.lstrip().startswith("#"))
+
+    def test_all_files_installed(self):
+        # Makefile 里的路径相对包目录（smartwan/），不是仓库根
+        srcs = {os.path.normpath(os.path.join(ROOT, "smartwan", s)).replace("\\", "/")
+                for s in re.findall(r"\./(files/[\w./-]+)", self.code)}
+        actual = set()
+        for dirpath, _dirs, names in os.walk(FILES_DIR):
+            for n in names:
+                actual.add(os.path.normpath(os.path.join(dirpath, n)).replace("\\", "/"))
+        missing = actual - srcs
+        rel = sorted(os.path.relpath(m, ROOT).replace("\\", "/") for m in missing)
+        self.assertEqual(rel, [], f"files/ 下这些文件没有安装: {rel}")
+
+    def test_installed_sources_exist(self):
+        for src in set(re.findall(r"\./(files/[\w./-]+)", self.code)):
+            self.assertTrue(os.path.exists(os.path.join(ROOT, "smartwan", src)),
+                            f"安装源不存在: smartwan/{src}")
+
+    def test_destination_paths_are_absolute_under_root(self):
+        for m in re.finditer(r"\$\(INSTALL_(?:BIN|DATA|CONF|DIR)\)\s+\S+\s+(\$\(1\)/\S+)", self.code):
+            self.assertTrue(m.group(1).startswith("$(1)/"),
+                            f"安装目标必须是 $(1)/ 开头的绝对路径: {m.group(1)}")
+
+    def test_conffiles_and_lifecycle_scripts(self):
+        self.assertIn("/etc/config/smartwan", self.code, "conffiles 必须包含 /etc/config/smartwan")
+        self.assertIn("define Package/smartwan/postinst", self.code)
+        self.assertIn("define Package/smartwan/postrm", self.code)
+
+    def test_arch_dependent_package(self):
+        self.assertNotIn("PKGARCH:=all", self.code, "含 C 编译产物，不能声明 PKGARCH:=all")
+
+    def test_binaries_built_from_src(self):
+        for name in ("smartwan-probe", "smartwan-cidr"):
+            self.assertIn(f"src/{name}.c", self.code, name)
+
+    def test_depends_only_for_actually_required_modules(self):
+        """ucode-mod-X 依赖必须真的被 require()。
+
+        第三方固件（如 Kwrt）的 feed 可能缺某些 ucode 模块，多声明一个
+        就多一次「装不上」的机会。曾误加 ucode-mod-socket / -netaddr（代码根本没用）。
+        """
+        core_dir = os.path.join(ROOT, "smartwan", "files", "usr", "share", "smartwan")
+        sbin = os.path.join(ROOT, "smartwan", "files", "usr", "sbin", "smartwand")
+        used = set()
+        paths = [os.path.join(core_dir, f) for f in os.listdir(core_dir) if f.endswith(".uc")] + [sbin]
+        for p in paths:
+            used |= set(re.findall(r"""require\(\s*['"]([a-z0-9_]+)['"]\s*\)""", read(p)))
+
+        dep_block = self.code.split("DEPENDS:=", 1)[1]
+        dep_block = dep_block.split("endef", 1)[0]
+        declared = set(re.findall(r"ucode-mod-([a-z0-9_]+)", dep_block))
+        unused = declared - used
+        self.assertEqual(sorted(unused), [],
+                         f"依赖里声明了代码从未 require 的 ucode 模块：{sorted(unused)}")
+
+    def test_dependency_names_verified(self):
+        # conntrack 已从硬依赖移除（仅用于 flush 会话，缺失时自动降级）
+        # 仅检查不包含错误的包名
+        self.assertNotIn("+conntrack-tools", self.code,
+                         "包名应为 conntrack（conntrack-tools 里 BuildPackage 出来的名字）")
+        # 确保核心依赖存在
+        for dep in ["+ip", "+nftables", "+ucode", "+ucode-mod-fs", "+ucode-mod-uci",
+                      "+ucode-mod-ubus", "+ucode-mod-uloop", "+ucode-mod-log",
+                      "+libubox", "+jshn", "+procd"]:
+            self.assertIn(dep, self.code, f"缺少核心依赖: {dep}")
+
+
+class TestLuCiMakefile(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.mk = read(LUCI_MK)
+
+    def test_pkgarch_and_depends(self):
+        self.assertIn("LUCI_PKGARCH:=all", self.mk)
+        self.assertIn("LUCI_DEPENDS:=+luci-base +smartwan", self.mk)
+
+    def test_views_installed_to_www(self):
+        self.assertIn("/www/luci-static/resources/view/smartwan", self.mk)
+        self.assertTrue(os.path.isdir(os.path.join(LUCI_DIR, "htdocs", "luci-static",
+                                                   "resources", "view", "smartwan")))
+
+    def test_menu_and_acl_installed(self):
+        for rel in ("root/usr/share/luci/menu.d/luci-app-smartwan.json",
+                    "root/usr/share/rpcd/acl.d/luci-app-smartwan.json"):
+            self.assertIn(rel, self.mk, f"未安装 {rel}")
+            self.assertTrue(os.path.exists(os.path.join(LUCI_DIR, rel)), f"源文件不存在: {rel}")
+
+    def test_translation_handled(self):
+        self.assertIn("po/zh_Hans/smartwan.po", self.mk, "未处理中文翻译")
+        self.assertTrue(os.path.exists(os.path.join(LUCI_DIR, "po/zh_Hans/smartwan.po")))
+
+    def test_all_view_js_reachable(self):
+        """每个视图文件都必须在 htdocs 下（否则 LuCI 404）。"""
+        view_dir = os.path.join(LUCI_DIR, "htdocs", "luci-static", "resources", "view", "smartwan")
+        for name in sorted(os.listdir(view_dir)):
+            if name.endswith(".js"):
+                self.assertTrue(os.path.isfile(os.path.join(view_dir, name)))
+
+
+class TestPackageFormat(unittest.TestCase):
+    """OpenWrt 25.12 起包管理器换成 apk（产物 .apk），24.10 及更早仍是 opkg（.ipk）。
+
+    这条契约曾经写错：CI 的 QEMU 冒烟只写 `opkg install *.ipk`，在 25.12 镜像上会整段空转。
+    """
+
+    def test_workflow_supports_both_package_managers(self):
+        wf = read(WF)
+        self.assertIn("apk add --allow-untrusted", wf, "CI 冒烟缺少 apk 安装分支")
+        self.assertIn("opkg install", wf, "CI 冒烟缺少 opkg 安装分支")
+        self.assertRegex(wf, r"command -v apk", "应按 guest 上实际存在的包管理器分支")
+        self.assertIn("*.apk", wf, "artifact 必须收集 .apk")
+        self.assertIn("*.ipk", wf, "artifact 必须收集 .ipk")
+
+    def test_docs_explain_package_format(self):
+        dep = read(os.path.join(ROOT, "docs", "deploy.md"))
+        self.assertIn("apk add", dep, "deploy.md 缺少 apk 安装命令")
+        self.assertIn("命令对照", dep, "deploy.md 缺少 opkg→apk 命令对照表")
+        self.assertIn("--allow-untrusted", dep, "deploy.md 需说明 apk 装未签名包要加 --allow-untrusted")
+        self.assertIn("apk add", read(os.path.join(ROOT, "README.md")), "README 缺少 apk 安装命令")
+
+    def test_ci_version_assumption(self):
+        env = (yaml.safe_load(read(WF)) or {}).get("env") or {}
+        ver = str(env.get("OPENWRT_VERSION", ""))
+        major, minor = (ver.split(".") + ["0", "0"])[:2]
+        # 25.12 及以后的 release 用 apk；这里只做提示性断言，避免将来 26.x 又变格式时误报
+        if (int(major), int(minor)) >= (25, 12):
+            self.assertIn("apk", read(WF).lower(),
+                          f"{ver} 是 apk 系固件，CI 必须包含 apk 处理")
+
+
+class TestRepoHygiene(unittest.TestCase):
+    def test_device_verify_script_present_and_posix(self):
+        """真机验收脚本必须存在，且只用 POSIX sh（路由器上没有 bash）。"""
+        p = os.path.join(ROOT, "scripts", "verify-device.sh")
+        self.assertTrue(os.path.isfile(p), "缺少 scripts/verify-device.sh")
+        text = read(p)
+        self.assertTrue(text.startswith("#!/bin/sh"), "shebang 必须是 #!/bin/sh")
+        for bad in ("[[", "]]", "function ", "local "):
+            self.assertNotIn(bad, text, f"verify-device.sh 含 bash 专有写法: {bad}")
+        for want in ("smartwan-probe", "nft list table inet smartwan", "ubus call smartwan status",
+                     "0x2024", "ip rule show"):
+            self.assertIn(want, text, f"verify-device.sh 缺少检查：{want}")
+        self.assertIn("exit 1", text, "有 FAIL 时必须返回非零退出码")
+
+    def test_gitignore_covers_generated(self):
+        gi = read(os.path.join(ROOT, ".gitignore"))
+        for pat in ("__pycache__", "*.ipk", ".syntax-tmp"):
+            self.assertIn(pat, gi, f".gitignore 应忽略 {pat}")
+
+    def test_no_generated_artifacts_committed(self):
+        bad = []
+        for dirpath, dirnames, names in os.walk(ROOT):
+            dirnames[:] = [d for d in dirnames if d not in {".git", "__pycache__", "node_modules"}]
+            for n in names:
+                if n.endswith((".pyc", ".ipk", ".apk", ".o")):
+                    bad.append(os.path.relpath(os.path.join(dirpath, n), ROOT))
+        self.assertEqual(bad, [], f"仓库里不应有生成物: {bad}")
+
+    def test_license_present_and_wired(self):
+        lic = os.path.join(ROOT, "LICENSE")
+        self.assertTrue(os.path.isfile(lic), "缺少 LICENSE")
+        self.assertIn("GNU GENERAL PUBLIC LICENSE", read(lic)[:400])
+        self.assertIn("LICENSE", read(MK), "Makefile 应把 LICENSE 装进包")
+
+    def test_entry_docs_present(self):
+        for f in ("README.md", "docs/design.md", "docs/design-v2.md", "docs/deploy.md",
+                  "docs/config-reference.md", "docs/troubleshooting.md", "docs/review.md"):
+            self.assertTrue(os.path.isfile(os.path.join(ROOT, f)), f"缺少文档 {f}")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

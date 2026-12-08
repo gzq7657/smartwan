@@ -1,0 +1,1841 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// daemon.uc —— smartwand 的守护进程主体（不单独安装执行；由 tools/bundle_ucode.py
+// 与 common/model/geo/route/nft/dns/health/snapshot/txn/proxy/diag 拼成单文件后安装为
+// /usr/sbin/smartwand）。
+//
+// 为什么是单文件：真机实测 ucode 的 include() 会把被包含文件放进**子作用域**，
+// 顶层 function/let 不会泄漏给调用方（include(path, scope) 也不往 scope 上挂），
+// require() 只认已安装模块、import 需要显式 export。把模块拼成一个文件即可共享
+// 顶层作用域，且保持每个模块独立可读、可单测。
+//
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// smartwand —— smartwan 控制面守护进程
+//
+// 契约：docs/design.md 6.1/6.2/6.3/6.4/6.5 + docs/design-v2.md 第 4、5 节
+//       （冲突时以 design-v2 为准）。
+//
+// 结构：
+//   * include() 按固定顺序载入
+//       common → model → geo → route → nft → dns → health → snapshot → txn → proxy → diag
+//     （本地 .uc 文件一律用 include()，禁止 import/require 本地文件；geo.uc / snapshot.uc
+//      等可能尚未随包生成的文件载入失败只记日志，不阻断守护进程启动）
+//   * ubus 对象 smartwan：
+//       v1: status / interfaces / reconfigure / switch / flush / probe / notify / log
+//       v2: geo_status / geo_update / geo_reload / audit / snapshots / snapshot / rollback / diag
+//   * 唯一写锁：/var/run/smartwan/lock（目录 + 心跳，mkdir 的原子性保证单实例）
+//   * 所有数据面下发串行：入口统一走 d_apply()，它在 d_apply_inner() 里调用
+//     txn.uc 的 sw_txn_apply()（预检 → 快照 → 路由 → nft → 校验 → 失败回滚）。
+//     txn.uc 不可用时退化为 d_legacy_apply()（v1 的"清理 + route + nft"流程）。
+//   * auto_rollback=1 时启用看门狗：应用后 60s 内若"应用前至少一条在线、现在全掉线"，
+//     自动回滚到本次事务开始时生成的快照并记日志。
+//   * GEO 定时器：按 uci `config geo` 的 update_interval（小时）在后台拉起
+//     /usr/sbin/smartwan-geo --quiet；失败只记日志（脚本自己会在成功后 ubus geo_reload）。
+//   * status.json 按 design.md 6.5 原子写入（sw_write_json：tmp + rename）。
+//
+// 参数约定：ubus 方法里 switch / probe 需要 interface，notify 需要 action + interface，
+// 这些在 args 里声明；可选参数（status 的 interface、flush 的 interface、log 的 lines、
+// snapshot 的 reason、rollback 的 ts、geo_update 的 force）不写进 args，避免被当成必填项，
+// 方法内部自行从消息体里取（缺失即按默认值处理）。
+
+let D_FS = null;
+let D_UBUS = null;
+let D_ULOOP = null;
+try { D_FS = require('fs'); } catch (e) { D_FS = null; }
+try { D_UBUS = require('ubus'); } catch (e) { D_UBUS = null; }
+try { D_ULOOP = require('uloop'); } catch (e) { D_ULOOP = null; }
+
+// 单文件打包：所有模块已内置（见 tools/bundle_ucode.py），可选模块状态恒为 true
+let D_MODS = { geo: true, snapshot: true, txn: true, proxy: true, diag: true };
+
+const D_RUN_DIR = '/var/run/smartwan';
+const D_LOCK = '/var/run/smartwan/lock';
+const D_STATUS = '/var/run/smartwan/status.json';
+const D_CONF = '/etc/config/smartwan';
+const D_RULESET = '/var/run/smartwan/ruleset.nft';
+const D_LOCK_STALE = 30;      // 锁心跳超过这么多秒视为残留锁
+const D_LOG_RING = 200;       // 内存日志环形缓冲行数
+const D_STATUS_EVERY = 5;     // 无变化时 status.json 的刷新间隔（秒）
+const D_WATCH_MS = 60000;     // 自动回滚看门狗：应用后观察 60 秒（design-v2 2.1）
+const D_SNAP_KEEP = 10;       // 快照保留份数（design-v2 第 4 节 prune(keep=10)）
+const D_GEO_BUSY_MAX = 600;   // GEO 更新最长占用标记（秒），超时后允许再次触发
+
+// 这些下发原因允许启动"自动回滚看门狗"：
+// 只有"改配置/改线路"这类动作才可能把本来好用的网络改坏；
+// state-change（健康检测自身变化）/ auto-rollback 不再触发，避免阴雨天气把配置反复回滚。
+const D_WATCH_REASONS = {
+	start: true,
+	reconfigure: true,
+	apply: true,
+	'switch': true,
+	'geo-reload': true,
+	'rollback': true
+};
+
+let D = {
+	model: null,
+	conn: null,
+	obj: null,
+	t0: sw_mono(),
+	started: time(),
+	generation: 0,
+	override: null,
+	applied: [],
+	nft_ok: false,
+	route_ok: false,
+	dns_ok: false,
+	dirty: false,
+	busy: false,
+	locked: false,
+	ring: [],
+	counters: null,
+	counters_at: 0,
+	pending_reason: null,
+	reconf_timer: null,
+	hb_timer: null,
+	last_status_at: 0,
+	last_txn: null,        // 最近一次事务结果摘要（供 status/diag 参考）
+	watch: null,           // { timer, snapshot_id, pre_online, at }
+	rb_guard: false,       // 正在自动回滚（防止递归触发）
+	geo_timer: null,
+	geo_busy: false,
+	geo_busy_at: 0
+};
+
+// ---------------------------------------------------------------------------
+// 基础工具
+// ---------------------------------------------------------------------------
+
+function d_now() {
+	return time();
+}
+
+function d_hexstr(n) {
+	if (type(n) != 'int' && type(n) != 'double') return null;
+	try { return sprintf('0x%x', n); } catch (e) { return null; }
+}
+
+// 宽松取数字（ubus 消息里可能是字符串）
+function d_num(v, def) {
+	if (type(v) == 'int' || type(v) == 'double') return v;
+	if (type(v) == 'string' && length(v) > 0) {
+		let n = null;
+		try { n = v * 1; } catch (e) { n = null; }
+		if (type(n) == 'int' || type(n) == 'double') return n;
+	}
+	return def;
+}
+
+function d_bool(v) {
+	try { return sw_bool(v); } catch (e) { return false; }
+}
+
+function d_hms(t) {
+	try {
+		let lt = localtime(t);
+		if (type(lt) == 'object')
+			return sprintf('%02d:%02d:%02d', lt.hour, lt.min, lt.sec);
+	} catch (e) { }
+	return '';
+}
+
+// 记录日志：既写 logger（logread 可见），也进内存环形缓冲（logread 不可用时兜底）
+function d_log(level, msg) {
+	let text = '' + msg;
+	try { sw_log(level, text); } catch (e) { }
+	D.ring[length(D.ring)] = { t: d_now(), level: level, msg: text };
+	if (length(D.ring) > D_LOG_RING) {
+		let keep = [];
+		let start = length(D.ring) - D_LOG_RING;
+		for (let i = start; i < length(D.ring); i++) keep[length(keep)] = D.ring[i];
+		D.ring = keep;
+	}
+}
+
+/*
+ * 可选模块（geo / snapshot / txn / proxy / diag）的函数一律"先查 D_MODS，再直接调用"。
+ * 这里提供两个薄封装，只为统一 try/catch 与空值语义；真正的可用性判断在 D_MODS 上，
+ * 不做任何动态函数名查找（ucode 里对未声明标识符的读取行为不宜依赖）。
+ */
+function d_try0(fn) {
+	if (type(fn) != 'function') return null;
+	let r = null;
+	try { r = fn(); } catch (e) { r = null; }
+	return r;
+}
+
+function d_try1(fn, a) {
+	if (type(fn) != 'function') return null;
+	let r = null;
+	try { r = fn(a); } catch (e) { r = null; }
+	return r;
+}
+
+function d_try2(fn, a, b) {
+	if (type(fn) != 'function') return null;
+	let r = null;
+	try { r = fn(a, b); } catch (e) { r = null; }
+	return r;
+}
+
+function d_try3(fn, a, b, c) {
+	if (type(fn) != 'function') return null;
+	let r = null;
+	try { r = fn(a, b, c); } catch (e) { r = null; }
+	return r;
+}
+
+// 兼容两种 uloop 定时器实现的创建器（需要 set() 的显式起表）
+// 注意：uloop.timer(timeout, callback) 的 callback 是必填参数，缺省时返回 null
+function d_timer_new(ms, cb) {
+	if (D_ULOOP == null) return null;
+	let t = null;
+	try { t = D_ULOOP.timer(ms, cb); } catch (e) { t = null; }
+	if (t == null) return null;
+	if (type(t.set) == 'function') {
+		try { t.set(ms); } catch (e) { return null; }
+	}
+	return t;
+}
+
+function d_timer_kill(t) {
+	if (type(t) != 'object') return;
+	try { if (type(t.set) == 'function') t.set(0); } catch (e) { }
+}
+
+// ---------------------------------------------------------------------------
+// 锁：/var/run/smartwan/lock（目录 + beat 心跳）
+// 守护进程是唯一写者，启动时独占该锁并持有到进程结束；mkdir 保证原子性
+// ---------------------------------------------------------------------------
+
+function d_lock_beat() {
+	if (D_FS == null) return;
+	try { D_FS.writefile(D_LOCK + '/beat', '' + d_now()); } catch (e) { }
+}
+
+function d_lock_beat_age() {
+	if (D_FS == null) return null;
+	let txt = null;
+	try { txt = D_FS.readfile(D_LOCK + '/beat'); } catch (e) { txt = null; }
+	if (type(txt) != 'string' || length(txt) == 0) return null;
+	let beat = d_num(trim(txt), null);
+	if (beat == null) return null;
+	return d_now() - beat;
+}
+
+function d_lock_wipe() {
+	// 路径固定（不含外部输入），只清本进程创建的 beat/started 与目录本身
+	if (D_FS == null) return;
+	try { D_FS.unlink(D_LOCK + '/beat'); } catch (e) { }
+	try { D_FS.unlink(D_LOCK + '/started'); } catch (e) { }
+	try { D_FS.rmdir(D_LOCK); } catch (e) { }
+}
+
+function d_lock_mkdir() {
+	if (D_FS == null) return false;
+	try { D_FS.mkdir(D_LOCK); return true; } catch (e) { return false; }
+}
+
+function d_lock_acquire() {
+	if (D_FS == null) return false;
+	try { D_FS.mkdir(D_RUN_DIR); } catch (e) { }
+
+	if (d_lock_mkdir()) {
+		d_lock_beat();
+		try { D_FS.writefile(D_LOCK + '/started', '' + d_now()); } catch (e) { }
+		D.locked = true;
+		return true;
+	}
+
+	let age = d_lock_beat_age();
+	if (age != null && age <= D_LOCK_STALE) {
+		sw_log('err', 'smartwand: 已有实例持有写锁（心跳 ' + age + 's 前），本实例退出');
+		return false;
+	}
+
+	// 残留锁：清掉后重试一次
+	d_lock_wipe();
+	if (!d_lock_mkdir()) {
+		sw_log('err', 'smartwand: 无法获取写锁 ' + D_LOCK);
+		return false;
+	}
+	d_lock_beat();
+	try { D_FS.writefile(D_LOCK + '/started', '' + d_now()); } catch (e) { }
+	D.locked = true;
+	sw_log('warn', 'smartwand: 清理了残留写锁 ' + D_LOCK);
+	return true;
+}
+
+function d_lock_release() {
+	if (!D.locked) return;
+	d_lock_wipe();
+	D.locked = false;
+}
+
+// ---------------------------------------------------------------------------
+// 运行态采集与状态组装
+// ---------------------------------------------------------------------------
+
+function d_collect_states(m) {
+	let states = {};
+	let snap = null;
+	try { snap = sw_health_status(); } catch (e) { snap = null; }
+	let hs = (type(snap) == 'object' && type(snap.ifaces) == 'object') ? snap.ifaces : {};
+
+	let ifl = (m != null && type(m.ifaces) == 'array') ? m.ifaces : [];
+	for (let i = 0; i < length(ifl); i++) {
+		let ifc = ifl[i];
+		if (type(ifc) != 'object' || type(ifc.name) != 'string') continue;
+		let name = ifc.name;
+
+		let st = {
+			state: 'disabled',
+			score: 0,
+			latency: null,
+			loss: null,
+			managed: false,
+			dev: null, src4: null, gw4: null, src6: null, gw6: null
+		};
+
+		let src = hs[name];
+		if (type(src) == 'object') {
+			st.state = (type(src.state) == 'string') ? src.state : 'disabled';
+			st.score = d_num(src.score, 0);
+			st.latency = d_num(src.latency, null);
+			st.loss = d_num(src.loss, null);
+			st.managed = (src.managed == true);
+			st.dev = src.dev;
+			st.src4 = src.src4;
+			st.gw4 = src.gw4;
+			st.src6 = src.src6;
+			st.gw6 = src.gw6;
+		} else {
+			// health 尚未运行（首次下发前）：直接查一次路由状态
+			let r = null;
+			try { r = sw_route_status(ifc.network); } catch (e) { r = null; }
+			if (type(r) == 'object') {
+				st.dev = r.dev;
+				st.src4 = r.src4;
+				st.gw4 = r.gw4;
+				st.src6 = r.src6;
+				st.gw6 = r.gw6;
+				st.state = (r.up == true) ? 'online' : 'disabled';
+			}
+		}
+
+		states[name] = st;
+	}
+
+	return states;
+}
+
+// switch 覆盖态：临时只走某条线路（重建 nft 时把 balance 强制为单成员 failover）
+function d_effective_model(m) {
+	if (D.override == null) return m;
+	let ifc = null;
+	try { ifc = sw_model_iface(m, D.override); } catch (e) { ifc = null; }
+	if (type(ifc) != 'object') {
+		d_log('warn', '覆盖线路 ' + D.override + ' 已不存在，清除覆盖');
+		D.override = null;
+		return m;
+	}
+	let b = (type(m.balance) == 'object') ? m.balance : {};
+	b.enabled = true;
+	b.mode = 'failover';
+	b.members = [ D.override ];
+	m.balance = b;
+	return m;
+}
+
+// 参与调度的线路集合：优先用 model.uc 的权威计算，失败时按 design.md 4.2 自行兜底
+function d_scheduled_names(m, snap) {
+	let out = [];
+	if (m == null) return out;
+
+	let hs = (type(snap) == 'object' && type(snap.ifaces) == 'object') ? snap.ifaces : {};
+
+	try {
+		let eff = sw_model_effective(m, hs);
+		let list = null;
+		if (type(eff) == 'array') list = eff;
+		else if (type(eff) == 'object') {
+			if (type(eff.ifaces) == 'array') list = eff.ifaces;
+			else if (type(eff.members) == 'array') list = eff.members;
+			else if (type(eff.scheduled) == 'array') list = eff.scheduled;
+		}
+		if (type(list) == 'array') {
+			for (let i = 0; i < length(list); i++) {
+				let x = list[i];
+				let nm = null;
+				if (type(x) == 'string') nm = x;
+				else if (type(x) == 'object') {
+					if (type(x.name) == 'string') nm = x.name;
+					else if (type(x.iface) == 'string') nm = x.iface;
+				}
+				if (nm != null) out[length(out)] = nm;
+			}
+		}
+	} catch (e) { }
+
+	if (length(out) > 0) return out;
+
+	// 兜底：balance 关掉 → 不参与；主线路可用则只用主线路，否则才带 standby
+	let b = (type(m.balance) == 'object') ? m.balance : {};
+	if (!d_bool(b.enabled)) return out;
+
+	let primary = [], backup = [];
+	let ifl = (m != null && type(m.ifaces) == 'array') ? m.ifaces : [];
+	for (let i = 0; i < length(ifl); i++) {
+		let ifc = ifl[i];
+		if (type(ifc) != 'object' || type(ifc.name) != 'string') continue;
+		if (!d_bool(ifc.enabled)) continue;
+		let st = hs[ifc.name];
+		let state = (type(st) == 'object' && type(st.state) == 'string') ? st.state : 'online';
+		if (state != 'online' && state != 'degraded') continue;
+		if (d_bool(ifc.standby)) backup[length(backup)] = ifc.name;
+		else primary[length(primary)] = ifc.name;
+	}
+	if (length(primary) > 0) return primary;
+	return backup;
+}
+
+// 应用前的"在线线路数"（看门狗判据：>=1 说明本来有网）
+function d_online_count(m, states) {
+	if (m == null || type(states) != 'object') return 0;
+	let n = 0;
+	let ifl = (type(m.ifaces) == 'array') ? m.ifaces : [];
+	for (let i = 0; i < length(ifl); i++) {
+		let ifc = ifl[i];
+		if (type(ifc) != 'object' || type(ifc.name) != 'string') continue;
+		if (!d_bool(ifc.enabled)) continue;
+		let st = states[ifc.name];
+		if (type(st) != 'object') continue;
+		if (st.state == 'online' || st.state == 'degraded') n++;
+	}
+	return n;
+}
+
+function d_counters_flush() {
+	D.counters = null;
+	D.counters_at = 0;
+}
+
+// 策略命中计数：nft.uc 返回 { "<policy>": 命中包数 }。
+// UI（overview.js）按「线路名」读 counters[name] 展示，所以这里额外按策略 target
+// 聚合出一份线路级合计；与策略名同名的键不覆盖（策略名优先）。
+function d_counters() {
+	let now = sw_mono();
+	if (D.counters != null && (now - D.counters_at) < 3) return D.counters;
+
+	let raw = {};
+	try {
+		let r = sw_nft_counters();
+		if (type(r) == 'object') raw = r;
+	} catch (e) { raw = {}; }
+
+	let out = {};
+	for (let k in raw) {
+		let v = raw[k];
+		if (type(v) == 'int' || type(v) == 'double') out[k] = v;
+	}
+
+	let m = D.model;
+	let policies = (m != null && type(m.policies) == 'array') ? m.policies : [];
+	let agg = {};
+	for (let i = 0; i < length(policies); i++) {
+		let p = policies[i];
+		if (type(p) != 'object' || type(p.name) != 'string') continue;
+		let hits = out[p.name];
+		if (type(hits) != 'int' && type(hits) != 'double') continue;
+		let tgt = (type(p.target) == 'string') ? p.target : '';
+		if (length(tgt) == 0 || tgt == 'balance' || tgt == 'main' || tgt == 'block' || tgt == 'proxy') continue;
+		let prev = agg[tgt];
+		agg[tgt] = ((type(prev) == 'int' || type(prev) == 'double') ? prev : 0) + hits;
+	}
+	for (let k in agg) {
+		if (out[k] == null) out[k] = agg[k];
+	}
+
+	D.counters = out;
+	D.counters_at = now;
+	return out;
+}
+
+function d_dns_nftset() {
+	try { return (sw_dns_nftset_supported() == true); } catch (e) { return false; }
+}
+
+// 单条线路的对外视图（design.md 6.4 status.ifaces[name] 字段）
+// global_on = 总开关；关闭时统一显示 disabled（守护进程已清空运行态）
+function d_iface_public(ifc, hs, scheduled, global_on) {
+	let st = (type(hs) == 'object') ? hs : {};
+	let enabled = d_bool(ifc.enabled) && (global_on != false);
+	let state;
+
+	if (global_on == false) {
+		state = 'disabled';
+	} else if (type(st.state) == 'string') {
+		state = st.state;
+	} else {
+		state = enabled ? 'online' : 'disabled';
+	}
+
+	let out = {
+		name: ifc.name,
+		label: ifc.label,
+		network: ifc.network,
+		index: d_num(ifc.index, null),
+		mark: d_num(ifc.mark, null),
+		table: d_num(ifc.table, null),
+		enabled: enabled,
+		family: ifc.family,
+		method: (type(ifc.method) == 'string') ? ifc.method : ifc.track_method,
+		port: d_num(ifc.port, d_num(ifc.track_port, null)),
+		track: (type(ifc.track) == 'array') ? ifc.track : [],
+		weight: d_num(ifc.weight, 1),
+		standby: d_bool(ifc.standby),
+		state: state,
+		score: d_num(st.score, 0),
+		latency: d_num(st.latency, null),
+		loss: d_num(st.loss, null),
+		last_change: d_num(st.last_change, null),
+		probes: (type(st.probes) == 'array') ? st.probes : [],
+		dev: st.dev,
+		src4: st.src4,
+		gw4: st.gw4,
+		src6: st.src6,
+		gw6: st.gw6,
+		rx_bytes: d_num(st.rx_bytes, null),
+		tx_bytes: d_num(st.tx_bytes, null),
+		sample_time: d_num(st.sample_time, null),
+		managed: (global_on == false) ? false : (st.managed == true),
+		scheduled: (scheduled == true),
+		operator: (type(ifc.operator_resolved) == 'string') ? ifc.operator_resolved
+		          : ((type(ifc.operator) == 'string') ? ifc.operator : null)
+	};
+
+	return out;
+}
+
+function d_balance_info(m, snap, scheduled) {
+	let b = (m != null && type(m.balance) == 'object') ? m.balance : {};
+	let settings = (m != null && type(m.settings) == 'object') ? m.settings : {};
+
+	let members = [];
+	if (type(b.members) == 'array') {
+		for (let i = 0; i < length(b.members); i++) {
+			if (type(b.members[i]) == 'string') members[length(members)] = b.members[i];
+		}
+	}
+
+	let sched = [];
+	for (let i = 0; i < length(scheduled); i++) sched[length(sched)] = scheduled[i];
+
+	let sticky = d_num(b.sticky, 0);
+	if (sticky == 0) sticky = d_num(settings.sticky, 0);
+
+	return {
+		enabled: d_bool(b.enabled),
+		mode: (type(b.mode) == 'string') ? b.mode : 'weighted',
+		members: members,
+		scheduled: sched,
+		sticky: sticky
+	};
+}
+
+// status.json 内容（design.md 6.5）
+function d_snapshot() {
+	let snap = null;
+	try { snap = sw_health_status(); } catch (e) { snap = null; }
+	let hs = (type(snap) == 'object' && type(snap.ifaces) == 'object') ? snap.ifaces : {};
+
+	let out = {
+		generation: D.generation,
+		updated: d_now(),
+		override: D.override,
+		ifaces: {}
+	};
+
+	for (let name in hs) {
+		let s = hs[name];
+		if (type(s) != 'object') continue;
+		out.ifaces[name] = {
+			state: s.state,
+			score: s.score,
+			latency: s.latency,
+			loss: s.loss,
+			last_change: s.last_change,
+			probes: s.probes,
+			dev: s.dev,
+			src4: s.src4,
+			gw4: s.gw4,
+			src6: s.src6,
+			gw6: s.gw6,
+			scheduled: s.scheduled,
+			managed: s.managed,
+			weight: s.weight,
+			standby: s.standby
+		};
+	}
+
+	return out;
+}
+
+function d_write_status(reason) {
+	let snap = null;
+	try { snap = d_snapshot(); } catch (e) { snap = null; }
+	if (snap == null) return false;
+	try {
+		sw_write_json(D_STATUS, snap);
+	} catch (e) {
+		sw_log('warn', '写入 status.json 失败（' + reason + '）: ' + '' + e);
+		return false;
+	}
+	D.last_status_at = sw_mono();
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// 事务下发（design-v2 第 4 节）：txn.uc 的 sw_txn_apply，失败退化为 v1 流程
+// ---------------------------------------------------------------------------
+
+// 归一化事务结果，保证后面代码只看到一套字段
+function d_txn_norm(r) {
+	let out = {
+		ok: false,
+		errors: [],
+		warnings: [],
+		applied: [],
+		nft: { ok: false, mode: null },
+		route_ok: false,
+		rolled_back: false,
+		snapshot: null,
+		precheck: null,
+		verify: null,
+		legacy: false
+	};
+	if (type(r) != 'object') return out;
+
+	out.ok = (r.ok == true);
+	if (type(r.errors) == 'array') for (let i = 0; i < length(r.errors); i++) out.errors[length(out.errors)] = '' + r.errors[i];
+	if (type(r.warnings) == 'array') for (let i = 0; i < length(r.warnings); i++) out.warnings[length(out.warnings)] = '' + r.warnings[i];
+	if (type(r.applied) == 'array') out.applied = r.applied;
+	out.nft = (type(r.nft) == 'object') ? r.nft : { ok: false, mode: null };
+	out.rolled_back = (r.rolled_back == true);
+	out.snapshot = (type(r.snapshot) == 'object') ? r.snapshot : null;
+	out.precheck = (type(r.precheck) == 'object') ? r.precheck : null;
+	out.verify = (type(r.verify) == 'object') ? r.verify : null;
+
+	/* route_ok：事务结果里显式给了就用它；否则看校验结论（rule 为 null = 跳过检查，按成功算） */
+	if (r.route_ok != null) out.route_ok = (r.route_ok == true);
+	else if (type(r.verify) == 'object') out.route_ok = (r.verify.rule != false);
+	else out.route_ok = true;
+
+	return out;
+}
+
+// 旧流程（txn.uc 载入失败时的兜底）：清不再需要的表号 → route_apply → nft_apply
+function d_legacy_apply(m_eff, states) {
+	let res = {
+		ok: true, errors: [], warnings: [], applied: [],
+		nft: { ok: false, mode: 'legacy' }, route_ok: false,
+		rolled_back: false, snapshot: null, legacy: true
+	};
+
+	let old_applied = (type(D.applied) == 'array') ? D.applied : [];
+	let want_tables = {};
+	let ifl_m = (type(m_eff.ifaces) == 'array') ? m_eff.ifaces : [];
+	for (let i = 0; i < length(ifl_m); i++) {
+		let t = (type(ifl_m[i]) == 'object') ? ifl_m[i].table : null;
+		if (type(t) == 'int' || type(t) == 'double') want_tables[t] = true;
+	}
+	let stale = [];
+	for (let i = 0; i < length(old_applied); i++) {
+		let rec = old_applied[i];
+		let t = (type(rec) == 'object') ? rec.table : null;
+		if (type(t) != 'int' && type(t) != 'double') stale[length(stale)] = rec;
+		else if (want_tables[t] != true) stale[length(stale)] = rec;
+	}
+	if (length(stale) > 0) {
+		try { sw_route_cleanup(stale); }
+		catch (e) { res.errors[length(res.errors)] = '清理旧路由失败: ' + '' + e; }
+	}
+
+	let rres = null;
+	try { rres = sw_route_apply(m_eff, states); }
+	catch (e) { rres = null; res.errors[length(res.errors)] = '下发路由失败: ' + '' + e; }
+
+	res.route_ok = (type(rres) == 'object');
+	if (type(rres) == 'object' && type(rres.errors) == 'array')
+		for (let i = 0; i < length(rres.errors); i++) res.errors[length(res.errors)] = '路由: ' + '' + rres.errors[i];
+
+	if (type(rres) == 'object' && type(rres.applied) == 'array') res.applied = rres.applied;
+
+	let nres = null;
+	try { nres = sw_nft_apply(m_eff, states); }
+	catch (e) { nres = null; res.errors[length(res.errors)] = '下发 nft 规则失败: ' + '' + e; }
+
+	res.nft = { ok: (type(nres) == 'object' && nres.ok == true), mode: 'legacy' };
+	if (type(nres) == 'object' && type(nres.errors) == 'array')
+		for (let i = 0; i < length(nres.errors); i++) res.errors[length(res.errors)] = 'nft: ' + '' + nres.errors[i];
+
+	if (!res.nft.ok) d_log('err', 'nft 规则下发未成功，检查 ' + D_RULESET + '（失败脚本另见 /var/run/smartwan/ruleset.last.nft）');
+
+	res.ok = res.nft.ok;
+	return res;
+}
+
+// 统一入口：优先事务（预检 + 快照 + 校验 + 自动回滚），否则退化
+function d_txn_apply(m_eff, states, reason) {
+	if (D_MODS.txn) {
+		let r = d_try3(sw_txn_apply, m_eff, states, { reason: reason });
+
+		if (type(r) == 'object') {
+			let norm = d_txn_norm(r);
+			norm.legacy = false;
+			return norm;
+		}
+		d_log('warn', 'sw_txn_apply 没有返回结果，退化为内置下发流程');
+	} else {
+		d_log('warn', 'txn.uc 未载入，使用内置下发流程（无预检/无快照/无自动回滚）');
+	}
+
+	let legacy = d_legacy_apply(m_eff, states);
+	return d_txn_norm(legacy);
+}
+
+// ---------------------------------------------------------------------------
+// 自动回滚看门狗（design-v2 2.1 settings.auto_rollback）
+// ---------------------------------------------------------------------------
+
+function d_auto_rollback_on(m) {
+	let s = (m != null && type(m.settings) == 'object') ? m.settings : {};
+	// 字段缺失时按 design-v2 的默认值 1 处理
+	if (s.auto_rollback == null) return true;
+	return d_bool(s.auto_rollback);
+}
+
+function d_watch_cancel() {
+	if (type(D.watch) != 'object') { D.watch = null; return; }
+	d_timer_kill(D.watch.timer);
+	D.watch = null;
+}
+
+/*
+ * 这个下发原因是否允许启动看门狗 / 触发快照清理：
+ *   * 白名单原因（改配置、改线路、GEO 更新、回滚后重下发）—— 可能"把好网络改坏"
+ *   * hotplug 类原因（含 "hotplug ifup wan" 这种带参数的串）
+ * 排除 state-change / auto-rollback：健康检测自身波动或回滚后的收敛不能再触发看门狗，
+ * 否则一次运营商大故障会把配置反复回滚。
+ */
+function d_watch_reason_ok(reason) {
+	if (type(reason) != 'string' || length(reason) == 0) return false;
+	if (D_WATCH_REASONS[reason] == true) return true;
+	if (sw__contains(reason, 'hotplug')) return true;
+	return false;
+}
+
+/**
+ * 应用成功后启动看门狗：
+ *   pre_online  = 应用前的在线线路数（>=1 才有意义）
+ *   snapshot_id = 本次事务生成的快照（回滚目标）
+ * 满足条件才起表，60 秒后由 d_watch_fire() 判定。
+ */
+function d_watch_arm(reason, m, pre_online, snapshot_id) {
+	d_watch_cancel();
+
+	if (D.rb_guard) return false;
+	if (!d_auto_rollback_on(m)) return false;
+	if (pre_online <= 0) {
+		d_log('info', '自动回滚看门狗未启动：应用前没有在线线路，无法判定"改坏了"');
+		return false;
+	}
+	if (type(snapshot_id) != 'string' || length(snapshot_id) == 0) {
+		d_log('warn', '自动回滚看门狗未启动：本次没有快照可回滚');
+		return false;
+	}
+
+	let t = d_timer_new(D_WATCH_MS, d_watch_fire);
+	if (t == null) {
+		d_log('warn', '自动回滚看门狗未启动：uloop 定时器不可用');
+		return false;
+	}
+
+	D.watch = { timer: t, snapshot_id: snapshot_id, pre_online: pre_online, at: sw_mono() };
+	d_log('info', sprintf('自动回滚看门狗已启动：%d 秒后若在线线路全部掉线则回滚到快照 %s',
+	                      D_WATCH_MS / 1000, snapshot_id));
+	return true;
+}
+
+function d_watch_fire() {
+	let w = D.watch;
+	D.watch = null;
+
+	if (type(w) != 'object') return;
+	if (D.rb_guard) return;
+
+	let m = D.model;
+	let states = d_collect_states(m);
+	let online = d_online_count(m, states);
+
+	if (online > 0) {
+		d_log('info', sprintf('自动回滚看门狗：仍有 %d 条线路在线，不回滚（快照 %s 保留）',
+		                      online, w.snapshot_id));
+		return;
+	}
+
+	if (!D_MODS.snapshot) {
+		d_log('err', '自动回滚失败：snapshot.uc 未载入（缺 sw_snap_restore）');
+		return;
+	}
+
+	D.rb_guard = true;
+	d_log('err', sprintf('自动回滚触发：应用前有 %d 条在线线路，现在全部掉线；回滚到快照 %s',
+	                     w.pre_online, w.snapshot_id));
+
+	let r = d_try1(sw_snap_restore, w.snapshot_id);
+
+	if (type(r) == 'object' && r.ok == true) {
+		d_log('notice', '已恢复到快照 ' + w.snapshot_id + '，重新下发恢复后的配置');
+		D.override = null;
+		// no_watch：回滚后的这次下发不再启动看门狗，避免来回震荡
+		let res = d_apply('auto-rollback', { keep_override: true, no_watch: true });
+		d_log(res.ok ? 'notice' : 'err',
+		      '自动回滚后的重新下发' + (res.ok ? '成功' : '失败（见错误清单）'));
+	} else {
+		let errs = (type(r) == 'object' && type(r.errors) == 'array') ? join('; ', r.errors) : '未知原因';
+		d_log('err', '自动回滚失败：' + errs);
+	}
+
+	D.rb_guard = false;
+	d_write_status('auto-rollback');
+}
+
+// ---------------------------------------------------------------------------
+// GEO 定时更新（design-v2 2.4 config geo）
+// ---------------------------------------------------------------------------
+
+// 读 config geo：优先用 geo.uc 的 sw_geo_status()（它已处理 uci 默认值），失败再直读 uci
+function d_geo_conf() {
+	let out = { enabled: true, auto_update: true, update_interval: 24 };
+
+	let g = D_MODS.geo ? d_try0(sw_geo_status) : null;
+	if (type(g) == 'object') {
+		out.enabled = (g.enabled == null) ? true : d_bool(g.enabled);
+		out.auto_update = (g.auto_update == null) ? true : d_bool(g.auto_update);
+		let iv = d_num(g.update_interval, 24);
+		out.update_interval = (iv == null || iv < 1) ? 24 : iv;
+		return out;
+	}
+
+	let uci = null;
+	try { uci = require('uci'); } catch (e) { uci = null; }
+	if (uci == null) return out;
+
+	let c = null;
+	try { c = uci.cursor(); } catch (e) { c = null; }
+	if (c == null) return out;
+
+	let s = null;
+	try { s = c.get('smartwan', 'geo'); } catch (e) { s = null; }
+	if (type(s) != 'object') return out;
+
+	out.enabled = (s.enabled == null) ? true : d_bool(s.enabled);
+	out.auto_update = (s.auto_update == null) ? true : d_bool(s.auto_update);
+	let iv = d_num(s.update_interval, 24);
+	out.update_interval = (iv == null || iv < 1) ? 24 : iv;
+	return out;
+}
+
+function d_geo_busy_clear() {
+	if (!D.geo_busy) return;
+	if ((sw_mono() - D.geo_busy_at) > D_GEO_BUSY_MAX) {
+		D.geo_busy = false;
+		d_log('warn', 'GEO 更新占用标记超时，已清除（上次 smartwan-geo 可能异常退出）');
+	}
+}
+
+/**
+ * 后台拉起 smartwan-geo：**不能阻塞 uloop**。
+ * 原因：脚本成功后自己会 `ubus call smartwan geo_reload`；若守护进程在 sw_run() 里同步
+ * 等待脚本退出，就等于自己等自己（ubus 请求要回到 uloop 才会被处理）→ 死锁到超时。
+ * 因此这里用 popen 把 shell 立刻放走（子进程由 init 收养），完成后由脚本的 geo_reload
+ * 回调我们做重下发。
+ */
+function d_geo_spawn(why, extra) {
+	if (D_FS == null) return false;
+
+	let script = '/usr/sbin/smartwan-geo';
+	let exists = false;
+	try { exists = (type(D_FS.stat(script)) == 'object'); } catch (e) { exists = false; }
+	if (!exists) exists = sw__exec_quiet('test -x ' + script, 10);
+	if (!exists) {
+		d_log('warn', 'GEO 更新跳过：不存在可执行的 ' + script + '（' + why + '）');
+		return false;
+	}
+
+	d_geo_busy_clear();
+	if (D.geo_busy) {
+		d_log('info', 'GEO 更新已在进行，跳过本次触发（' + why + '）');
+		return false;
+	}
+
+	/* extra 只允许内部常量（--force / --dry-run），不拼接任何外部输入 */
+	let cmd = script + ' --quiet';
+
+	if (type(extra) == 'string' && length(extra) > 0)
+		cmd = cmd + ' ' + extra;
+
+	let p = null;
+	try { p = D_FS.popen(cmd + ' >/dev/null 2>&1 &', 'r'); } catch (e) { p = null; }
+	if (p == null) {
+		d_log('warn', 'GEO 更新启动失败：popen 失败（' + why + '）');
+		return false;
+	}
+
+	// shell 立刻退出（真正的更新脚本被 init 收养），这里只做善后，不等待更新结果
+	try { p.read('all'); } catch (e) { }
+	try { p.close(); } catch (e) { }
+
+	D.geo_busy = true;
+	D.geo_busy_at = sw_mono();
+	d_log('notice', '已在后台启动 GEO 数据更新（' + cmd + '，' + why + '）');
+	return true;
+}
+
+function d_geo_tick() {
+	D.geo_timer = null;
+	d_geo_spawn('timer');
+	d_geo_timer_start();
+}
+
+function d_geo_timer_start() {
+	let g = d_geo_conf();
+
+	if (!g.enabled || !g.auto_update) {
+		d_log('info', 'GEO 自动更新未启用（enabled/auto_update），不启动定时器');
+		return false;
+	}
+
+	let hours = d_num(g.update_interval, 24);
+	if (hours == null || hours < 1) hours = 24;
+	if (hours > 720) hours = 720;
+
+	let ms = int(hours * 3600 * 1000);
+	let t = d_timer_new(ms, d_geo_tick);
+	if (t == null) {
+		d_log('warn', 'GEO 自动更新定时器创建失败（uloop 不可用）');
+		return false;
+	}
+
+	d_geo_timer_kill();
+	D.geo_timer = t;
+	d_log('info', sprintf('GEO 自动更新：每 %d 小时执行一次 smartwan-geo --quiet', hours));
+	return true;
+}
+
+function d_geo_timer_kill() {
+	if (type(D.geo_timer) != 'object') { D.geo_timer = null; return; }
+	d_timer_kill(D.geo_timer);
+	D.geo_timer = null;
+}
+
+// ---------------------------------------------------------------------------
+// 下发（唯一入口，串行化）
+// ---------------------------------------------------------------------------
+
+function d_teardown(reason, errors) {
+	D.override = null;
+	d_watch_cancel();
+
+	try { sw_health_stop(); } catch (e) { }
+
+	try {
+		sw_nft_clear();
+	} catch (e) {
+		errors[length(errors)] = '清除 nft 表失败: ' + '' + e;
+	}
+
+	if (type(D.applied) == 'array' && length(D.applied) > 0) {
+		try {
+			sw_route_cleanup(D.applied);
+		} catch (e) {
+			errors[length(errors)] = '清理路由规则失败: ' + '' + e;
+		}
+	}
+	D.applied = [];
+
+	try {
+		sw_dns_clear();
+	} catch (e) {
+		errors[length(errors)] = '清除域名分流失败: ' + '' + e;
+	}
+
+	D.nft_ok = false;
+	D.route_ok = false;
+	D.dns_ok = false;
+	D.generation++;
+	d_counters_flush();
+	d_log('notice', '总开关已关闭，数据面已清理（' + reason + '）');
+	d_write_status(reason);
+
+	return { ok: true, errors: errors, reason: reason, generation: D.generation, changed: true };
+}
+
+function d_apply_inner(reason, opts) {
+	let errors = [];
+	let warnings = [];
+
+	let m = null;
+	try {
+		m = sw_model_load();
+	} catch (e) {
+		m = null;
+		errors[length(errors)] = '读取 uci 配置失败: ' + '' + e;
+	}
+	if (type(m) != 'object') {
+		// 配置完全读不出来：保留上一次下发的规则，避免断网
+		d_log('err', '模型加载失败，保留上一次下发结果（' + reason + '）');
+		return { ok: false, errors: errors, reason: reason, generation: D.generation, changed: false };
+	}
+	D.model = m;
+
+	if (!opts.keep_override) D.override = null;
+
+	let enabled = false;
+	if (type(m.settings) == 'object') enabled = d_bool(m.settings.enabled);
+	if (!enabled) return d_teardown(reason, errors);
+
+	// 1) 健康检测：建立/续用运行态（保留历史分数），并立刻刷新 dev/gw
+	try {
+		sw_health_start(m, swd_on_health_change);
+	} catch (e) {
+		errors[length(errors)] = '健康检测启动失败: ' + '' + e;
+	}
+
+	// 2) 运行态（route.uc / nft.uc 判断可用线路的依据）
+	let states = d_collect_states(m);
+	let m_eff = d_effective_model(m);
+
+	// 应用前的在线线路数：自动回滚看门狗的判据（必须在下发前采集）
+	let pre_online = d_online_count(m, states);
+
+	// 3) 事务下发：生成/预检 → 快照 → 路由 → nft → 校验 → 失败回滚
+	let txn = d_txn_apply(m_eff, states, reason);
+
+	D.last_txn = {
+		ok: txn.ok,
+		legacy: txn.legacy,
+		rolled_back: txn.rolled_back,
+		snapshot: (type(txn.snapshot) == 'object' && txn.snapshot.id != null) ? txn.snapshot.id : null,
+		errors: length(txn.errors),
+		warnings: length(txn.warnings),
+		updated: d_now()
+	};
+
+	D.nft_ok = (type(txn.nft) == 'object' && txn.nft.ok == true);
+	D.route_ok = (txn.route_ok == true);
+
+	if (type(txn.applied) == 'array') {
+		D.applied = txn.applied;
+	} else {
+		D.applied = [];
+	}
+
+	for (let i = 0; i < length(txn.warnings); i++)
+		warnings[length(warnings)] = 'txn: ' + txn.warnings[i];
+	for (let i = 0; i < length(txn.errors); i++)
+		errors[length(errors)] = 'txn: ' + txn.errors[i];
+
+	if (txn.rolled_back)
+		d_log('warn', '本次下发失败已自动回滚到事务前快照（' + reason + '）');
+
+	// 4) 域名分流（dnsmasq nftset 段，写 uci /etc/config/dhcp 的 ipset 段）
+	//    必须在 nft 表建立之后：集合要先存在，dnsmasq reload 才有写入目标（design.md 4.4）
+	try {
+		let dres = sw_dns_sync(m);
+		D.dns_ok = (type(dres) == 'object' && dres.ok == true);
+		if (type(dres) == 'object' && type(dres.errors) == 'array') {
+			for (let i = 0; i < length(dres.errors); i++)
+				errors[length(errors)] = 'dns: ' + '' + dres.errors[i];
+		}
+	} catch (e) {
+		D.dns_ok = false;
+		errors[length(errors)] = '域名分流同步失败: ' + '' + e;
+	}
+
+	D.generation++;
+	d_counters_flush();
+	d_log(txn.ok ? 'notice' : 'warn', '已下发（' + reason + '，第 ' + D.generation + ' 代）');
+	d_write_status(reason);
+
+	// 5) 自动回滚看门狗（只在"改配置/改线路"类原因、且事务真的成功时才起表）
+	let snap_id = (type(txn.snapshot) == 'object' && txn.snapshot.id != null) ? '' + txn.snapshot.id : null;
+
+	if (opts.no_watch != true && txn.ok && txn.legacy != true && d_watch_reason_ok(reason))
+		d_watch_arm(reason, m, pre_online, snap_id);
+
+	// 6) 快照清理（保留最近 10 份，避免把 /etc 撑爆）
+	if (d_watch_reason_ok(reason) || reason == 'state-change') {
+		let pr = D_MODS.snapshot ? d_try1(sw_snap_prune, D_SNAP_KEEP) : null;
+		if (type(pr) == 'object' && type(pr.errors) == 'array' && length(pr.errors) > 0)
+			d_log('warn', '快照清理有问题：' + join('; ', pr.errors));
+	}
+
+	return {
+		ok: txn.ok,
+		errors: errors,
+		warnings: warnings,
+		reason: reason,
+		generation: D.generation,
+		changed: true,
+		rolled_back: txn.rolled_back,
+		snapshot: snap_id,
+		precheck: txn.precheck,
+		verify: txn.verify
+	};
+}
+
+function d_apply(reason, opts) {
+	if (type(opts) != 'object') opts = {};
+	if (D.busy) {
+		// 单线程 uloop 下不会真正并发，这里只做防御
+		d_log('warn', '正在下发中，忽略本次请求（' + reason + '）');
+		return { ok: false, errors: [ '正在下发中' ], reason: reason, generation: D.generation };
+	}
+
+	D.busy = true;
+	d_lock_beat();
+
+	let out = null;
+	try {
+		out = d_apply_inner(reason, opts);
+	} catch (e) {
+		d_log('err', '下发异常（' + reason + '）: ' + '' + e);
+		out = { ok: false, errors: [ '下发异常: ' + '' + e ], reason: reason, generation: D.generation };
+	}
+
+	D.busy = false;
+	d_lock_beat();
+
+	if (type(out) != 'object') out = { ok: false, errors: [], reason: reason, generation: D.generation };
+	if (type(out.errors) == 'array' && length(out.errors) > 0) {
+		out.ok = false;
+		let shown = [];
+		for (let i = 0; i < length(out.errors) && i < 8; i++) shown[length(shown)] = out.errors[i];
+		d_log('warn', '下发有 ' + length(out.errors) + ' 个问题: ' + join('; ', shown));
+	}
+
+	return out;
+}
+
+// 健康状态变化回调（design.md 5.2：状态变化才重算并重下发）
+function swd_on_health_change(name, old_state, new_state) {
+	D.dirty = true;
+
+	if (new_state == 'offline' || new_state == 'disabled') {
+		let m = D.model;
+		let ifc = null;
+		try { ifc = (m != null) ? sw_model_iface(m, name) : null; } catch (e) { ifc = null; }
+
+		if (type(ifc) == 'object' && d_bool(ifc.flush_conntrack)) {
+			let mode = 'secured';
+			try { mode = '' + m.settings.switch_mode; } catch (e) { mode = 'secured'; }
+
+			if (mode == 'fast') {
+				try {
+					sw_route_flush_conntrack(ifc.mark);
+					d_log('notice', '线路 ' + name + ' 下线，已清理其会话（switch_mode=fast）');
+				} catch (e) {
+					d_log('warn', '清理线路 ' + name + ' 会话失败: ' + '' + e);
+				}
+			} else {
+				d_log('info', '线路 ' + name + ' 下线，保留既有会话（switch_mode=secured）');
+			}
+		}
+	}
+
+	// 可用集合变了 → 重新生成 nft / 刷新路由
+	d_apply('state-change', { keep_override: true });
+	d_write_status('state-change');
+}
+
+// ---------------------------------------------------------------------------
+// 延迟重下发（hotplug 抖动合并）
+// ---------------------------------------------------------------------------
+
+function d_reconf_timer_cb() {
+	let reason = (type(D.pending_reason) == 'string') ? D.pending_reason : 'hotplug';
+	D.pending_reason = null;
+	d_apply(reason, { keep_override: true });
+	d_write_status(reason);
+}
+
+function d_schedule_reconfigure(delay_ms, reason) {
+	D.pending_reason = reason;
+	if (D_ULOOP == null) {
+		d_apply(reason, { keep_override: true });
+		return false;
+	}
+
+	if (D.reconf_timer == null) {
+		let t = null;
+		try { t = D_ULOOP.timer(delay_ms, d_reconf_timer_cb); } catch (e) { t = null; }
+		D.reconf_timer = t;
+	}
+
+	if (D.reconf_timer == null) {
+		// 定时器不可用：退化为同步执行
+		D.pending_reason = null;
+		d_apply(reason, { keep_override: true });
+		return false;
+	}
+
+	/* 兼容两种 uloop 实现：需要 set() 的版本显式起表；构造即计时的版本直接用 */
+	if (type(D.reconf_timer.set) == 'function') {
+		try {
+			D.reconf_timer.set(delay_ms);
+		} catch (e) {
+			D.pending_reason = null;
+			d_apply(reason, { keep_override: true });
+			return false;
+		}
+	}
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// 日志读取
+// ---------------------------------------------------------------------------
+
+function d_read_log(n) {
+	let lines = [];
+
+	let raw = null;
+	try { raw = sw_run('logread', 8); } catch (e) { raw = null; }
+	if (type(raw) == 'object' && type(raw.out) == 'string' && length(raw.out) > 0) {
+		let all = split(raw.out, '\n');
+		for (let i = 0; i < length(all); i++) {
+			let l = trim(all[i]);
+			if (length(l) == 0) continue;
+			if (index(l, 'smartwan') < 0) continue;
+			lines[length(lines)] = l;
+		}
+	}
+
+	if (length(lines) == 0) {
+		// 兜底：守护进程内存环形缓冲
+		for (let i = 0; i < length(D.ring); i++) {
+			let e = D.ring[i];
+			if (type(e) != 'object') continue;
+			let ts = d_hms(e.t);
+			lines[length(lines)] = (length(ts) > 0 ? ts + ' ' : '') + '[' + e.level + '] ' + e.msg;
+		}
+	}
+
+	if (length(lines) <= n) return lines;
+
+	let tail = [];
+	for (let i = length(lines) - n; i < length(lines); i++) tail[length(tail)] = lines[i];
+	return tail;
+}
+
+// ---------------------------------------------------------------------------
+// ubus 方法实现（design.md 6.4 + design-v2 第 5 节）
+// ---------------------------------------------------------------------------
+
+function swd_method_status(req, msg) {
+	msg = (type(msg) == 'object') ? msg : {};
+	let m = D.model;
+
+	let snap = null;
+	try { snap = sw_health_status(); } catch (e) { snap = null; }
+	let hs = (type(snap) == 'object' && type(snap.ifaces) == 'object') ? snap.ifaces : {};
+
+	let want = (type(msg.interface) == 'string' && length(msg.interface) > 0) ? msg.interface : null;
+
+	let scheduled = d_scheduled_names(m, snap);
+	let smap = {};
+	for (let i = 0; i < length(scheduled); i++) smap[scheduled[i]] = true;
+
+	let global_on = (m != null && type(m.settings) == 'object') ? d_bool(m.settings.enabled) : false;
+
+	let ifaces = {};
+	let ifl = (m != null && type(m.ifaces) == 'array') ? m.ifaces : [];
+	for (let i = 0; i < length(ifl); i++) {
+		let ifc = ifl[i];
+		if (type(ifc) != 'object' || type(ifc.name) != 'string') continue;
+		let name = ifc.name;
+		if (want != null && name != want) continue;
+		ifaces[name] = d_iface_public(ifc, hs[name], smap[name] == true, global_on);
+	}
+
+	let out = {
+		enabled: (m != null) ? d_bool((type(m.settings) == 'object') ? m.settings.enabled : false) : false,
+		uptime: sw_mono() - D.t0,
+		generation: D.generation,
+		applied: { nft: D.nft_ok, route: D.route_ok },
+		override: D.override,
+		ifaces: ifaces,
+		balance: d_balance_info(m, snap, scheduled),
+		counters: d_counters(),
+		dns: { nftset: d_dns_nftset(), ok: D.dns_ok },
+		mode: (m != null && type(m.settings) == 'object' && type(m.settings.mode) == 'string')
+		      ? m.settings.mode : 'router',
+		auto_rollback: (m != null) ? d_auto_rollback_on(m) : true,
+		watchdog: (type(D.watch) == 'object')
+		          ? { active: true, snapshot: D.watch.snapshot_id, pre_online: D.watch.pre_online }
+		          : { active: false },
+		last_txn: D.last_txn,
+		updated: d_now()
+	};
+
+	if (want != null && ifaces[want] == null) out.error = '未知线路: ' + want;
+	return out;
+}
+
+function swd_method_interfaces(req, msg) {
+	let m = D.model;
+
+	let snap = null;
+	try { snap = sw_health_status(); } catch (e) { snap = null; }
+	let hs = (type(snap) == 'object' && type(snap.ifaces) == 'object') ? snap.ifaces : {};
+
+	let scheduled = d_scheduled_names(m, snap);
+	let smap = {};
+	for (let i = 0; i < length(scheduled); i++) smap[scheduled[i]] = true;
+
+	let global_on = (m != null && type(m.settings) == 'object') ? d_bool(m.settings.enabled) : false;
+
+	let arr = [];
+	let ifl = (m != null && type(m.ifaces) == 'array') ? m.ifaces : [];
+	for (let i = 0; i < length(ifl); i++) {
+		let ifc = ifl[i];
+		if (type(ifc) != 'object' || type(ifc.name) != 'string') continue;
+		arr[length(arr)] = d_iface_public(ifc, hs[ifc.name], smap[ifc.name] == true, global_on);
+	}
+
+	return { ifaces: arr, count: length(arr), updated: d_now() };
+}
+
+function swd_method_reconfigure(req, msg) {
+	let res = d_apply('reconfigure', { keep_override: false });
+	return {
+		ok: (res.ok == true),
+		errors: (type(res.errors) == 'array') ? res.errors : [],
+		warnings: (type(res.warnings) == 'array') ? res.warnings : [],
+		rolled_back: (res.rolled_back == true),
+		snapshot: res.snapshot,
+		generation: D.generation
+	};
+}
+
+function swd_method_switch(req, msg) {
+	msg = (type(msg) == 'object') ? msg : {};
+	let name = msg.interface;
+	if (type(name) != 'string' || length(name) == 0)
+		return { ok: false, error: '缺少参数 interface' };
+
+	let m = D.model;
+	let ifc = null;
+	try { ifc = (m != null) ? sw_model_iface(m, name) : null; } catch (e) { ifc = null; }
+	if (type(ifc) != 'object') return { ok: false, error: '未知线路: ' + name };
+
+	D.override = name;
+	d_log('notice', '临时只走线路 ' + name + '（reconfigure 或重启后自动清除）');
+
+	let res = d_apply('switch', { keep_override: true });
+	return {
+		ok: (res.ok == true),
+		interface: name,
+		override: D.override,
+		errors: (type(res.errors) == 'array') ? res.errors : []
+	};
+}
+
+function swd_method_flush(req, msg) {
+	msg = (type(msg) == 'object') ? msg : {};
+	let m = D.model;
+	let errors = [];
+	let targets = [];
+
+	if (type(msg.interface) == 'string' && length(msg.interface) > 0) {
+		targets[length(targets)] = msg.interface;
+	} else {
+		let ifl = (m != null && type(m.ifaces) == 'array') ? m.ifaces : [];
+		for (let i = 0; i < length(ifl); i++) {
+			let ifc = ifl[i];
+			if (type(ifc) != 'object' || type(ifc.name) != 'string') continue;
+			if (!d_bool(ifc.enabled)) continue;
+			targets[length(targets)] = ifc.name;
+		}
+	}
+
+	let flushed = 0;
+	for (let i = 0; i < length(targets); i++) {
+		let name = targets[i];
+		let ifc = null;
+		try { ifc = (m != null) ? sw_model_iface(m, name) : null; } catch (e) { ifc = null; }
+		if (type(ifc) != 'object') {
+			errors[length(errors)] = '未知线路: ' + name;
+			continue;
+		}
+		try {
+			sw_route_flush_conntrack(ifc.mark);
+			flushed++;
+		} catch (e) {
+			errors[length(errors)] = name + ': ' + '' + e;
+		}
+	}
+
+	if (length(targets) == 0) errors[length(errors)] = '没有可清理的线路';
+	if (flushed > 0) d_log('notice', '已清理 ' + flushed + ' 条线路的会话');
+
+	return { ok: (length(errors) == 0), flushed: flushed, errors: errors };
+}
+
+function swd_method_probe(req, msg) {
+	msg = (type(msg) == 'object') ? msg : {};
+	let name = msg.interface;
+	if (type(name) != 'string' || length(name) == 0)
+		return { ok: false, error: '缺少参数 interface' };
+
+	let res = null;
+	try { res = sw_health_probe_now(D.model, name); } catch (e) { res = null; }
+	if (type(res) != 'object')
+		return { ok: false, ifname: name, results: [], error: '探测失败（线路不存在或探测器异常）' };
+
+	D.dirty = true;
+	return res;
+}
+
+function swd_method_notify(req, msg) {
+	msg = (type(msg) == 'object') ? msg : {};
+	let action = (type(msg.action) == 'string' && length(msg.action) > 0) ? msg.action : 'ifup';
+	let net = (type(msg.interface) == 'string') ? msg.interface : '';
+
+	let matched = [];
+	let m = D.model;
+	let ifl = (m != null && type(m.ifaces) == 'array') ? m.ifaces : [];
+	for (let i = 0; i < length(ifl); i++) {
+		let ifc = ifl[i];
+		if (type(ifc) != 'object' || type(ifc.network) != 'string') continue;
+		if (length(net) > 0 && ifc.network == net && type(ifc.name) == 'string')
+			matched[length(matched)] = ifc.name;
+	}
+
+	d_log('info', 'hotplug 事件: ' + action + ' ' + net +
+	      (length(matched) > 0 ? '（命中线路 ' + join(',', matched) + '）' : '（与本插件无关）'));
+
+	if (length(matched) > 0) {
+		// 合并 1 秒内的多次事件后全量重下发（PPPoE 重拨会连发多个）
+		d_schedule_reconfigure(1000, 'hotplug ' + action + ' ' + net);
+	}
+
+	return { ok: true, action: action, interface: net, matched: matched };
+}
+
+function swd_method_log(req, msg) {
+	msg = (type(msg) == 'object') ? msg : {};
+	let n = d_num(msg.lines, 200);
+	if (n == null) n = 200;
+	if (n < 1) n = 1;
+	if (n > 1000) n = 1000;
+	let lines = d_read_log(n);
+	return { lines: lines, count: length(lines) };
+}
+
+/* ---- v2: GEO ---- */
+
+function swd_method_geo_status(req, msg) {
+	let g = D_MODS.geo ? d_try0(sw_geo_status) : null;
+
+	if (type(g) != 'object') {
+		return {
+			enabled: false,
+			auto_update: false,
+			update_interval: 0,
+			last_update: null,
+			sets: {},
+			set_list: [],
+			missing: [],
+			errors: [ 'GEO 功能不可用：geo.uc 未载入或 sw_geo_status() 缺失' ]
+		};
+	}
+
+	// 归一化集合信息（保留 count/updated/updated_ts/exists/file/family/bytes）
+	// 同时给一份数组视图 set_list：CLI 的 jsonfilter 没法遍历对象的键，只能按下标取，
+	// 否则命令行 `smartwan geo status` 没法列出集合明细。
+	let sets = {};
+	let raw = (type(g.sets) == 'object') ? g.sets : {};
+	let set_list = [];
+	for (let name in raw) {
+		let s = raw[name];
+		if (type(s) != 'object') { sets[name] = { count: null, updated: null }; continue; }
+		sets[name] = {
+			count: (s.count == null) ? null : s.count,
+			updated: (s.updated == null) ? null : s.updated,
+			updated_ts: (s.updated_ts == null) ? null : s.updated_ts,
+			exists: (s.exists == true),
+			file: (type(s.file) == 'string') ? s.file : null,
+			family: (s.family == null) ? null : s.family,
+			bytes: (s.bytes == null) ? null : s.bytes
+		};
+		set_list[length(set_list)] = {
+			name: name,
+			count: sets[name].count,
+			updated: sets[name].updated,
+			exists: sets[name].exists,
+			file: sets[name].file
+		};
+	}
+
+	return {
+		enabled: d_bool(g.enabled),
+		auto_update: d_bool(g.auto_update),
+		update_interval: d_num(g.update_interval, 24),
+		last_update: (type(g.last_update) == 'string' && length(g.last_update) > 0) ? g.last_update : null,
+		cn_direct: d_bool(g.cn_direct),
+		cn_target: (type(g.cn_target) == 'string') ? g.cn_target : null,
+		cn_fallback_target: (type(g.cn_fallback_target) == 'string') ? g.cn_fallback_target : null,
+		dir: (type(g.dir) == 'string') ? g.dir : '/usr/share/smartwan/data',
+		sets: sets,
+		set_list: set_list,
+		missing: (type(g.missing) == 'array') ? g.missing : [],
+		sources: d_num(g.sources, 0),
+		busy: D.geo_busy,
+		errors: (type(g.errors) == 'array') ? g.errors : []
+	};
+}
+
+/**
+ * geo_update：**异步触发**，不阻塞 uloop（见 d_geo_spawn 的注释：脚本自己会
+ * `ubus call smartwan geo_reload`，同步等待会自锁）。
+ * 返回 { ok, updated:[], errors:[], started, note }：
+ *   ok=false 只在"脚本不存在/起不来"这类立刻能判定的失败时返回；
+ *   实际下载/合并结果请稍后用 geo_status（last_update/sets）或日志确认。
+ */
+function swd_method_geo_update(req, msg) {
+	msg = (type(msg) == 'object') ? msg : {};
+	let force = d_bool(msg.force);
+
+	let g = d_geo_conf();
+	if (!g.enabled) {
+		return { ok: false, started: false, updated: [], force: force,
+		         errors: [ 'GEO 总开关已关闭（config geo enabled=0），未执行更新' ] };
+	}
+
+	let started = d_geo_spawn(force ? 'ubus force' : 'ubus', force ? '--force' : null);
+
+	if (!started) {
+		return { ok: false, started: false, updated: [], force: force,
+		         errors: [ 'GEO 更新未启动（smartwan-geo 缺失、popen 失败或已有更新在跑），详见日志' ] };
+	}
+
+	return {
+		ok: true,
+		started: true,
+		updated: [],
+		force: force,
+		last_update: null,
+		note: '已在后台执行 /usr/sbin/smartwan-geo --quiet；完成后脚本会自行调用 ubus geo_reload ' +
+		      '触发重下发，可用 geo_status 查看 last_update 与各集合条数'
+	};
+}
+
+function swd_method_geo_reload(req, msg) {
+	D.geo_busy = false;
+
+	let g = D_MODS.geo ? d_try0(sw_geo_status) : null;
+	let last = (type(g) == 'object' && type(g.last_update) == 'string') ? g.last_update : null;
+
+	d_log('notice', 'GEO 数据已更新' + ((last == null) ? '' : '（last_update=' + last + '）') +
+	                '，开始按新数据重下发');
+
+	let res = d_apply('geo-reload', { keep_override: true });
+
+	return {
+		ok: (res.ok == true),
+		last_update: last,
+		errors: (type(res.errors) == 'array') ? res.errors : [],
+		rolled_back: (res.rolled_back == true),
+		generation: D.generation
+	};
+}
+
+/* ---- v2: 代理兼容审计 ---- */
+
+function swd_method_audit(req, msg) {
+	let r = D_MODS.proxy ? d_try1(sw_proxy_audit, D.model) : null;
+
+	if (type(r) != 'object') {
+		return { ok: false, detected: [], conflicts: [], advice: [],
+		         summary: {}, errors: [ 'proxy.uc 未载入或 sw_proxy_audit() 缺失' ] };
+	}
+
+	return r;
+}
+
+/* ---- v2: 快照 / 回滚 ---- */
+
+function swd_method_snapshots(req, msg) {
+	let list = D_MODS.snapshot ? d_try0(sw_snap_list) : null;
+	let latest = D_MODS.snapshot ? d_try0(sw_snap_latest) : null;
+
+	if (type(list) != 'array') {
+		return { list: [], latest: null, errors: [ 'snapshot.uc 未载入或 sw_snap_list() 缺失' ] };
+	}
+
+	let out = [];
+	for (let i = 0; i < length(list); i++) {
+		let s = list[i];
+		if (type(s) != 'object') continue;
+		out[length(out)] = {
+			ts: (s.ts == null) ? null : s.ts,
+			id: (type(s.id) == 'string') ? s.id : null,
+			reason: (type(s.reason) == 'string') ? s.reason : null,
+			time_str: (type(s.time_str) == 'string') ? s.time_str : null,
+			size: (s.size == null) ? 0 : s.size,
+			valid: (s.valid == true),
+			files: (type(s.files) == 'array') ? s.files : [],
+			missing: (type(s.missing) == 'array') ? s.missing : []
+		};
+	}
+
+	return { list: out, latest: (type(latest) == 'string') ? latest : null, count: length(out) };
+}
+
+function swd_method_snapshot(req, msg) {
+	msg = (type(msg) == 'object') ? msg : {};
+	let reason = (type(msg.reason) == 'string' && length(msg.reason) > 0) ? msg.reason : 'manual';
+
+	let r = D_MODS.snapshot ? d_try1(sw_snap_take, reason) : null;
+
+	if (type(r) != 'object') {
+		return { ok: false, ts: null, id: null, errors: [ 'snapshot.uc 未载入或 sw_snap_take() 缺失' ] };
+	}
+
+	if (r.ok == true) {
+		let pr = D_MODS.snapshot ? d_try1(sw_snap_prune, D_SNAP_KEEP) : null;
+		let pruned = (type(pr) == 'object' && type(pr.removed) == 'array') ? pr.removed : [];
+		d_log('notice', '手动创建快照 ' + r.id + '（保留最近 ' + D_SNAP_KEEP + ' 份）');
+
+		return { ok: true, ts: r.ts, id: r.id, size: (r.size == null) ? 0 : r.size,
+		         pruned: pruned, warnings: (type(r.warnings) == 'array') ? r.warnings : [],
+		         errors: [] };
+	}
+
+	return { ok: false, ts: null, id: null,
+	         errors: (type(r.errors) == 'array') ? r.errors : [ '创建快照失败（原因见日志）' ] };
+}
+
+function swd_method_rollback(req, msg) {
+	msg = (type(msg) == 'object') ? msg : {};
+	let ts = null;
+
+	if (type(msg.ts) == 'string' && length(msg.ts) > 0) ts = msg.ts;
+	else if (type(msg.ts) == 'int' || type(msg.ts) == 'double') ts = sprintf('%d', int(msg.ts));
+
+	if (D.busy) return { ok: false, ts: ts, restored: [], errors: [ '正在下发中，稍后再回滚' ] };
+
+	let r = D_MODS.snapshot ? d_try1(sw_snap_rollback, ts) : null;
+
+	if (type(r) != 'object') {
+		return { ok: false, ts: ts, restored: [], errors: [ 'snapshot.uc 未载入或 sw_snap_rollback() 缺失' ] };
+	}
+
+	let errors = (type(r.errors) == 'array') ? r.errors : [];
+
+	if (r.ok != true)
+		return { ok: false, ts: (r.ts == null) ? ts : r.ts, id: r.id,
+		         restored: (type(r.restored) == 'array') ? r.restored : [], errors: errors };
+
+	// 配置已被恢复：必须重新下发，否则内核里还是旧规则
+	D.override = null;
+	let re = d_apply('rollback', { keep_override: true, no_watch: true });
+
+	if (type(re.errors) == 'array') {
+		for (let i = 0; i < length(re.errors); i++) errors[length(errors)] = '重下发: ' + re.errors[i];
+	}
+
+	d_log('notice', '已回滚到快照 ' + r.id + (re.ok ? '，并完成重下发' : '，但重下发有问题'));
+
+	return {
+		ok: (re.ok == true),
+		ts: (r.ts == null) ? ts : r.ts,
+		id: r.id,
+		restored: (type(r.restored) == 'array') ? r.restored : [],
+		regenerated: true,
+		warnings: (type(r.warnings) == 'array') ? r.warnings : [],
+		errors: errors
+	};
+}
+
+/* ---- v2: 诊断 ---- */
+
+function swd_method_diag(req, msg) {
+	let text = D_MODS.diag ? d_try0(sw_diag) : null;
+
+	if (type(text) != 'string') {
+		return { text: '', errors: [ 'diag.uc 未载入或 sw_diag() 缺失' ] };
+	}
+
+	return { text: text, updated: d_now() };
+}
+
+/* ubus.publish() 的方法表必须是「函数」：{ status: (req, msg) => { req.reply({...}) } }
+   —— 这是 ucode ubus 模块的契约（见官方手册 module-ubus.html 的 "Publishing an object"）。
+   而 rpcd 脚本用的是 { args: {...}, call: fn } 结构（由 rpcd-mod-ucode 解释）。
+   本守护进程是**自己 publish**，所以必须用函数；写成 rpcd 结构会导致
+   `ubus call smartwan status` 直接 METHOD_NOT_FOUND（LuCI 全部页面拿不到数据）。
+   处理器本身是 return 风格（不调用 req.reply），这里统一封装：捕获异常 -> 统一 reply。 */
+function d_method_wrap(fn, name, args) {
+	// 真机实测（Kwrt 25.12 / ucode 6.x）：ubus.publish() 的方法必须是
+	//   { args: {...}, call: function(req, msg) }
+	// 参数放在 req.args 里（msg 为 null），回包用 req.reply()。
+	// 写成「纯函数」会报 Invalid argument: Method 'x' field 'call' is not a function value。
+	return {
+		args: (type(args) == 'object' && args != null) ? args : {},
+		call: function(req, msg) {
+			let a = null;
+
+			if (type(req) == 'object' && type(req.args) == 'object' && req.args != null)
+				a = req.args;
+			else if (type(msg) == 'object' && msg != null)
+				a = msg;
+
+			if (a == null)
+				a = {};
+
+			let res = null;
+
+			try {
+				res = fn(req, a);
+			}
+			catch (e) {
+				res = { ok: false, error: '处理异常（' + name + '）：' + '' + e };
+				d_log('err', 'ubus 方法 ' + name + ' 抛异常：' + '' + e);
+			}
+
+			if (res == null)
+				res = { ok: true };
+			else if (type(res) != 'object')
+				res = { ok: true, value: res };
+
+			try { req.reply(res); } catch (e) { }
+		}
+	};
+}
+
+function d_methods() {
+	return {
+		status: d_method_wrap(swd_method_status, 'status', {}),
+		interfaces: d_method_wrap(swd_method_interfaces, 'interfaces', {}),
+		reconfigure: d_method_wrap(swd_method_reconfigure, 'reconfigure', {}),
+		switch: d_method_wrap(swd_method_switch, 'switch', { interface: 'string' }),
+		flush: d_method_wrap(swd_method_flush, 'flush', {}),
+		probe: d_method_wrap(swd_method_probe, 'probe', { interface: 'string' }),
+		notify: d_method_wrap(swd_method_notify, 'notify', { action: 'string', interface: 'string' }),
+		log: d_method_wrap(swd_method_log, 'log', {}),
+		geo_status: d_method_wrap(swd_method_geo_status, 'geo_status', {}),
+		geo_update: d_method_wrap(swd_method_geo_update, 'geo_update', {}),
+		geo_reload: d_method_wrap(swd_method_geo_reload, 'geo_reload', {}),
+		audit: d_method_wrap(swd_method_audit, 'audit', {}),
+		snapshots: d_method_wrap(swd_method_snapshots, 'snapshots', {}),
+		snapshot: d_method_wrap(swd_method_snapshot, 'snapshot', {}),
+		rollback: d_method_wrap(swd_method_rollback, 'rollback', {}),
+		diag: d_method_wrap(swd_method_diag, 'diag', {})
+	};
+}
+
+// ---------------------------------------------------------------------------
+// 心跳：刷新锁心跳 + 周期性落盘 status.json
+// ---------------------------------------------------------------------------
+
+function d_heartbeat() {
+	let t = D.hb_timer;
+	if (t != null && type(t.set) == 'function') {
+		try { t.set(1000); } catch (e) { }
+	} else if (t != null) {
+		// 一次性定时器实现：回调里重建
+		D.hb_timer = null;
+		d_heartbeat_start();
+	}
+	d_lock_beat();
+
+	let now = sw_mono();
+	if (D.dirty || (now - D.last_status_at) >= D_STATUS_EVERY) {
+		D.dirty = false;
+		d_write_status('tick');
+	}
+}
+
+function d_heartbeat_start() {
+	if (D_ULOOP == null) return false;
+	let t = null;
+	try { t = D_ULOOP.timer(1000, d_heartbeat); } catch (e) { t = null; }
+	if (t == null) return false;
+	D.hb_timer = t;
+	if (type(t.set) == 'function') {
+		try { t.set(1000); } catch (e) { return false; }
+	}
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// 主流程
+// ---------------------------------------------------------------------------
+
+function d_main() {
+	if (D_FS == null) die('smartwand: 缺少 ucode-mod-fs，无法运行');
+	if (D_UBUS == null) die('smartwand: 缺少 ucode-mod-ubus，无法运行');
+	if (D_ULOOP == null) die('smartwand: 缺少 ucode-mod-uloop，无法运行');
+
+	try { D_FS.mkdir(D_RUN_DIR); } catch (e) { }
+
+	if (!d_lock_acquire()) die('smartwand: 无法获取唯一写锁 ' + D_LOCK + '，退出');
+
+	try { D_ULOOP.init(); } catch (e) { }
+
+	let conn = null;
+	try { conn = D_UBUS.connect(); } catch (e) { conn = null; }
+	if (conn == null) {
+		d_lock_release();
+		die('smartwand: 无法连接 ubus（ubusd 未运行？）');
+	}
+	D.conn = conn;
+
+	let obj = null;
+	try { obj = conn.publish('smartwan', d_methods()); } catch (e) { obj = null; }
+	if (obj == null) {
+		d_lock_release();
+		die('smartwand: 注册 ubus 对象 smartwan 失败');
+	}
+	D.obj = obj;
+
+	d_log('notice', 'smartwand 启动（配置 ' + D_CONF + '）');
+
+	d_heartbeat_start();
+
+	// 首次全量下发（走事务：预检 → 快照 → 应用 → 校验）
+	d_apply('start', { keep_override: true });
+	d_write_status('start');
+
+	// GEO 自动更新定时器（config geo：enabled + auto_update + update_interval 小时）
+	d_geo_timer_start();
+
+	// 主循环
+	try {
+		D_ULOOP.run();
+	} catch (e) {
+		d_log('err', 'uloop 主循环异常退出: ' + '' + e);
+	}
+
+	d_geo_timer_kill();
+	d_watch_cancel();
+	d_lock_release();
+	d_log('notice', 'smartwand 退出');
+}
+
+d_main();

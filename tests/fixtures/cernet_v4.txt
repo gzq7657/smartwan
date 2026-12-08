@@ -1,0 +1,7 @@
+# tests/fixtures/cernet_v4.txt
+#
+# 离线测试用极小样本（模拟 cernet46.txt 的一小块）。
+# 期望：smartwan-cidr check --db <本文件> --ip 202.112.0.1 -> 1
+#       8.8.8.8 在所有运营商样本里都不命中 -> sw_geo_operator 返回 other
+1.0.8.0/21
+202.112.0.0/13

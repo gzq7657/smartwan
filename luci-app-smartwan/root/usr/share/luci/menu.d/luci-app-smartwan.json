@@ -1,0 +1,144 @@
+{
+	"admin/network/smartwan": {
+		"title": "多线管理",
+		"order": 30,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [ "luci-app-smartwan" ]
+		}
+	},
+
+	"admin/network/smartwan/interfaces": {
+		"title": "线路",
+		"order": 1,
+		"action": {
+			"type": "view",
+			"path": "smartwan/interfaces"
+		},
+		"depends": {
+			"acl": [ "luci-app-smartwan" ]
+		}
+	},
+
+	"admin/network/smartwan/balance": {
+		"title": "负载均衡",
+		"order": 2,
+		"action": {
+			"type": "view",
+			"path": "smartwan/balance"
+		},
+		"depends": {
+			"acl": [ "luci-app-smartwan" ]
+		}
+	},
+
+	"admin/network/smartwan/policies": {
+		"title": "策略路由",
+		"order": 3,
+		"action": {
+			"type": "view",
+			"path": "smartwan/policies"
+		},
+		"depends": {
+			"acl": [ "luci-app-smartwan" ]
+		}
+	},
+
+	"admin/network/smartwan/domains": {
+		"title": "域名分流",
+		"order": 4,
+		"action": {
+			"type": "view",
+			"path": "smartwan/domains"
+		},
+		"depends": {
+			"acl": [ "luci-app-smartwan" ]
+		}
+	},
+
+	"admin/network/smartwan/log": {
+		"title": "运行日志",
+		"order": 5,
+		"action": {
+			"type": "view",
+			"path": "smartwan/log"
+		},
+		"depends": {
+			"acl": [ "luci-app-smartwan" ]
+		}
+	},
+
+	"admin/network/smartwan/geo": {
+		"title": "GEO 库",
+		"order": 6,
+		"action": {
+			"type": "view",
+			"path": "smartwan/geo"
+		},
+		"depends": {
+			"acl": [ "luci-app-smartwan" ]
+		}
+	},
+
+	"admin/network/smartwan/split": {
+		"title": "分流模板",
+		"order": 7,
+		"action": {
+			"type": "view",
+			"path": "smartwan/split"
+		},
+		"depends": {
+			"acl": [ "luci-app-smartwan" ]
+		}
+	},
+
+	"admin/network/smartwan/proxy": {
+		"title": "代理兼容",
+		"order": 8,
+		"action": {
+			"type": "view",
+			"path": "smartwan/proxy"
+		},
+		"depends": {
+			"acl": [ "luci-app-smartwan" ]
+		}
+	},
+
+	"admin/status/smartwan": {
+		"title": "多线概览",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "smartwan/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-smartwan" ]
+		}
+	},
+
+	"admin/status/smartwan_log": {
+		"title": "多线日志",
+		"order": 41,
+		"action": {
+			"type": "view",
+			"path": "smartwan/log"
+		},
+		"depends": {
+			"acl": [ "luci-app-smartwan" ]
+		}
+	},
+
+	"admin/status/smartwan_tools": {
+		"title": "多线工具",
+		"order": 42,
+		"action": {
+			"type": "view",
+			"path": "smartwan/tools"
+		},
+		"depends": {
+			"acl": [ "luci-app-smartwan" ]
+		}
+	}
+}

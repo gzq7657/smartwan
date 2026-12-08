@@ -1,0 +1,14 @@
+﻿# Python 静态检查缓存
+__pycache__/
+*.pyc
+tools/.syntax-tmp/
+# 构建产物
+bin/
+build_dir/
+*.ipk
+*.apk
+# 生成物（运行期）
+/var-rundir/
+data/*.nft
+# 本地打包产物（源码 tar.gz）
+dist/

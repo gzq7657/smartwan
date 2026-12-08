@@ -1,0 +1,1156 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# smartwan —— 命令行工具（POSIX sh）
+#
+# 设计约束（docs/design.md 6.1）：
+#   本脚本**只做 ubus 调用与展示**，不直接改 nft / ip / uci —— 所有数据面动作
+#   都交给守护进程 smartwand（它持有唯一写锁 /var/run/smartwan/lock）。
+#   因此 ubus 不可用时，除了帮助之外一律报错并以非零码退出。
+#
+# 用法（v1 + design-v2 第 5 节 CLI 追加）：
+#   smartwan status [线路]        概览（含全局状态与线路表）
+#   smartwan iface  [线路]        线路详情（uci 定义 + 运行态）
+#   smartwan switch <线路>        临时只走该线路（reconfigure / 重启后清除）
+#   smartwan flush  [线路]        清理会话（不填 = 全部启用线路）
+#   smartwan apply                重读 uci 并全量重下发（事务：预检→快照→应用→校验）
+#   smartwan log    [行数]        最近日志（默认 40 行）
+#   smartwan geo status            GEO 库状态（各集合条数/更新时间）
+#   smartwan geo update [--force]  立即更新 GEO 数据（后台执行）
+#   smartwan geo reload           按当前 GEO 数据重下发
+#   smartwan audit                代理插件兼容性审计（只读）
+#   smartwan snapshot [原因]      创建快照
+#   smartwan snapshots            列出快照
+#   smartwan rollback [ts]        回滚到指定快照（缺省 = 次新快照）
+#   smartwan diag   [线路]        诊断报告（ubus diag 全文；带线路时额外即时探测）
+
+set -f
+
+OBJ=smartwan
+RUN_DIR=/var/run/smartwan
+SNAP_DIR=/etc/smartwan/snapshots
+
+# ---------------------------------------------------------------------------
+# ubus 封装
+# ---------------------------------------------------------------------------
+
+need_ubus() {
+	if ! command -v ubus >/dev/null 2>&1; then
+		echo "错误：系统缺少 ubus 命令" >&2
+		return 1
+	fi
+	if ! ubus list "$OBJ" >/dev/null 2>&1; then
+		echo "错误：ubus 对象 $OBJ 不存在 —— smartwand 可能没有运行" >&2
+		echo "      启动：/etc/init.d/smartwan start" >&2
+		echo "      排查：logread | grep smartwan" >&2
+		return 1
+	fi
+	return 0
+}
+
+call_obj() {
+	# $1 = 方法名，$2 = 参数 JSON（可省略）
+	if [ -n "$2" ]; then
+		ubus call "$OBJ" "$1" "$2"
+	else
+		ubus call "$OBJ" "$1"
+	fi
+}
+
+# 带可选参数的方法：先带参数调用，失败则退回无参数调用
+call_optional() {
+	if co_out=$(call_obj "$1" "$2" 2>/dev/null); then
+		printf '%s' "$co_out"
+		return 0
+	fi
+	if co_out=$(call_obj "$1" 2>/dev/null); then
+		printf '%s' "$co_out"
+		return 0
+	fi
+	return 1
+}
+
+# 抽取 JSON 字段（依赖 jsonfilter；缺失则返回失败，调用方按 "-" 展示）
+jf() {
+	if ! command -v jsonfilter >/dev/null 2>&1; then
+		return 1
+	fi
+	printf '%s' "$1" | jsonfilter -e "$2" 2>/dev/null
+}
+
+# 把一个字符串安全地塞进 JSON（优先用 jsonfilter 生成字符串字面量，避免手写转义）
+json_str() {
+	if command -v jsonfilter >/dev/null 2>&1; then
+		js_out=$(jsonfilter -s "$1" -e '@' 2>/dev/null)
+		if [ -n "$js_out" ]; then
+			printf '%s' "$js_out"
+			return 0
+		fi
+	fi
+	# 兜底：去掉会破坏 JSON/目录名的字符
+	printf '"%s"' "$(printf '%s' "$1" | tr -cd 'A-Za-z0-9_.-')"
+}
+
+# 线路逻辑名：1..15 个 [A-Za-z0-9_]，与 design.md 3.2 一致
+valid_name() {
+	if [ -z "$1" ]; then
+		return 1
+	fi
+	if printf '%s' "$1" | grep -q '^[A-Za-z0-9_]\{1,15\}$'; then
+		return 0
+	fi
+	return 1
+}
+
+# 纯数字校验
+is_uint() {
+	if [ -z "$1" ]; then
+		return 1
+	fi
+	if printf '%s' "$1" | grep -q '[^0-9]'; then
+		return 1
+	fi
+	return 0
+}
+
+# 快照 id 校验：数字开头的 [A-Za-z0-9_-]（与 snapshot.uc 的 sw__snap_valid_id 对齐）
+valid_snap_id() {
+	if [ -z "$1" ]; then
+		return 1
+	fi
+	if printf '%s' "$1" | grep -q '^[0-9][A-Za-z0-9_-]*$'; then
+		return 0
+	fi
+	return 1
+}
+
+# ---------------------------------------------------------------------------
+# 展示辅助
+# ---------------------------------------------------------------------------
+
+state_cn() {
+	if [ "$1" = "online" ]; then
+		printf '在线'
+	elif [ "$1" = "degraded" ]; then
+		printf '质量差'
+	elif [ "$1" = "offline" ]; then
+		printf '离线'
+	elif [ "$1" = "disabled" ]; then
+		printf '未启用'
+	elif [ -z "$1" ]; then
+		printf '-'
+	else
+		printf '%s' "$1"
+	fi
+}
+
+yesno_cn() {
+	if [ "$1" = "true" ] || [ "$1" = "1" ]; then
+		printf '是'
+	elif [ "$1" = "false" ] || [ "$1" = "0" ]; then
+		printf '否'
+	elif [ -z "$1" ]; then
+		printf '-'
+	else
+		printf '%s' "$1"
+	fi
+}
+
+onoff_cn() {
+	if [ "$1" = "true" ] || [ "$1" = "1" ]; then
+		printf '已启用'
+	elif [ "$1" = "false" ] || [ "$1" = "0" ]; then
+		printf '已停用'
+	elif [ -z "$1" ]; then
+		printf '-'
+	else
+		printf '%s' "$1"
+	fi
+}
+
+ok_cn() {
+	if [ "$1" = "true" ]; then
+		printf '通'
+	else
+		printf '不通'
+	fi
+}
+
+fmt_one() {
+	awk -v v="$1" 'BEGIN {
+		if (v == "" || v == "null" || v == "-") { printf "-"; exit }
+		printf "%.1f", v + 0
+	}'
+}
+
+fmt_pct() {
+	awk -v v="$1" 'BEGIN {
+		if (v == "" || v == "null" || v == "-") { printf "-"; exit }
+		printf "%.0f%%", v + 0
+	}'
+}
+
+fmt_uptime() {
+	if ! is_uint "$1"; then
+		printf '-'
+		return 0
+	fi
+	u=$1
+	ud=$((u / 86400))
+	u=$((u % 86400))
+	uh=$((u / 3600))
+	u=$((u % 3600))
+	um=$((u / 60))
+	us=$((u % 60))
+	if [ "$ud" -gt 0 ]; then
+		printf '%d天%d小时%d分' "$ud" "$uh" "$um"
+	elif [ "$uh" -gt 0 ]; then
+		printf '%d小时%d分' "$uh" "$um"
+	elif [ "$um" -gt 0 ]; then
+		printf '%d分%d秒' "$um" "$us"
+	else
+		printf '%d秒' "$us"
+	fi
+}
+
+# 字节 -> 人类可读
+fmt_bytes() {
+	awk -v v="$1" 'BEGIN {
+		if (v == "" || v == "null" || v == "-") { printf "-"; exit }
+		n = v + 0;
+		if (n >= 1048576) { printf "%.1f MB", n / 1048576; exit }
+		if (n >= 1024) { printf "%.1f KB", n / 1024; exit }
+		printf "%d B", n
+	}'
+}
+
+p_or_dash() {
+	if [ -z "$1" ] || [ "$1" = "null" ]; then
+		printf '-'
+	else
+		printf '%s' "$1"
+	fi
+}
+
+# 从 interfaces 视图里取一条线路的某个字段
+ifield() {
+	jf "$1" "@.ifaces[$2].$3"
+}
+
+# 打印 JSON 数组字段为多行（$1=json, $2=jsonfilter 路径，$3=行前缀）
+print_list() {
+	pl=$(jf "$1" "$2")
+	if [ -z "$pl" ]; then
+		return 0
+	fi
+	for pll in $pl; do
+		printf '%s%s\n' "$3" "$pll"
+	done
+	return 0
+}
+
+# ---------------------------------------------------------------------------
+# 线路表 / 线路详情（数据来自 ubus smartwan interfaces，字段见 design.md 6.4）
+# ---------------------------------------------------------------------------
+
+print_iface_table() {
+	ij=$1
+	names=$(jf "$ij" '@.ifaces[*].name')
+	if [ -z "$names" ]; then
+		echo "当前没有配置任何线路：编辑 /etc/config/smartwan 后执行 smartwan apply"
+		return 0
+	fi
+
+	printf '%-10s %-8s %-6s %-10s %-7s %-9s %s\n' "线路" "状态" "权重" "延迟" "丢包" "参与调度" "设备"
+	ti=0
+	for tn in $names; do
+		ts=$(ifield "$ij" "$ti" state)
+		tw=$(ifield "$ij" "$ti" weight)
+		tlat=$(ifield "$ij" "$ti" latency)
+		tloss=$(ifield "$ij" "$ti" loss)
+		tsch=$(ifield "$ij" "$ti" scheduled)
+		tdev=$(ifield "$ij" "$ti" dev)
+
+		printf '%-10s %-8s %-6s %-10s %-7s %-9s %s\n' \
+			"$tn" "$(state_cn "$ts")" "$(p_or_dash "$tw")" \
+			"$(fmt_one "$tlat") ms" "$(fmt_pct "$tloss")" \
+			"$(yesno_cn "$tsch")" "$(p_or_dash "$tdev")"
+		ti=$((ti + 1))
+	done
+}
+
+# 打印 probe 方法的探测明细（$1 = probe 返回的 JSON，$2 = 行前缀）
+print_probe_rows() {
+	pj=$1
+	pp=$2
+	ptargets=$(jf "$pj" '@.results[*].target')
+	if [ -z "$ptargets" ]; then
+		return 0
+	fi
+	pi=0
+	for pt in $ptargets; do
+		pok=$(jf "$pj" "@.results[$pi].ok")
+		prtt=$(jf "$pj" "@.results[$pi].rtt")
+		ploss=$(jf "$pj" "@.results[$pi].loss")
+		if [ "$pok" = "true" ]; then
+			printf '%s%-20s %s   %s ms  丢包 %s\n' "$pp" "$pt" "$(ok_cn "$pok")" "$(fmt_one "$prtt")" "$(fmt_pct "$ploss")"
+		else
+			printf '%s%-20s %s  丢包 %s\n' "$pp" "$pt" "$(ok_cn "$pok")" "$(fmt_pct "$ploss")"
+		fi
+		pi=$((pi + 1))
+	done
+}
+
+print_iface_detail() {
+	ij=$1
+	want=$2
+	names=$(jf "$ij" '@.ifaces[*].name')
+	if [ -z "$names" ]; then
+		echo "当前没有配置任何线路"
+		return 0
+	fi
+
+	di=0
+	found=0
+	for dnm in $names; do
+		if [ -n "$want" ] && [ "$dnm" != "$want" ]; then
+			di=$((di + 1))
+			continue
+		fi
+		found=1
+
+		dlabel=$(ifield "$ij" "$di" label)
+		echo "---- $dnm ----"
+		if [ -n "$dlabel" ] && [ "$dlabel" != "null" ]; then
+			echo "  显示名   : $dlabel"
+		fi
+		echo "  接口     : $(p_or_dash "$(ifield "$ij" "$di" network)")"
+		echo "  状态     : $(state_cn "$(ifield "$ij" "$di" state)")   分数: $(p_or_dash "$(ifield "$ij" "$di" score)")   受管: $(yesno_cn "$(ifield "$ij" "$di" managed)")   参与调度: $(yesno_cn "$(ifield "$ij" "$di" scheduled)")"
+		echo "  运营商   : $(p_or_dash "$(ifield "$ij" "$di" operator)")"
+		echo "  延迟/丢包: $(fmt_one "$(ifield "$ij" "$di" latency)") ms / $(fmt_pct "$(ifield "$ij" "$di" loss)")"
+		echo "  权重     : $(p_or_dash "$(ifield "$ij" "$di" weight)")   备用线路: $(yesno_cn "$(ifield "$ij" "$di" standby)")"
+		echo "  探测方式 : $(p_or_dash "$(ifield "$ij" "$di" method)")   端口: $(p_or_dash "$(ifield "$ij" "$di" port)")"
+		echo "  fwmark   : $(p_or_dash "$(ifield "$ij" "$di" mark)")   路由表: $(p_or_dash "$(ifield "$ij" "$di" table)")"
+		echo "  设备     : $(p_or_dash "$(ifield "$ij" "$di" dev)")"
+		echo "  IPv4     : src $(p_or_dash "$(ifield "$ij" "$di" src4)")  gw $(p_or_dash "$(ifield "$ij" "$di" gw4)")"
+		echo "  IPv6     : src $(p_or_dash "$(ifield "$ij" "$di" src6)")  gw $(p_or_dash "$(ifield "$ij" "$di" gw6)")"
+		echo "  累计流量 : rx $(p_or_dash "$(ifield "$ij" "$di" rx_bytes)")  tx $(p_or_dash "$(ifield "$ij" "$di" tx_bytes)") 字节"
+
+		dprobes=$(jf "$ij" "@.ifaces[$di].probes[*].target")
+		if [ -n "$dprobes" ]; then
+			echo "  探测目标 :"
+			dpi=0
+			for dpt in $dprobes; do
+				dpok=$(jf "$ij" "@.ifaces[$di].probes[$dpi].ok")
+				dprtt=$(jf "$ij" "@.ifaces[$di].probes[$dpi].rtt")
+				dploss=$(jf "$ij" "@.ifaces[$di].probes[$dpi].loss")
+				if [ "$dpok" = "true" ]; then
+					printf '    %-20s %s   %s ms  丢包 %s\n' "$dpt" "$(ok_cn "$dpok")" "$(fmt_one "$dprtt")" "$(fmt_pct "$dploss")"
+				else
+					printf '    %-20s %s  丢包 %s\n' "$dpt" "$(ok_cn "$dpok")" "$(fmt_pct "$dploss")"
+				fi
+				dpi=$((dpi + 1))
+			done
+		fi
+
+		echo
+		di=$((di + 1))
+	done
+
+	if [ "$found" -eq 0 ]; then
+		echo "错误：没有名为 $want 的线路（smartwan status 可查看全部线路名）" >&2
+		return 1
+	fi
+	return 0
+}
+
+# ---------------------------------------------------------------------------
+# 子命令
+# ---------------------------------------------------------------------------
+
+cmd_status() {
+	need_ubus || return 1
+	sa=$1
+
+	if [ -n "$sa" ]; then
+		if ! valid_name "$sa"; then
+			echo "错误：线路名非法（只允许 [A-Za-z0-9_]，最长 15 字符）：$sa" >&2
+			return 1
+		fi
+	fi
+
+	if ! sj=$(call_optional status "{}"); then
+		echo "错误：ubus 调用 smartwan status 失败" >&2
+		return 1
+	fi
+
+	sen=$(jf "$sj" '@.enabled')
+	sgen=$(jf "$sj" '@.generation')
+	supt=$(jf "$sj" '@.uptime')
+	sover=$(jf "$sj" '@.override')
+	snft=$(jf "$sj" '@.applied.nft')
+	sroute=$(jf "$sj" '@.applied.route')
+	snftset=$(jf "$sj" '@.dns.nftset')
+	smode=$(jf "$sj" '@.balance.mode')
+	smodev2=$(jf "$sj" '@.mode')
+	sar=$(jf "$sj" '@.auto_rollback')
+	swd=$(jf "$sj" '@.watchdog.active')
+	swdsnap=$(jf "$sj" '@.watchdog.snapshot')
+	slast=$(jf "$sj" '@.last_txn.snapshot')
+	serr=$(jf "$sj" '@.error')
+
+	if [ -z "$sover" ] || [ "$sover" = "null" ]; then
+		sover_cn="无（按配置负载均衡）"
+	else
+		sover_cn="仅走 $sover"
+	fi
+
+	echo "== smartwan 状态 =="
+	echo "  总开关   : $(onoff_cn "$sen")   工作模式: $(p_or_dash "$smodev2")"
+	echo "  运行时长 : $(fmt_uptime "$supt")   下发代数: $(p_or_dash "$sgen")"
+	echo "  负载模式 : $(p_or_dash "$smode")"
+	echo "  当前覆盖 : $sover_cn"
+	echo "  nft 规则 : $(yesno_cn "$snft")   ip 路由: $(yesno_cn "$sroute")   域名分流(nftset): $(yesno_cn "$snftset")"
+	echo "  自动回滚 : $(yesno_cn "$sar")"
+	if [ "$swd" = "true" ]; then
+		echo "  看门狗   : 观察中（快照 $(p_or_dash "$swdsnap")，60 秒内全掉线则自动回滚）"
+	else
+		echo "  看门狗   : 未启动"
+	fi
+	if [ -n "$slast" ] && [ "$slast" != "null" ]; then
+		echo "  最近快照 : $slast（smartwan snapshots 可查看全部）"
+	fi
+	if [ -n "$serr" ] && [ "$serr" != "null" ]; then
+		echo "  提示     : $serr"
+	fi
+	echo
+
+	if ! ij=$(call_obj interfaces); then
+		echo "错误：ubus 调用 smartwan interfaces 失败" >&2
+		return 1
+	fi
+
+	if [ -n "$sa" ]; then
+		print_iface_detail "$ij" "$sa"
+	else
+		print_iface_table "$ij"
+	fi
+	return 0
+}
+
+cmd_iface() {
+	need_ubus || return 1
+	ia=$1
+	if [ -n "$ia" ]; then
+		if ! valid_name "$ia"; then
+			echo "错误：线路名非法：$ia" >&2
+			return 1
+		fi
+	fi
+	if ! ij=$(call_obj interfaces); then
+		echo "错误：ubus 调用 smartwan interfaces 失败" >&2
+		return 1
+	fi
+	print_iface_detail "$ij" "$ia"
+	return $?
+}
+
+cmd_switch() {
+	need_ubus || return 1
+	sa=$1
+	if [ -z "$sa" ]; then
+		echo "用法：smartwan switch <线路名>" >&2
+		echo "提示：smartwan status 可以查看全部线路名" >&2
+		return 1
+	fi
+	if ! valid_name "$sa"; then
+		echo "错误：线路名非法：$sa" >&2
+		return 1
+	fi
+
+	if ! sj=$(call_obj switch "{\"interface\":\"$sa\"}"); then
+		echo "错误：ubus 调用 smartwan switch 失败" >&2
+		return 1
+	fi
+	sok=$(jf "$sj" '@.ok')
+	if [ "$sok" = "true" ]; then
+		echo "已切换到线路 $sa"
+		echo "说明：这是临时覆盖，执行 smartwan apply 或重启 smartwand 后恢复配置"
+		return 0
+	fi
+	echo "切换失败：$(p_or_dash "$(jf "$sj" '@.error')")" >&2
+	return 1
+}
+
+cmd_flush() {
+	need_ubus || return 1
+	fa=$1
+	if [ -n "$fa" ]; then
+		if ! valid_name "$fa"; then
+			echo "错误：线路名非法：$fa" >&2
+			return 1
+		fi
+		if ! fj=$(call_optional flush "{\"interface\":\"$fa\"}"); then
+			echo "错误：ubus 调用 smartwan flush 失败" >&2
+			return 1
+		fi
+	else
+		if ! fj=$(call_optional flush "{}"); then
+			echo "错误：ubus 调用 smartwan flush 失败" >&2
+			return 1
+		fi
+	fi
+
+	fn=$(jf "$fj" '@.flushed')
+	if [ -n "$fa" ]; then
+		echo "已清理线路 $fa 的会话"
+	else
+		echo "已清理会话的线路数：$(p_or_dash "$fn")"
+	fi
+
+	fe=$(jf "$fj" '@.errors[*]')
+	if [ -n "$fe" ]; then
+		echo "问题："
+		for el in $fe; do
+			printf '  - %s\n' "$el"
+		done
+		return 1
+	fi
+	return 0
+}
+
+cmd_apply() {
+	need_ubus || return 1
+	echo "正在重读 /etc/config/smartwan 并全量重下发（预检 → 快照 → 应用 → 校验）……"
+	if ! aj=$(call_obj reconfigure); then
+		echo "错误：ubus 调用 smartwan reconfigure 失败" >&2
+		return 1
+	fi
+	aok=$(jf "$aj" '@.ok')
+	agen=$(jf "$aj" '@.generation')
+	arb=$(jf "$aj" '@.rolled_back')
+	asnap=$(jf "$aj" '@.snapshot')
+	aerr=$(jf "$aj" '@.errors[*]')
+	awarn=$(jf "$aj" '@.warnings[*]')
+
+	if [ "$aok" = "true" ]; then
+		echo "下发完成（第 $(p_or_dash "$agen") 代）"
+		if [ -n "$asnap" ] && [ "$asnap" != "null" ]; then
+			echo "本次快照：$asnap（回滚：smartwan rollback $asnap）"
+		fi
+	else
+		echo "下发失败（第 $(p_or_dash "$agen") 代）" >&2
+		if [ "$arb" = "true" ]; then
+			echo "已自动回滚到下发前的快照，数据面保持原状" >&2
+		fi
+	fi
+	if [ -n "$aerr" ]; then
+		echo "问题清单："
+		for al in $aerr; do
+			printf '  - %s\n' "$al"
+		done
+	fi
+	if [ -n "$awarn" ]; then
+		echo "告警："
+		for al in $awarn; do
+			printf '  - %s\n' "$al"
+		done
+	fi
+	if [ "$aok" = "true" ]; then
+		return 0
+	fi
+	return 1
+}
+
+cmd_log() {
+	need_ubus || return 1
+	if [ -z "$1" ]; then
+		ln=40
+	elif is_uint "$1"; then
+		ln=$1
+	else
+		echo "错误：行数必须是数字" >&2
+		return 1
+	fi
+	if [ "$ln" -lt 1 ]; then
+		ln=1
+	fi
+	if [ "$ln" -gt 1000 ]; then
+		ln=1000
+	fi
+
+	if ! lj=$(call_optional log "{\"lines\":$ln}"); then
+		echo "错误：ubus 调用 smartwan log 失败" >&2
+		return 1
+	fi
+	ll=$(jf "$lj" '@.lines[*]')
+	if [ -z "$ll" ]; then
+		echo "暂无日志"
+		return 0
+	fi
+	printf '%s\n' "$ll"
+	return 0
+}
+
+# ---- GEO -------------------------------------------------------------------
+
+cmd_geo_status() {
+	gj=$(call_obj geo_status)
+	if [ -z "$gj" ]; then
+		echo "错误：ubus 调用 smartwan geo_status 失败" >&2
+		return 1
+	fi
+
+	gen=$(jf "$gj" '@.enabled')
+	gauto=$(jf "$gj" '@.auto_update')
+	giv=$(jf "$gj" '@.update_interval')
+	glast=$(jf "$gj" '@.last_update')
+	gdir=$(jf "$gj" '@.dir')
+	gcn=$(jf "$gj" '@.cn_direct')
+	gcnt=$(jf "$gj" '@.cn_target')
+	gfall=$(jf "$gj" '@.cn_fallback_target')
+	gcur=$(jf "$gj" '@.busy')
+	gerr=$(jf "$gj" '@.errors[*]')
+
+	echo "== GEO 数据状态 =="
+	echo "  GEO 总开关 : $(onoff_cn "$gen")   自动更新: $(yesno_cn "$gauto")   间隔: $(p_or_dash "$giv") 小时"
+	echo "  最近更新   : $(p_or_dash "$glast")"
+	echo "  数据目录   : $(p_or_dash "$gdir")"
+	echo "  国内分流   : $(yesno_cn "$gcn")   国内目标: $(p_or_dash "$gcnt")   非国内目标: $(p_or_dash "$gfall")"
+	if [ "$gcur" = "true" ]; then
+		echo "  当前状态   : 正在后台更新（smartwan-geo 运行中）"
+	else
+		echo "  当前状态   : 空闲"
+	fi
+	echo
+
+	gnames=$(jf "$gj" '@.set_list[*].name')
+
+	if [ -z "$gnames" ]; then
+		echo "  集合条数： （还没有任何集合文件，先执行 smartwan geo update）"
+	else
+		echo "  集合条数："
+		printf '    %-20s %-10s %-8s %s\n' "集合名" "元素数" "文件" "更新时间"
+		gi=0
+		for gnm in $gnames; do
+			gsc=$(jf "$gj" "@.set_list[$gi].count")
+			gsu=$(jf "$gj" "@.set_list[$gi].updated")
+			gse=$(jf "$gj" "@.set_list[$gi].exists")
+			gsf=$(jf "$gj" "@.set_list[$gi].file")
+			gtag=""
+			if [ "$gse" = "false" ]; then
+				gtag="（文件缺失）"
+			fi
+			printf '    %-20s %-10s %-8s %s%s\n' "$gnm" "$(p_or_dash "$gsc")" \
+				"$(p_or_dash "$gsf")" "$(p_or_dash "$gsu")" "$gtag"
+			gi=$((gi + 1))
+		done
+	fi
+
+	gmiss=$(jf "$gj" '@.missing[*]' 2>/dev/null)
+	if [ -n "$gmiss" ]; then
+		echo "  缺失文件  :  $(printf '%s ' $gmiss)"
+	fi
+
+	if [ -n "$gerr" ]; then
+		echo
+		echo "问题："
+		for gl in $gerr; do
+			printf '  - %s\n' "$gl"
+		done
+		return 1
+	fi
+	return 0
+}
+
+cmd_geo_update() {
+	force=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--force|-f) force=1 ;;
+			*) echo "错误：未知参数 $1" >&2; return 1 ;;
+		esac
+		shift
+	done
+
+	if [ -n "$force" ]; then
+		gj=$(call_obj geo_update '{"force":true}')
+	else
+		gj=$(call_obj geo_update '{}')
+	fi
+	if [ -z "$gj" ]; then
+		echo "错误：ubus 调用 smartwan geo_update 失败" >&2
+		return 1
+	fi
+
+	gok=$(jf "$gj" '@.ok')
+	gstart=$(jf "$gj" '@.started')
+	gnote=$(jf "$gj" '@.note')
+	gerr=$(jf "$gj" '@.errors[*]')
+
+	if [ "$gok" = "true" ]; then
+		echo "已触发 GEO 更新$([ -n "$force" ] && echo '（强制）')"
+		if [ -n "$gnote" ] && [ "$gnote" != "null" ]; then
+			echo "说明：$gnote"
+		fi
+		echo "进度：smartwan geo status / tail -f /var/log/messages | grep smartwan"
+		return 0
+	fi
+
+	echo "GEO 更新未启动：" >&2
+	for gl in $gerr; do
+		printf '  - %s\n' "$gl" >&2
+	done
+	return 1
+}
+
+cmd_geo_reload() {
+	if ! gj=$(call_obj geo_reload); then
+		echo "错误：ubus 调用 smartwan geo_reload 失败" >&2
+		return 1
+	fi
+	gok=$(jf "$gj" '@.ok')
+	glast=$(jf "$gj" '@.last_update')
+	gerr=$(jf "$gj" '@.errors[*]')
+
+	if [ "$gok" = "true" ]; then
+		echo "已按当前 GEO 数据重下发$( [ -n "$glast" ] && [ "$glast" != "null" ] && printf '（last_update=%s）' "$glast" )"
+		return 0
+	fi
+
+	echo "重下发失败：" >&2
+	for gl in $gerr; do
+		printf '  - %s\n' "$gl" >&2
+	done
+	return 1
+}
+
+cmd_geo() {
+	need_ubus || return 1
+	sub=$1
+	shift
+	if [ -z "$sub" ]; then
+		sub=status
+	fi
+
+	if [ "$sub" = "status" ]; then
+		cmd_geo_status "$@"
+		return $?
+	elif [ "$sub" = "update" ]; then
+		cmd_geo_update "$@"
+		return $?
+	elif [ "$sub" = "reload" ]; then
+		cmd_geo_reload "$@"
+		return $?
+	fi
+
+	echo "错误：未知子命令 smartwan geo $sub" >&2
+	echo "用法：smartwan geo status|update [--force]|reload" >&2
+	return 1
+}
+
+# ---- 代理兼容审计 ----------------------------------------------------------
+
+cmd_audit() {
+	need_ubus || return 1
+	if ! aj=$(call_obj audit); then
+		echo "错误：ubus 调用 smartwan audit 失败" >&2
+		return 1
+	fi
+
+	aok=$(jf "$aj" '@.ok')
+	aerr=$(jf "$aj" '@.errors[*]')
+
+	echo "== 代理插件兼容性审计（只读，不会改动任何外部表）=="
+	echo
+
+	echo "[检测到的插件]"
+	dnames=$(jf "$aj" '@.detected[*].name')
+	if [ -z "$dnames" ]; then
+		echo "  未检测到 OpenClash / mihomo / sing-box / PassWall / OpenBox / clash"
+	else
+		printf '  %-12s %-22s %-12s %s\n' "插件" "nft 表" "mark" "来源"
+		di=0
+		for dn in $dnames; do
+			dt=$(jf "$aj" "@.detected[$di].table")
+			dm=$(jf "$aj" "@.detected[$di].mark")
+			ds=$(jf "$aj" "@.detected[$di].source")
+			printf '  %-12s %-22s %-12s %s\n' "$dn" "$(p_or_dash "$dt")" "$(p_or_dash "$dm")" "$(p_or_dash "$ds")"
+			di=$((di + 1))
+		done
+	fi
+	echo
+
+	echo "[冲突]"
+	ctypes=$(jf "$aj" '@.conflicts[*].type')
+	if [ -z "$ctypes" ]; then
+		echo "  没有发现冲突"
+	else
+		ci=0
+		for ct in $ctypes; do
+			csev=$(jf "$aj" "@.conflicts[$ci].severity")
+			cdet=$(jf "$aj" "@.conflicts[$ci].detail")
+			printf '  - [%s] %-12s %s\n' "$(p_or_dash "$csev")" "$ct" "$(p_or_dash "$cdet")"
+			ci=$((ci + 1))
+		done
+	fi
+	echo
+
+	echo "[建议]"
+	ai=0
+	while : ; do
+		aline=$(jf "$aj" "@.advice[$ai]")
+		if [ -z "$aline" ] || [ "$aline" = "null" ]; then
+			break
+		fi
+		printf '  %d) %s\n' "$((ai + 1))" "$aline"
+		ai=$((ai + 1))
+	done
+	if [ "$ai" -eq 0 ]; then
+		echo "  无"
+	fi
+
+	if [ -n "$aerr" ]; then
+		echo
+		echo "问题："
+		for al in $aerr; do
+			printf '  - %s\n' "$al"
+		done
+		return 1
+	fi
+	if [ "$aok" = "false" ]; then
+		return 1
+	fi
+	return 0
+}
+
+# ---- 快照 / 回滚 -----------------------------------------------------------
+
+cmd_snapshots() {
+	need_ubus || return 1
+	if ! sj=$(call_obj snapshots); then
+		echo "错误：ubus 调用 smartwan snapshots 失败" >&2
+		return 1
+	fi
+
+	slatest=$(jf "$sj" '@.latest')
+	scount=$(jf "$sj" '@.count')
+	serrs=$(jf "$sj" '@.errors[*]')
+
+	ids=$(jf "$sj" '@.list[*].id')
+	if [ -z "$ids" ]; then
+		echo "还没有任何快照（每次下发会自动生成一份；也可执行 smartwan snapshot）"
+		if [ -n "$serrs" ]; then
+			for el in $serrs; do
+				echo "问题：$el" >&2
+			done
+			return 1
+		fi
+		return 0
+	fi
+
+	echo "== 快照（共 $(p_or_dash "$scount") 份，目录 $SNAP_DIR）=="
+	printf '%-6s %-30s %-10s %-20s %s\n' "序号" "快照 id" "大小" "时间" "原因"
+	si=0
+	for sid in $ids; do
+		ssize=$(jf "$sj" "@.list[$si].size")
+		stime=$(jf "$sj" "@.list[$si].time_str")
+		sreason=$(jf "$sj" "@.list[$si].reason")
+		svalid=$(jf "$sj" "@.list[$si].valid")
+		mark=""
+		if [ "$svalid" = "false" ]; then
+			mark="  [不可回滚：缺 smartwan.uci]"
+		fi
+		if [ "$sid" = "$slatest" ]; then
+			mark="$mark  ← 最新"
+		fi
+		printf '%-6s %-30s %-10s %-20s %s%s\n' "$((si + 1))" "$sid" "$(fmt_bytes "$ssize")" \
+			"$(p_or_dash "$stime")" "$(p_or_dash "$sreason")" "$mark"
+		si=$((si + 1))
+	done
+
+	echo
+	echo "回滚：smartwan rollback <快照 id>     （缺省 = 回滚到「次新」一份）"
+	return 0
+}
+
+cmd_snapshot() {
+	need_ubus || return 1
+	sreason=$1
+
+	if [ -n "$sreason" ]; then
+		rs=$(json_str "$sreason")
+		if ! sj=$(call_obj snapshot "{\"reason\":$rs}"); then
+			echo "错误：ubus 调用 smartwan snapshot 失败" >&2
+			return 1
+		fi
+	else
+		if ! sj=$(call_obj snapshot '{}'); then
+			echo "错误：ubus 调用 smartwan snapshot 失败" >&2
+			return 1
+		fi
+	fi
+
+	sok=$(jf "$sj" '@.ok')
+	sid=$(jf "$sj" '@.id')
+	ssize=$(jf "$sj" '@.size')
+	serr=$(jf "$sj" '@.errors[*]')
+
+	if [ "$sok" = "true" ]; then
+		echo "已创建快照：$(p_or_dash "$sid")（$(fmt_bytes "$ssize")）"
+		echo "回滚：smartwan rollback $sid"
+		return 0
+	fi
+
+	echo "创建快照失败：" >&2
+	for el in $serr; do
+		printf '  - %s\n' "$el" >&2
+	done
+	return 1
+}
+
+cmd_rollback() {
+	need_ubus || return 1
+	rts=$1
+
+	if [ -n "$rts" ]; then
+		if ! valid_snap_id "$rts"; then
+			echo "错误：快照 id 非法（只允许数字开头的 [A-Za-z0-9_-]）：$rts" >&2
+			echo "提示：smartwan snapshots 可查看全部快照 id" >&2
+			return 1
+		fi
+		if ! rj=$(call_obj rollback "{\"ts\":\"$rts\"}"); then
+			echo "错误：ubus 调用 smartwan rollback 失败" >&2
+			return 1
+		fi
+	else
+		if ! rj=$(call_obj rollback '{}'); then
+			echo "错误：ubus 调用 smartwan rollback 失败" >&2
+			return 1
+		fi
+	fi
+
+	rok=$(jf "$rj" '@.ok')
+	rid=$(jf "$rj" '@.id')
+	rrest=$(jf "$rj" '@.restored[*]')
+	rerr=$(jf "$rj" '@.errors[*]')
+	rwarn=$(jf "$rj" '@.warnings[*]')
+
+	if [ "$rok" = "true" ]; then
+		echo "已回滚到快照：$(p_or_dash "$rid")"
+		if [ -n "$rrest" ]; then
+			echo "已恢复文件："
+			for rl in $rrest; do
+				printf '  - %s\n' "$rl"
+			done
+		fi
+		echo "已按恢复后的配置重新下发数据面"
+	else
+		echo "回滚失败（配置可能未改动）：" >&2
+		for rl in $rerr; do
+			printf '  - %s\n' "$rl" >&2
+		done
+	fi
+	if [ -n "$rwarn" ]; then
+		echo "告警："
+		for rl in $rwarn; do
+			printf '  - %s\n' "$rl"
+		done
+	fi
+	if [ "$rok" = "true" ]; then
+		return 0
+	fi
+	return 1
+}
+
+# ---- 诊断 ------------------------------------------------------------------
+
+# 旧版本地诊断（ubus diag 方法不存在时的兜底；也用于打印数据面摘要）
+diag_local() {
+	da=$1
+
+	echo "[守护进程]"
+	if dj=$(call_optional status "{}"); then
+		echo "  总开关   : $(onoff_cn "$(jf "$dj" '@.enabled')")"
+		echo "  运行时长 : $(fmt_uptime "$(jf "$dj" '@.uptime')")"
+		echo "  下发代数 : $(p_or_dash "$(jf "$dj" '@.generation')")"
+		echo "  nft 规则 : $(yesno_cn "$(jf "$dj" '@.applied.nft')")   ip 路由: $(yesno_cn "$(jf "$dj" '@.applied.route')")"
+		echo "  dnsmasq nftset: $(yesno_cn "$(jf "$dj" '@.dns.nftset')")"
+	else
+		echo "  无法读取守护进程状态" >&2
+	fi
+
+	echo
+	echo "[本机数据面]"
+	if command -v nft >/dev/null 2>&1; then
+		if nft list table inet smartwan >/dev/null 2>&1; then
+			echo "  nft 表 inet smartwan : 已建立"
+		else
+			echo "  nft 表 inet smartwan : 不存在（未下发或总开关关闭）"
+		fi
+	fi
+	if command -v ip >/dev/null 2>&1; then
+		r4=$(ip -4 rule show 2>/dev/null | grep -c 'fwmark')
+		r6=$(ip -6 rule show 2>/dev/null | grep -c 'fwmark')
+		echo "  ip rule fwmark      : IPv4 $r4 条 / IPv6 $r6 条"
+	fi
+
+	if [ -n "$da" ]; then
+		echo
+		echo "[立即探测 $da]"
+		if pj=$(call_obj probe "{\"interface\":\"$da\"}"); then
+			echo "  探测结果：$(ok_cn "$(jf "$pj" '@.ok')")"
+			perr=$(jf "$pj" '@.error')
+			if [ -n "$perr" ] && [ "$perr" != "null" ]; then
+				echo "  说明 : $perr"
+			fi
+			print_probe_rows "$pj" "    "
+		else
+			echo "  探测失败：ubus 调用 smartwan probe 失败" >&2
+		fi
+	fi
+	return 0
+}
+
+cmd_diag() {
+	need_ubus || return 1
+	da=$1
+	if [ -n "$da" ]; then
+		if ! valid_name "$da"; then
+			echo "错误：线路名非法：$da" >&2
+			return 1
+		fi
+	fi
+
+	# 新版：让守护进程生成完整文本报告（diag.uc）
+	if dt=$(call_obj diag 2>/dev/null); then
+		dtext=$(jf "$dt" '@.text')
+		derr=$(jf "$dt" '@.errors[*]')
+		if [ -n "$dtext" ]; then
+			printf '%s\n' "$dtext"
+			if [ -n "$da" ]; then
+				echo
+				echo "[立即探测 $da]"
+				if pj=$(call_obj probe "{\"interface\":\"$da\"}"); then
+					echo "  探测结果：$(ok_cn "$(jf "$pj" '@.ok')")"
+					perr=$(jf "$pj" '@.error')
+					if [ -n "$perr" ] && [ "$perr" != "null" ]; then
+						echo "  说明 : $perr"
+					fi
+					print_probe_rows "$pj" "    "
+				else
+					echo "  探测失败：ubus 调用 smartwan probe 失败" >&2
+				fi
+			fi
+			return 0
+		fi
+		if [ -n "$derr" ]; then
+			echo "（ubus diag 返回异常，退回本地诊断）" >&2
+			for dl in $derr; do
+				printf '  - %s\n' "$dl" >&2
+			done
+		fi
+	else
+		echo "（守护进程不支持 ubus diag 方法，退回本地诊断）" >&2
+	fi
+
+	echo "== smartwan 诊断（本地摘要）=="
+	echo
+	diag_local "$da"
+	echo
+	echo "提示：完整日志见 smartwan log 或 logread | grep smartwan"
+	return 0
+}
+
+usage() {
+	cat <<'EOF'
+smartwan —— 多线负载 / 策略路由 / GEO 分流 / 事务回滚管理工具
+
+基础：
+  smartwan status [线路]        概览（全局状态 + 线路表）
+  smartwan iface  [线路]        线路详情（uci 定义 + 运行态）
+  smartwan switch <线路>        临时只走该线路（apply / 重启后恢复）
+  smartwan flush  [线路]        清理会话（不填 = 全部启用线路）
+  smartwan apply                重读 uci 并全量重下发（预检→快照→应用→校验→失败自动回滚）
+  smartwan log    [行数]        最近日志（默认 40 行）
+
+GEO 分流：
+  smartwan geo status           GEO 库状态（集合条数 / 最近更新时间）
+  smartwan geo update [--force] 立即更新 GEO 数据（后台执行，完成后自动重下发）
+  smartwan geo reload           按当前 GEO 数据重下发
+
+代理兼容：
+  smartwan audit                审计 OpenClash / mihomo / sing-box / PassWall / OpenBox / clash
+                                与 mark 段、hook 优先级、dnsmasq ipset 段名的冲突（只读）
+
+快照与回滚：
+  smartwan snapshots            列出快照
+  smartwan snapshot [原因]      创建快照（原因会进目录名与 meta.json）
+  smartwan rollback [ts]        回滚到指定快照（缺省 = 次新一份）并重新下发
+
+诊断：
+  smartwan diag   [线路]        完整诊断报告（nft/ip rule/conntrack/日志/GEO/快照/审计摘要）
+
+  smartwan help                 显示本帮助
+
+示例：
+  smartwan status
+  smartwan apply
+  smartwan geo status
+  smartwan geo update --force
+  smartwan audit
+  smartwan snapshot 手动备份
+  smartwan rollback 1765000000-manual
+  smartwan diag wan1
+EOF
+}
+
+c=$1
+if [ -z "$c" ] || [ "$c" = "help" ] || [ "$c" = "--help" ] || [ "$c" = "-h" ]; then
+	usage
+	exit 0
+fi
+shift
+
+if [ "$c" = "status" ]; then
+	cmd_status "$@"
+	exit $?
+elif [ "$c" = "iface" ] || [ "$c" = "interfaces" ]; then
+	cmd_iface "$@"
+	exit $?
+elif [ "$c" = "switch" ]; then
+	cmd_switch "$@"
+	exit $?
+elif [ "$c" = "flush" ]; then
+	cmd_flush "$@"
+	exit $?
+elif [ "$c" = "diag" ]; then
+	cmd_diag "$@"
+	exit $?
+elif [ "$c" = "apply" ] || [ "$c" = "reload" ] || [ "$c" = "reconfigure" ]; then
+	cmd_apply "$@"
+	exit $?
+elif [ "$c" = "log" ]; then
+	cmd_log "$@"
+	exit $?
+elif [ "$c" = "geo" ]; then
+	cmd_geo "$@"
+	exit $?
+elif [ "$c" = "audit" ]; then
+	cmd_audit "$@"
+	exit $?
+elif [ "$c" = "snapshot" ]; then
+	cmd_snapshot "$@"
+	exit $?
+elif [ "$c" = "snapshots" ]; then
+	cmd_snapshots "$@"
+	exit $?
+elif [ "$c" = "rollback" ]; then
+	cmd_rollback "$@"
+	exit $?
+fi
+
+echo "未知命令：$c" >&2
+echo >&2
+usage >&2
+exit 1

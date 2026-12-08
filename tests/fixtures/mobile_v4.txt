@@ -1,0 +1,6 @@
+# tests/fixtures/mobile_v4.txt
+#
+# 离线测试用极小样本（模拟 cmcc46.txt 的一小块）。
+# 期望：smartwan-cidr check --db <本文件> --ip 36.128.0.1 -> 1
+1.0.4.0/22
+36.128.0.0/10

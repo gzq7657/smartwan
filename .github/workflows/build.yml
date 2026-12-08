@@ -1,0 +1,474 @@
+name: build
+
+# smartwan（多线负载 / 策略路由）的打包 CI
+#
+# 设计要点（见 docs/design.md 8.3）：
+#   * 用**官方 SDK tarball**（不用 docker 镜像）：下载地址随 release 变化
+#     （gcc 版本 / libc 出现在文件名里），所以先抓 sha256sums 再从中解析出
+#     真实的 SDK 文件名，并做 sha256 校验 —— 比硬编码文件名更可靠，
+#     也比依赖 openwrt/sdk 镜像的 tag 命名更稳（镜像 tag 命名历史上变过）。
+#   * 本仓库不是 feed，用 `src-link smartwan $GITHUB_WORKSPACE` 挂进 feeds.conf.default，
+#     feeds 扫描仓库根下的 smartwan/ 与 luci-app-smartwan/ 两个子目录。
+#   * smartwan 包含 C 编译产物（架构相关，PKGARCH 不设 all），所以按目标架构分别编译；
+#     luci-app-smartwan 是 all 包，每个架构 job 都会产出一份（无害）。
+#   * cidr-unit job（v2 新增，见 docs/design-v2.md 第 7 节）：不碰 SDK，
+#     直接在 ubuntu-latest 上用 host gcc 编译 smartwan/src/smartwan-cidr.c
+#     （`-Wall -Wextra -Werror -std=c99 -O2`，比目标机构建更严格），
+#     然后跑 scripts/geo-fixture-test.sh 做**离线**往返测试（只读 tests/fixtures/*.txt，
+#     不联网）。fixtures 尚未生成时该脚本按约定跳过并返回 0。
+#   * smoke job 只跑 x86_64：下载官方 x86/64 ext4-combined 镜像，
+#     把 ipk 与 scripts/smoke.sh **注入镜像的 /root/ci**，再让 guest 首次启动时
+#     由 /etc/rc.local 自动安装 ipk 并执行冒烟，结束后 poweroff；
+#     host 端把镜像挂回来读结果文件 —— 全程不需要 SSH / expect，
+#     避免“等 sshd 起来再喂命令”这类不稳定步骤（默认 root 空密码，
+#     镜像里也没有预置 authorized_keys）。
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+env:
+  # 固定的 OpenWrt release（SDK / 镜像 / opkg 源三处必须一致）
+  OPENWRT_VERSION: "25.12.6"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Job 1：按架构交叉编译出 ipk
+  # ---------------------------------------------------------------------------
+  build:
+    name: build-${{ matrix.arch }}-${{ matrix.fmt }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # arch 名 = 包里的架构；target/subtarget 用于拼 SDK 下载路径；
+          # fmt = 包格式：apk（官方 25.12，CONFIG_USE_APK 默认 y）
+          #             / ipk（自制固件如 Kwrt 关掉了 USE_APK，仍是 opkg）
+          - { arch: x86_64,          target: x86,    subtarget: "64",    fmt: apk }
+          - { arch: x86_64,          target: x86,    subtarget: "64",    fmt: ipk }
+          - { arch: aarch64_generic, target: armsr,  subtarget: armv8,  fmt: apk }
+          - { arch: aarch64_generic, target: armsr,  subtarget: armv8,  fmt: ipk }
+          - { arch: mipsel_24kc,     target: ramips, subtarget: mt7621, fmt: apk }
+          - { arch: mipsel_24kc,     target: ramips, subtarget: mt7621, fmt: ipk }
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装构建依赖（含 zstd，用于解 SDK 的 .tar.zst）
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential gawk gettext unzip file libncurses-dev zstd \
+            python3 rsync wget curl git ca-certificates
+
+      - name: 缓存 OpenWrt SDK 压缩包（避免每个 run 重复下载 250MB×N）
+        uses: actions/cache@v4
+        with:
+          path: sdk-cache
+          key: sdk-${{ env.OPENWRT_VERSION }}-${{ matrix.target }}-${{ matrix.subtarget }}
+
+      - name: 下载并校验官方 SDK
+        run: |
+          set -eu
+          BASE="https://downloads.openwrt.org/releases/${OPENWRT_VERSION}/targets/${{ matrix.target }}/${{ matrix.subtarget }}"
+          echo "SDK 目录: $BASE"
+          curl -fsSL --retry 6 --retry-delay 3 --retry-all-errors --http1.1 "$BASE/sha256sums" -o sha256sums.txt
+          # 从 sha256sums 里解析 SDK 文件名（带 gcc 版本 / libc 后缀，不能硬编码）
+          SDK_ENTRY="$(grep -E 'openwrt-sdk-.*Linux-x86_64\.tar\.zst' sha256sums.txt | head -n1)"
+          if [ -z "$SDK_ENTRY" ]; then
+            echo "::error::在 $BASE 找不到 Linux-x86_64 的 SDK tarball，请检查 OPENWRT_VERSION"
+            exit 1
+          fi
+          SDK_FILE="$(echo "$SDK_ENTRY" | grep -oE 'openwrt-sdk-[^ ]*\.tar\.zst')"
+          echo "SDK 文件: $SDK_FILE"
+          # 命中 actions/cache（sdk-cache/）就直接复用，省掉 ~250MB×N 的重复下载
+          mkdir -p sdk-cache
+          if [ -s "sdk-cache/$SDK_FILE" ]; then
+            echo "使用缓存的 SDK: sdk-cache/$SDK_FILE"
+            cp "sdk-cache/$SDK_FILE" .
+          else
+            curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors --http1.1 -o "$SDK_FILE" "$BASE/$SDK_FILE"
+            cp "$SDK_FILE" "sdk-cache/$SDK_FILE"
+          fi
+          echo "$SDK_ENTRY" | sha256sum -c -
+          mkdir -p sdk
+          tar --zstd -xf "$SDK_FILE" -C sdk --strip-components=1
+          rm -f "$SDK_FILE"
+          ls sdk | head -n 20
+
+      - name: 把本仓库加为 src-link feed 并安装包
+        working-directory: sdk
+        run: |
+          set -eu
+          # 追加到末尾；src-link 用绝对路径（$GITHUB_WORKSPACE 在 runner 上可访问）
+          echo "src-link smartwan $GITHUB_WORKSPACE" >> feeds.conf.default
+          tail -n 3 feeds.conf.default
+          ./scripts/feeds update -a
+          ./scripts/feeds install smartwan luci-app-smartwan
+
+      - name: 生成 defconfig 并编译
+        working-directory: sdk
+        run: |
+          set -eu
+          make defconfig
+          # SDK 的 defconfig 会打开 CONFIG_ALL_KMODS，导致顺带编译整套内核模块
+          # （实测把 5 分钟的构建拖成 17 分钟）。这里关掉；本包的依赖里没有 kmod，
+          # 真需要的 kmod 仍会由依赖图自动构建。
+          sed -i 's/^CONFIG_ALL_KMODS=y/# CONFIG_ALL_KMODS is not set/' .config 2>/dev/null || true
+          grep -E '^CONFIG_ALL_KMODS' .config || echo "（.config 里没有 ALL_KMODS 项）"
+
+          # ---- 包格式：apk（官方 25.12 默认）或 ipk（自制固件关掉了 USE_APK）----
+          # 25.12 仍然保留 opkg 路径（config/Config-build.in: CLEAN_IPKG depends on !USE_APK），
+          # 所以同一份 SDK 只要关掉 CONFIG_USE_APK 就产出 .ipk。
+          if [ "${{ matrix.fmt }}" = "ipk" ]; then
+            echo "本次构建目标格式：ipk（CONFIG_USE_APK=n）"
+            sed -i 's/^CONFIG_USE_APK=y/# CONFIG_USE_APK is not set/' .config 2>/dev/null || true
+            grep -q '^# CONFIG_USE_APK is not set' .config || printf '# CONFIG_USE_APK is not set\n' >> .config
+            yes "" | make olddefconfig >/dev/null 2>&1 || true
+          else
+            echo "本次构建目标格式：apk（CONFIG_USE_APK=y）"
+          fi
+          grep -E 'CONFIG_USE_APK' .config || echo "::warning::.config 里找不到 CONFIG_USE_APK，产物格式可能不符预期"
+
+          # 依赖由 make 的包依赖图自动先编译（luci-app-smartwan 依赖 luci-base，
+          # 所以会顺带编译 luci feed 里的 luci-base）
+          make -j"$(nproc)" V=s \
+            package/smartwan/compile \
+            package/luci-app-smartwan/compile
+
+      - name: 校验产物内含 v2 新二进制（apk 与 ipk 两种格式都验）
+        run: |
+          set -u
+          # 25.12 起产物是 .apk（tar.gz 格式）；24.10 及更早是 .ipk（ar + data.tar.gz）。
+          # 两种都检查，缺任何一个必需文件就 ::error:: 直接失败。
+          found=0
+          list_one() {
+            # $1 = 包文件；输出包内文件清单到 stdout
+            case "$1" in
+              *.apk) tar tzf "$1" 2>/dev/null ;;
+              *.ipk) ar p "$1" data.tar.gz 2>/dev/null | tar tzf - 2>/dev/null ;;
+            esac
+          }
+          for f in $(find sdk/bin/packages -type f \( -name 'smartwan*.apk' -o -name 'smartwan*.ipk' \) 2>/dev/null); do
+            echo "--- $f"
+            L="$(list_one "$f" | sed 's#^\./##')"
+            printf '%s\n' "$L" | grep -E 'usr/sbin/smartwan-cidr|usr/sbin/smartwan-geo|usr/sbin/smartwand|usr/share/smartwan/(geo|snapshot|txn|proxy|diag)\.uc|etc/config/smartwan' || true
+            case "$f" in
+              *luci-app-smartwan*) continue ;;
+            esac
+            if printf '%s\n' "$L" | grep -q 'usr/sbin/smartwan-cidr' \
+               && printf '%s\n' "$L" | grep -q 'usr/sbin/smartwan-geo' \
+               && printf '%s\n' "$L" | grep -q 'usr/sbin/smartwand' \
+               && printf '%s\n' "$L" | grep -q 'etc/config/smartwan'; then
+              found=1
+            fi
+          done
+          if [ "$found" = "1" ]; then
+            echo "OK: 产物内含 smartwand / smartwan-cidr / smartwan-geo / 默认配置"
+          else
+            echo "::error::产物里缺少必需文件（smartwand / smartwan-cidr / smartwan-geo / etc/config/smartwan）"
+            exit 1
+          fi
+
+
+      - name: 上传 ipk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.arch }}-${{ matrix.fmt }}
+          # 25.12 主线已切 apk 的分支会产出 .apk，两种都收（此处以 .ipk 为准）
+          path: |
+            sdk/bin/packages/**/*.ipk
+            sdk/bin/packages/**/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # Job 2：smartwan-cidr 的 host 端单测 + GEO 离线往返测试（不碰 SDK，秒级）
+  #   * 用 -Werror -std=c99 编译 src/smartwan-cidr.c（比目标机构建更严格，
+  #     能提前发现隐式声明 / 未使用参数 / C99 兼容问题）
+  #   * scripts/geo-fixture-test.sh 验证 merge 去重聚合、check 命中、
+  #     --emit-nft 行格式与每行 2000 元素上限、--stats 输出
+  #   * 全程离线：只读仓库内 tests/fixtures/*.txt；fixtures 缺失时脚本按约定跳过并返回 0
+  # ---------------------------------------------------------------------------
+  cidr-unit:
+    name: cidr-unit
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装编译器
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+
+      - name: 编译 smartwan-cidr（host，严格告警）
+        run: |
+          set -eu
+          # 源码由 GEO 任务产出；缺失时直接失败（本 job 的意义就是守住这个契约）
+          test -f smartwan/src/smartwan-cidr.c
+          gcc -Wall -Wextra -Werror -std=c99 -O2 \
+            smartwan/src/smartwan-cidr.c -o /tmp/smartwan-cidr
+          ls -l /tmp/smartwan-cidr
+          /tmp/smartwan-cidr --help >/dev/null 2>&1 || echo "（--help 返回非 0，忽略）"
+
+      - name: GEO 离线往返测试（merge / check / emit-nft / stats / fixtures）
+        run: |
+          set -eu
+          # 脚本自己会在 fixtures 缺失时跳过并返回 0，这里不需要额外判断
+          sh scripts/geo-fixture-test.sh
+        env:
+          SMARTWAN_CIDR: /tmp/smartwan-cidr
+
+      - name: 契约回归测试（ubus 方法 / nft 变体 / 安装权限 / 默认值 / 文档口径）
+        run: |
+          set -eu
+          python3 -m unittest discover -s tests -v
+
+      - name: 静态验证（契约一致性 / 括号 / ucode+JS 语法 / JSON / gettext）
+        run: |
+          set -eu
+          python3 tools/verify_all.py
+
+  # ---------------------------------------------------------------------------
+  # Job 3：x86_64 上 QEMU 冒烟（校验 ipk 能装、nft 表/ip rule 能下发、ubus 能应答）
+  # ---------------------------------------------------------------------------
+  smoke:
+    name: smoke-x86_64
+    runs-on: ubuntu-latest
+    needs: build
+    # 任何一个架构失败都会让 needs 聚合结果变 failure，默认会跳过 smoke；
+    # 但 smoke 只依赖 x86_64 的产物，所以用 !cancelled() 让它照常跑
+    # （若 x86_64 产物缺失，下载 artifact 时会明确失败，不会被误当成通过）。
+    if: ${{ !cancelled() }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 下载 x86_64 ipk
+        uses: actions/download-artifact@v4
+        with:
+          name: pkg-x86_64-apk
+          path: ipk
+
+      - name: 安装 qemu / 镜像工具
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils zstd curl ca-certificates
+
+      - name: 下载并校验官方 x86-64 ext4-combined 镜像
+        run: |
+          set -eu
+          BASE="https://downloads.openwrt.org/releases/${OPENWRT_VERSION}/targets/x86/64"
+          IMG_GZ="openwrt-${OPENWRT_VERSION}-x86-64-generic-ext4-combined.img.gz"
+          curl -fsSL --retry 6 --retry-delay 3 --retry-all-errors --http1.1 "$BASE/sha256sums" -o sha256sums.txt
+          curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors --http1.1 -O "$BASE/$IMG_GZ"
+          grep -E "[ *]$IMG_GZ\$" sha256sums.txt | sha256sum -c -
+          gunzip -f "$IMG_GZ"
+          mv "openwrt-${OPENWRT_VERSION}-x86-64-generic-ext4-combined.img" openwrt-x86-64.img
+          ls -l openwrt-x86-64.img
+
+      - name: 注入 ipk / 冒烟脚本 / 首启钩子
+        run: |
+          set -eu
+          IMG="$PWD/openwrt-x86-64.img"
+          LOOP="$(sudo losetup -Pf --show "$IMG")"
+          MP="$(mktemp -d)"
+
+          # 定位 ext4 根分区：先试 p1/p2...，失败再试整盘（单分区镜像）
+          MOUNTED=""
+          for p in "$LOOP"p* "$LOOP"; do
+            [ -b "$p" ] || continue
+            if sudo mount -t ext4 -o rw "$p" "$MP" 2>/dev/null; then MOUNTED="$p"; break; fi
+          done
+          if [ -z "$MOUNTED" ]; then
+            echo "::error::无法挂载镜像里的 ext4 根分区"
+            exit 1
+          fi
+          echo "根分区: $MOUNTED"
+
+          sudo mkdir -p "$MP/root/ci"
+          sudo cat "$MP/etc/openwrt_release" > ci-image-release.txt 2>/dev/null || true
+          # artifact 保留了 bin/packages/... 的目录结构，用 find 摊平
+          find ipk -name '*.ipk' -o -name '*.apk' | while read -r f; do
+            sudo cp "$f" "$MP/root/ci/"
+          done
+          sudo cp scripts/smoke.sh "$MP/root/ci/smoke.sh"
+
+          # ---- guest 端一次性执行脚本：装包 -> 调整配置 -> 跑 smoke.sh -> 写结果 -> 关机 ----
+          sudo tee "$MP/root/ci/run.sh" >/dev/null <<'GUEST'
+          #!/bin/sh
+          exec >/root/ci/guest.log 2>&1
+          echo "=== smartwan CI smoke on guest: $(date) ==="
+          cat /etc/openwrt_release 2>/dev/null
+
+          # 1) 等网络：qemu -nic user（slirp）内部网关固定 10.0.2.2
+          i=0
+          while [ "$i" -lt 90 ]; do
+            ping -c1 -W1 10.0.2.2 >/dev/null 2>&1 && break
+            i=$((i + 1))
+            sleep 2
+          done
+          echo "网络等待结束（轮次 $i）"
+          sleep 5
+
+          # 2) 安装软件包：25.12 起 OpenWrt 已切到 apk（官方源里是 *.apk），
+          #    24.10 及更早是 opkg（*.ipk）。两种都支持，按 guest 上实际存在的包管理器选。
+          if command -v apk >/dev/null 2>&1; then
+            echo "包管理器: apk（25.12+）"
+            apk update || echo "WARN: apk update 失败"
+            for f in /root/ci/*.apk; do
+              [ -f "$f" ] || continue
+              echo "--- apk add $f"
+              apk add --allow-untrusted "$f" || echo "WARN: 安装 $f 失败"
+            done
+          fi
+          if command -v opkg >/dev/null 2>&1; then
+            echo "包管理器: opkg（24.10 及更早）"
+            opkg update || echo "WARN: opkg update 失败"
+            for f in /root/ci/*.ipk; do
+              [ -f "$f" ] || continue
+              echo "--- opkg install $f"
+              opkg install "$f" || echo "WARN: 安装 $f 失败"
+            done
+          fi
+          echo "--- 已安装的 smartwan 相关包："
+          (apk list --installed 2>/dev/null | grep -i smartwan) || true
+          (opkg list-installed 2>/dev/null | grep -i smartwan) || true
+
+          # 3) 让随包默认配置在“单网卡 + slirp”环境里可用：
+          #    VM 里只暴露 wan，wan2 不存在必须关掉；探测改用 tcp
+          #    （slirp 对 ICMP 支持不稳定，TCP 会经 host 的真实网络转发，可靠）
+          uci set smartwan.settings.enabled='1'
+          uci set smartwan.settings.switch_mode='secured'
+          uci set smartwan.wan1.enabled='1'
+          uci set smartwan.wan2.enabled='0'
+          uci set smartwan.wan1.track_method='tcp'
+          uci set smartwan.wan1.track_port='443'
+          uci commit smartwan
+
+          /etc/init.d/smartwan enable
+          /etc/init.d/smartwan restart
+
+          # 4) 等守护进程把 nft/route 下发下去（最多 ~60s）
+          i=0
+          while [ "$i" -lt 30 ]; do
+            if ubus call smartwan status >/dev/null 2>&1; then break; fi
+            i=$((i + 1))
+            sleep 2
+          done
+          sleep 10
+
+          # 5) 跑冒烟脚本，记录退出码
+          sh /root/ci/smoke.sh
+          echo "$?" > /root/ci/result.txt
+
+          # 6) 失败时把诊断信息留在 guest.log 里，方便在 CI artifact 中排查
+          {
+            echo "=== uci show smartwan ==="
+            uci show smartwan
+            echo "=== ubus call smartwan status ==="
+            ubus call smartwan status
+            echo "=== ip rule ==="
+            ip rule show
+            echo "=== ip -6 rule ==="
+            ip -6 rule show
+            echo "=== nft list table inet smartwan ==="
+            nft list table inet smartwan
+            echo "=== logread (smartwan) ==="
+            logread -e smartwan 2>/dev/null | tail -n 60
+            echo "=== result: $(cat /root/ci/result.txt) ==="
+          } >> /root/ci/guest.log 2>&1
+
+          sync
+          poweroff -f
+          GUEST
+          sudo chmod +x "$MP/root/ci/run.sh"
+
+          # rc.local：在 boot 末尾（网络已起）执行，前台跑，脚本内自己关机
+          if [ -f "$MP/etc/rc.local" ]; then
+            sudo sed -i '/smartwan-ci-run/d' "$MP/etc/rc.local"
+          else
+            printf '#!/bin/sh\nexit 0\n' | sudo tee "$MP/etc/rc.local" >/dev/null
+            sudo chmod +x "$MP/etc/rc.local"
+          fi
+          sudo sed -i '1i sh /root/ci/run.sh # smartwan-ci-run' "$MP/etc/rc.local"
+          head -n 5 "$MP/etc/rc.local"
+
+          sudo umount "$MP"
+          sudo losetup -d "$LOOP"
+          echo "镜像注入完成"
+
+      - name: QEMU 启动（无 KVM 则用 TCG，慢一些）
+        run: |
+          set -eu
+          KVM=""
+          if [ -w /dev/kvm ]; then
+            KVM="-enable-kvm -cpu host"
+            echo "使用 KVM 加速"
+          else
+            echo "::notice::runner 没有可用的 /dev/kvm，使用 TCG 软件模拟（更慢）"
+          fi
+          # 不加 -no-reboot，guest 自己 poweroff -f 后 qemu 退出；
+          # timeout 兜底防止挂死（TCG 下首次启动 + opkg 安装需要几分钟）
+          timeout --foreground 1500 qemu-system-x86_64 \
+            $KVM -m 1024 -smp 2 \
+            -drive file="$PWD/openwrt-x86-64.img",format=raw,index=0,media=disk \
+            -nic user,model=e1000 \
+            -nographic -rtc base=utc \
+            > qemu.log 2>&1 || echo "::warning::qemu 非正常退出（超时或错误），继续读取 guest 结果"
+          echo "---- qemu.log (tail) ----"
+          tail -n 80 qemu.log || true
+
+      - name: 回读 guest 结果并判定
+        run: |
+          set -eu
+          MP="$(mktemp -d)"
+          LOOP="$(sudo losetup -Pf --show "$PWD/openwrt-x86-64.img")"
+          for p in "$LOOP"p* "$LOOP"; do
+            [ -b "$p" ] || continue
+            # noload：guest 被 timeout 杀掉时文件系统可能是脏的，跳过 journal 回放只读挂
+            if sudo mount -t ext4 -o ro,noload "$p" "$MP" 2>/dev/null; then break; fi
+          done
+          if ! mountpoint -q "$MP"; then
+            echo "::error::无法回读 guest 文件系统，冒烟判定为失败"
+            sudo losetup -d "$LOOP" || true
+            exit 1
+          fi
+          echo "===== guest.log ====="
+          sudo cat "$MP/root/ci/guest.log" || true
+          RESULT="$(sudo cat "$MP/root/ci/result.txt" 2>/dev/null || echo missing)"
+          sudo umount "$MP"
+          sudo losetup -d "$LOOP" || true
+          echo "===== smoke.sh 退出码: $RESULT ====="
+          if [ "$RESULT" != "0" ]; then
+            echo "::error::QEMU 冒烟失败（result=$RESULT），详见上方 guest.log"
+            exit 1
+          fi
+          echo "QEMU 冒烟通过"
+
+      - name: 保存 QEMU/guest 日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-logs
+          path: |
+            qemu.log
+            ci-image-release.txt
+          if-no-files-found: warn
+          retention-days: 7

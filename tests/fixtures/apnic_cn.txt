@@ -1,0 +1,27 @@
+# tests/fixtures/apnic_cn.txt
+#
+# APNIC delegated stats 行格式小样本，用于离线验证 smartwan-geo 的 awk 转换
+# （不需要联网）。真实文件可从 https://ftp.apnic.net/stats/apnic/delegated-apnic-latest 获取。
+#
+# 覆盖场景：
+#   - 只保留 RIR=apnic 且国家=CN 的行（其余 RIR/国家/汇总行必须丢弃）
+#   - ipv4 的第 5 列是“地址个数”，可以不是 2 的幂（1.2.3.0|6 -> 1.2.3.0/30 + 1.2.3.4/31）
+#   - ipv6 的第 5 列是“前缀长度”
+#   - 非法 ipv6 前缀（129）必须丢弃
+#
+# 期望（apnic 转换 + merge --family 4）：
+#   1.0.1.0/24  1.0.2.0/23  1.0.4.0/22  1.2.3.0/30  1.2.3.4/31
+# 期望（apnic 转换 + merge --family 6）：
+#   2400:3200::/31  2a00:1450::/33
+2|apnic|20240101|1|20240101|+0800
+apnic|*|ipv4|*|1234|summary
+apnic|CN|ipv4|1.0.1.0|256|20110412|allocated
+apnic|CN|ipv4|1.0.2.0|512|20110412|allocated
+apnic|CN|ipv4|1.0.4.0|1024|20110412|allocated
+apnic|CN|ipv4|1.2.3.0|6|20110412|assigned
+apnic|JP|ipv4|1.0.16.0|4096|20110412|allocated
+apnic|CN|ipv6|2400:3200::|32|20110412|allocated
+apnic|CN|ipv6|2400:3201::|32|20110412|allocated
+apnic|JP|ipv6|2400:2000::|32|20110412|allocated
+apnic|CN|ipv6|2400:3300::|129|20110412|allocated
+apnic|CN|ipv6|2a00:1450::|33|20110412|allocated

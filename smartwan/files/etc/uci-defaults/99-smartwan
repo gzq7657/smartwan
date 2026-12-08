@@ -1,0 +1,38 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# smartwan uci-defaults（首次安装 / 首次启动时执行一次，返回 0 后自动删除）
+#
+# 只做与包本身相关的初始化，不修改用户已有的网络/防火墙配置：
+#   1. 建运行目录 /var/run/smartwan
+#   2. 收紧探测器权限（design.md 5.1：由 root 守护进程调用，保持 0700）
+#   3. 开启开机自启（默认配置里所有线路 enabled=0，启动本身无副作用）
+#   4. 清理历史遗留的 /etc/dnsmasq.d/smartwan.conf（旧方案产物，见 dns.uc 头部说明）
+#   5. 依赖体检，只写日志，不阻断安装
+
+mkdir -p /var/run/smartwan
+
+if [ -f /usr/sbin/smartwan-probe ]; then
+	chmod 0700 /usr/sbin/smartwan-probe
+fi
+
+if [ -x /etc/init.d/smartwan ]; then
+	/etc/init.d/smartwan enable >/dev/null 2>&1
+fi
+
+if [ -f /etc/dnsmasq.d/smartwan.conf ]; then
+	rm -f /etc/dnsmasq.d/smartwan.conf
+	logger -t smartwan "已清理旧的 /etc/dnsmasq.d/smartwan.conf（域名分流改用 uci /etc/config/dhcp 的 ipset 段）"
+fi
+
+# 域名分流需要 dnsmasq 的 nftset 能力（即 dnsmasq-full）
+if ! dnsmasq --version 2>/dev/null | grep -q nftset; then
+	logger -t smartwan "提示：当前 dnsmasq 不含 nftset 支持（建议安装 dnsmasq-full），域名分流策略将不可用"
+fi
+
+# 切线路/下线清理会话需要 conntrack 命令
+if ! command -v conntrack >/dev/null 2>&1; then
+	logger -t smartwan "提示：缺少 conntrack 命令，切换线路时无法按 mark 清理会话"
+fi
+
+exit 0

@@ -1,0 +1,9 @@
+# tests/fixtures/telecom_v4.txt
+#
+# 离线测试用极小样本（模拟 chinanet46.txt 的一小块），与 cn/unicom/mobile/cernet
+# 样本交叉，用于验证 smartwan-cidr check/match 的运营商判定顺序：
+#   1.0.1.0/24 同时出现在 cn 与 telecom 样本里 -> 识别应返回 telecom（telecom 先查）
+# 期望：smartwan-cidr check --db <本文件> --ip 58.32.1.1  -> 1
+1.0.1.0/24
+58.32.0.0/13
+61.128.0.0/10

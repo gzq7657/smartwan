@@ -1,0 +1,181 @@
+# smartwan 默认配置
+# 字段含义与取值范围见 /usr/share/doc/smartwan/design.md（源码仓库 docs/design.md）
+
+config settings 'settings'
+	option enabled '1'
+	# 是否同时下发 IPv6 默认路由与 ip6 rule
+	option ipv6 '1'
+	# fwmark 基址（十六进制，落在 bit16 起，避开 fw4 占用的 mark 位）
+	option mark '0x10000'
+	option mark_mask '0xff0000'
+	# 每条线路的路由表号基址，第 i 条线路使用 table_start + i
+	option table_start '100'
+	# fast   = 切换线路时立即清理旧会话（会断已建立连接）
+	# secured= 保留旧会话直到自然结束（推荐，弱网/直播更稳）
+	option switch_mode 'secured'
+	# 会话保持提示（秒），UI 展示用
+	option sticky '600'
+	# 未命中任何策略时的动作：balance=参与多线调度，main=走主路由表
+	option default_target 'balance'
+	# ---- v2（见 docs/design-v2.md 2.1）----
+	# router  = 调度 + 分流（多线）；failover = 只做多线故障切换，不生成 GEO/分流规则（代理环境最安全）
+	option mode 'router'
+	# 共存策略（默认 0 = smartwan 先选线）：
+	#   0 = 本插件 nft 链优先级 -190（在代理插件之前），先决定走哪条线，
+	#       代理只处理被 target=proxy 放行的流量；ip rule 优先级用 rule_priority 基数（默认 100，代理一般 1000+）
+	#   1 = 反过来尊重代理：链优先级 -145（在代理之后），包上已有别人的 mark 一律 return
+	option respect_foreign_mark '0'
+	# ip rule 优先级基数：第 i 条线路用 priority = rule_priority + i；保持小于代理插件的优先级
+	option rule_priority '100'
+	# target=proxy 时给包打的 mark；0x0 = 不打 mark，交给代理插件自己的规则匹配
+	option proxy_mark '0x0'
+	# 应用后 60 秒内若「原本至少一条在线，结果全部掉线」则自动回滚到上一个快照
+	option auto_rollback '1'
+	# 这些 mark 值是「别人的」（代理内核的），本插件绝不改写（见 design-v2 第 9 节）：
+	#   sing-box / mihomo 的 auto_redirect 用 0x2024 给自身出站打标记，改写它会让代理出站被重新劫持
+	list reserved_marks '0x2024'
+	list reserved_marks '0x2023'
+	# Open-Box / sing-box 的 FakeIP 网段（默认 198.19.0.0/16）：该网段内的目标一律交给代理内核，
+	# 本插件不打 mark（否则会与内核的 TUN 路由打架）；内核不用 FakeIP 时可留空
+	option fakeip_cidr '198.18.0.0/15'
+
+# ---------------------------------------------------------------------------
+# 线路（成员接口）
+# network 必须与 /etc/config/network 中的接口名一致（如 wan / wan2 / pppoe_wan2）
+# 逻辑名（段名）用于策略路由里引用，建议去掉中文，中文显示名放 label
+# ---------------------------------------------------------------------------
+config interface 'wan1'
+	option network 'wan'
+	option label '主线路'
+	# 运营商识别：auto=按线路公网 IP 在 GEO 库里自动识别；也可手填覆盖
+	# auto / telecom / unicom / mobile / cernet / other
+	option operator 'auto'
+	option enabled '0'
+	option family 'both'
+	option weight '1'
+	option standby '0'
+	list track '1.1.1.1'
+	list track '223.5.5.5'
+	option track_method 'icmp'
+	option track_port '443'
+	option interval '10'
+	option failure_interval '3'
+	option recovery_interval '5'
+	option timeout '2'
+	option count '1'
+	option reliability '1'
+	option down '3'
+	option up '3'
+	option quality_check '0'
+	option latency_fail '300'
+	option latency_recover '150'
+	option loss_fail '40'
+	option loss_recover '10'
+	option flush_conntrack '1'
+
+config interface 'wan2'
+	option network 'wan2'
+	option label '第二线路'
+	# 运营商识别：auto=按线路公网 IP 在 GEO 库里自动识别；也可手填覆盖
+	option operator 'auto'
+	option enabled '0'
+	option family 'both'
+	option weight '1'
+	option standby '0'
+	list track '1.1.1.1'
+	list track '223.5.5.5'
+	option track_method 'icmp'
+	option track_port '443'
+	option interval '10'
+	option failure_interval '3'
+	option recovery_interval '5'
+	option timeout '2'
+	option count '1'
+	option reliability '1'
+	option down '3'
+	option up '3'
+	option quality_check '0'
+	option latency_fail '300'
+	option latency_recover '150'
+	option loss_fail '40'
+	option loss_recover '10'
+	option flush_conntrack '1'
+
+# ---------------------------------------------------------------------------
+# 负载均衡
+# mode: weighted=按权重随机（新连接） / failover=只用最优可用线路 / hash=按五元组粘滞
+#       operator=v2 新增：目标地址属于某运营商时优先该运营商的线路，未命中回落 weighted
+# members 留空表示全部启用线路参与
+# operator_priority（v2）：operator 模式下参与的运营商，留空=全部
+#       list operator_priority 'telecom'
+#       list operator_priority 'unicom'
+# ---------------------------------------------------------------------------
+config balance 'balance'
+	option enabled '1'
+	option mode 'weighted'
+	option sticky '0'
+
+# ---------------------------------------------------------------------------
+# 策略路由（按 priority 升序匹配，命中即停）
+# target: 线路逻辑名 / balance / main / block / proxy（v2：不干预，交给代理插件）
+# v2 新增匹配条件：
+#   list src_iface 'br-lan'      源接口/设备（iifname）
+#   option match_geo 'cn'        按 GEO 库匹配：cn / not_cn / telecom / unicom / mobile / cernet
+# 内置「国内直连 / 非国内分流」由 config geo 的 cn_direct 自动生成（priority 50/60），
+# 需要覆盖时把下面的策略 priority 设成比 50 更小的值。
+# ---------------------------------------------------------------------------
+config policy 'example_lan_to_wan2'
+	option enabled '0'
+	option priority '100'
+	option label '示例：办公网固定走第二线路'
+	option src_ip '192.168.2.0/24'
+	option target 'wan2'
+
+config policy 'example_domain'
+	option enabled '0'
+	option priority '200'
+	option label '示例：指定域名走第二线路（需要 dnsmasq-full）'
+	list dst_domain 'example.com'
+	option target 'wan2'
+
+config policy 'example_geo_operator'
+	option enabled '0'
+	option priority '110'
+	option label '示例：访问电信地址优先走电信线路（需已启用 GEO 库）'
+	option match_geo 'telecom'
+	option target 'wan1'
+
+config policy 'example_block'
+	option enabled '0'
+	option priority '900'
+	option label '示例：阻断指定目标'
+	option dst_ip '10.99.99.0/24'
+	option target 'block'
+
+# ---------------------------------------------------------------------------
+# GEO 库（v2 新增，见 docs/design-v2.md 2.4 / 第 3、4 节）
+#   enabled           GEO 库总开关（关闭则不做运营商识别与国内分流）
+#   auto_update       守护进程定时更新（按 update_interval 小时）
+#   update_interval   更新间隔（小时，1..720）
+#   cn_direct         自动生成「国内直连 + 非国内分流」两条内置策略（priority 50/60）
+#   cn_target         国内流量目标：main / balance / <线路名> / proxy
+#   cn_fallback_target 非国内流量目标（接代理时建议 proxy）
+#   source            数据源 list，格式 名字:类型:URL，类型 cidr=纯 CIDR 列表 / apnic=APNIC delegated stats
+#                     名字 cn 会生成集合 cn_v4/cn_v6；telecom|unicom|mobile|cernet 生成
+#                     isp_<名字>_v4/_v6；其他名字生成 <名字>_v4/_v6
+#   last_update       运行态回写（由 smartwan-geo 写，UI 只读，勿手填）
+# 更新命令：/usr/sbin/smartwan-geo（支持 --dry-run / --force / --quiet），
+# 也可用 smartwan geo update 或 LuCI「GEO 库」页。
+# ---------------------------------------------------------------------------
+config geo 'geo'
+	option enabled '1'
+	option auto_update '1'
+	option update_interval '24'
+	option cn_direct '0'
+	option cn_target 'main'
+	option cn_fallback_target 'balance'
+	list source 'cn:cidr:https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists/china46.txt'
+	list source 'telecom:cidr:https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists/chinanet46.txt'
+	list source 'unicom:cidr:https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists/unicom46.txt'
+	list source 'mobile:cidr:https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists/cmcc46.txt'
+	list source 'cernet:cidr:https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists/cernet46.txt'

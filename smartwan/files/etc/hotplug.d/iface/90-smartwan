@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# smartwan hotplug 钩子（docs/design.md 6.1）
+#
+# 只做一件事：把 ifup/ifdown 事件用 ubus 通知守护进程，
+# 由 smartwand 决定是否重新查询网关并重下发。
+# 本脚本**不修改**任何 nft / ip / uci 配置，ubus 不可用时静默退出。
+
+# 没有事件上下文就直接退出
+[ -n "$INTERFACE" ] || exit 0
+[ -n "$ACTION" ] || exit 0
+
+# 只关心接口上下线事件
+if [ "$ACTION" != "ifup" ] && [ "$ACTION" != "ifdown" ] && [ "$ACTION" != "ifupdate" ]; then
+	exit 0
+fi
+
+# 接口名只允许安全字符（会被拼进 JSON）
+if printf '%s' "$INTERFACE" | grep -q '[^A-Za-z0-9_.:@-]'; then
+	exit 0
+fi
+
+# ubus 不存在（早期启动阶段）时静默返回
+command -v ubus >/dev/null 2>&1 || exit 0
+
+# 对象不存在（守护进程未运行）时 ubus 会报错，这里同样静默
+ubus call smartwan notify "{\"action\":\"$ACTION\",\"interface\":\"$INTERFACE\"}" >/dev/null 2>&1
+
+exit 0

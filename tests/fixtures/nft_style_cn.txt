@@ -1,0 +1,11 @@
+# tests/fixtures/nft_style_cn.txt
+#
+# nft 元素文件形态的样本（就是 smartwan-cidr emit-nft 的产物格式），用于验证：
+#   - smartwan-cidr 能把 `add element inet smartwan <set> { ... }` 行只按 {...} 内的
+#     元素解析（不把 "add"/"element"/"inet"/集合名 当成非法条目）
+#   - 多行元素文件可以被 check / merge 直接当作库使用
+#
+# 期望（merge/emit 后的聚合结果，按升序）：
+#   1.0.1.0/24  1.0.2.0/23  1.2.3.0/24  203.0.113.0/24
+add element inet smartwan cn_v4 { 1.0.1.0/24, 1.0.2.0/23, 1.2.3.0/24 }
+add element inet smartwan cn_v4 { 203.0.113.0/24, 203.0.113.5/32 }

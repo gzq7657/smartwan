@@ -1,0 +1,790 @@
+'use strict';
+'require view';
+'require form';
+'require uci';
+'require rpc';
+'require ui';
+
+/*
+ * smartwan 线路页：编辑 uci /etc/config/smartwan 中的 config interface 段
+ *
+ * 段名（.name）即线路逻辑名，用于策略 target 引用；它同时决定线路索引，
+ * 索引又决定 fwmark 与路由表号（见 docs/design.md 第 2 节）。
+ * 因此“新增线路”时会先要求输入合法逻辑名，再打开该行的详细参数弹窗。
+ *
+ * v2 追加（docs/design-v2.md 第 2.2 / 6 节）：
+ *   - uci interface.operator（auto/telecom/unicom/mobile/cernet/other）手动覆盖运营商；
+ *   - 只读列：识别到的运营商、公网 IP、mark、表号（mark/表号由 uci 顺序推导）；
+ *   - 「从 /etc/config/network 导入未纳管接口」按钮（只读 network，不改它）。
+ */
+
+var callReconfigure = rpc.declare({
+	object: 'smartwan',
+	method: 'reconfigure',
+	reject: true
+});
+
+var callStatus = rpc.declare({
+	object: 'smartwan',
+	method: 'status',
+	reject: true
+});
+
+function loadCSS() {
+	if (document.getElementById('smartwan-css'))
+		return;
+
+	var href = 'luci-static/resources/view/smartwan/smartwan.css';
+
+	try {
+		if (typeof(L.url) == 'function')
+			href = L.url('luci-static/resources/view/smartwan/smartwan.css');
+	}
+	catch (e) { }
+
+	document.head.appendChild(E('link', {
+		'id': 'smartwan-css',
+		'rel': 'stylesheet',
+		'type': 'text/css',
+		'href': href
+	}));
+}
+
+function errText(err) {
+	if (err == null)
+		return '';
+
+	if (typeof(err) == 'string')
+		return err;
+
+	if (err.message != null)
+		return String(err.message);
+
+	return String(err);
+}
+
+function safe(promise, fallback) {
+	return Promise.resolve(promise).then(function(res) {
+		return (res != null) ? res : fallback;
+	}).catch(function() {
+		return fallback;
+	});
+}
+
+function replaceChildren(node, children) {
+	if (!node)
+		return;
+
+	while (node.firstChild)
+		node.removeChild(node.firstChild);
+
+	for (var i = 0; i < children.length; i++)
+		if (children[i] != null)
+			node.appendChild(children[i]);
+}
+
+function hexToNum(v, dflt) {
+	var s = String((v == null) ? '' : v).replace(/^\s+|\s+$/g, '');
+
+	if (!s)
+		return dflt;
+
+	var n = /^0x/i.test(s) ? parseInt(s, 16) : Number(s);
+
+	return isNaN(n) ? dflt : n;
+}
+
+/* 线路索引 = 该 config interface 在 uci 中的出现顺序（design.md 第 2 节），mark/表号都由它推导 */
+function ifaceIndex(name) {
+	var idx = 0;
+	var found = null;
+
+	uci.sections('smartwan', 'interface', function(section, sectionName) {
+		if (sectionName === name && found == null)
+			found = idx;
+
+		idx++;
+	});
+
+	return (found == null) ? 0 : found;
+}
+
+function lineMark(name) {
+	var base = hexToNum(uci.get('smartwan', 'settings', 'mark'), 0x10000);
+
+	return '0x' + (base + ifaceIndex(name) * 0x1000).toString(16);
+}
+
+function lineTable(name) {
+	var start = hexToNum(uci.get('smartwan', 'settings', 'table_start'), 100);
+
+	return String(start + ifaceIndex(name));
+}
+
+function operatorLabel(id) {
+	switch (String(id)) {
+	case 'telecom':
+		return _('电信');
+
+	case 'unicom':
+		return _('联通');
+
+	case 'mobile':
+		return _('移动');
+
+	case 'cernet':
+		return _('教育网');
+
+	case 'other':
+		return _('其他');
+
+	case 'auto':
+		return _('自动识别');
+	}
+
+	return String(id);
+}
+
+/* 手动指定优先；否则显示守护进程识别到的运营商 */
+function operatorText(name, info) {
+	var cfg = uci.get('smartwan', name, 'operator');
+	var manual = (cfg && String(cfg) !== 'auto') ? String(cfg) : '';
+	var detected = '';
+	var parts = [];
+
+	if (info) {
+		if (info.operator != null && info.operator !== '')
+			detected = String(info.operator);
+		else if (info.operator_detected != null)
+			detected = String(info.operator_detected);
+	}
+
+	if (manual)
+		parts.push(_('手动') + ': ' + operatorLabel(manual));
+
+	if (detected && detected !== 'auto' && detected !== 'unknown')
+		parts.push(_('识别') + ': ' + operatorLabel(detected));
+
+	if (!parts.length)
+		return _('未识别');
+
+	return parts.join(' / ');
+}
+
+function publicIpText(info) {
+	var parts = [];
+
+	if (!info)
+		return '—';
+
+	if (info.public_ip != null && info.public_ip !== '')
+		parts.push(String(info.public_ip));
+
+	if (info.src4)
+		parts.push(String(info.src4));
+
+	if (info.src6)
+		parts.push(String(info.src6));
+
+	return parts.length ? parts.join(' / ') : '—';
+}
+
+return view.extend({
+	load: function() {
+		loadCSS();
+
+		/* network 只读：用于「导入未纳管接口」的候选列表 */
+		return Promise.all([
+			uci.load('smartwan'),
+			uci.load('network'),
+			safe(callStatus(), null)
+		]);
+	},
+
+	render: function(data) {
+		var m, s, o;
+		var self = this;
+
+		this.state = (data && data[2]) || null;
+
+		m = new form.Map('smartwan', _('线路'),
+			_('每条线路对应一个 /etc/config/network 中的接口。段名即线路逻辑名（字母、数字、下划线，最长 15 字符），策略路由通过它引用线路；行的先后顺序决定线路索引，索引决定 fwmark 与路由表号。'));
+
+		s = m.section(form.GridSection, 'interface', _('线路列表'),
+			_('点击行首的按钮可以调整顺序；调整后请重新下发。'));
+		s.anonymous = false;
+		s.addremove = true;
+		s.sortable = true;
+		s.addbtntitle = _('添加线路');
+		s.max_cols = 10;
+		s.sectiontitle = function(section_id) {
+			var label = uci.get('smartwan', section_id, 'label');
+
+			if (label)
+				return '%s (%s)'.format(label, section_id);
+
+			return section_id;
+		};
+
+		this.map = m;
+
+		/* 新增线路：段名必须由用户指定，保证策略 target 可读、可引用 */
+		s.handleAdd = function(ev) {
+			var grid = this;
+			var input = E('input', {
+				'type': 'text',
+				'class': 'cbi-input-text',
+				'placeholder': 'wan3',
+				'maxlength': '15'
+			});
+			var errorNode = E('div', { 'class': 'alert-message warning', 'style': 'display:none' }, []);
+
+			function showError(msg) {
+				errorNode.style.display = '';
+				errorNode.textContent = msg;
+			}
+
+			function doAdd(ev2) {
+				var name = String(input.value || '').replace(/^\s+|\s+$/g, '');
+
+				if (!/^[A-Za-z0-9_]{1,15}$/.test(name)) {
+					showError(_('线路名只能包含字母、数字和下划线，长度 1-15'));
+					return;
+				}
+
+				if (uci.get('smartwan', name) != null) {
+					showError(_('该线路名已存在'));
+					return;
+				}
+
+				uci.add('smartwan', 'interface', name);
+				uci.set('smartwan', name, 'enabled', '1');
+
+				ui.hideModal();
+
+				try {
+					if (typeof(grid.renderMoreOptionsModal) == 'function') {
+						grid.renderMoreOptionsModal(name);
+						return;
+					}
+				}
+				catch (e) { }
+
+				return grid.map.save(null, true);
+			}
+
+			ui.showModal(_('添加线路'), [
+				E('p', {}, [ _('输入线路逻辑名，例如 wan3。它应当与网络接口名一致，便于阅读。') ]),
+				E('div', { 'class': 'cbi-value' }, [
+					E('div', { 'class': 'cbi-value-field' }, [ input ])
+				]),
+				errorNode,
+				E('div', { 'class': 'right' }, [
+					E('button', {
+						'type': 'button',
+						'class': 'cbi-button',
+						'click': ui.hideModal
+					}, [ _('取消') ]),
+					' ',
+					E('button', {
+						'type': 'button',
+						'class': 'cbi-button cbi-button-positive',
+						'click': doAdd
+					}, [ _('添加') ])
+				])
+			]);
+		};
+
+		/* ---- 基本 ---- */
+
+		o = s.option(form.Value, 'label', _('显示名'));
+		o.modalonly = false;
+		o.editable = true;
+		o.placeholder = _('例如：联通500M');
+
+		o = s.option(form.Value, 'network', _('网络接口'));
+		o.modalonly = false;
+		o.editable = true;
+		o.rmempty = false;
+		o.placeholder = 'wan';
+		o.description = _('对应 /etc/config/network 中的接口名，例如 wan、wan2、pppoe_wan2');
+
+		o = s.option(form.Flag, 'enabled', _('启用'));
+		o.modalonly = false;
+		o.default = o.enabled;
+		o.rmempty = false;
+		o.editable = true;
+
+		o = s.option(form.ListValue, 'family', _('地址族'));
+		o.modalonly = false;
+		o.editable = true;
+		o.value('both', _('IPv4 与 IPv6'));
+		o.value('ipv4', _('仅 IPv4'));
+		o.value('ipv6', _('仅 IPv6'));
+		o.default = 'both';
+		o.rmempty = false;
+
+		o = s.option(form.Value, 'weight', _('权重'));
+		o.modalonly = false;
+		o.editable = true;
+		o.datatype = 'range(1,100)';
+		o.default = '1';
+		o.rmempty = false;
+		o.description = _('加权随机调度的比重，1-100');
+
+		o = s.option(form.Flag, 'standby', _('备用线路'));
+		o.modalonly = false;
+		o.editable = true;
+		o.description = _('仅当所有非备用线路都不可用时才参与调度');
+
+		/* ---- v2 只读列（识别结果 / 公网 IP / mark / 表号） ---- */
+
+		o = s.option(form.DummyValue, '_operator', _('运营商'));
+		o.modalonly = false;
+		o.textvalue = function(section_id) {
+			var info = (self.state && self.state.ifaces) ? self.state.ifaces[section_id] : null;
+
+			return E('span', { 'title': _('由 GEO 库按线路公网 IP 做最长前缀匹配得到；手动指定优先') }, [
+				operatorText(section_id, info)
+			]);
+		};
+
+		o = s.option(form.DummyValue, '_public_ip', _('公网 IP'));
+		o.modalonly = false;
+		o.textvalue = function(section_id) {
+			var info = (self.state && self.state.ifaces) ? self.state.ifaces[section_id] : null;
+
+			return E('code', { 'title': _('取自 ubus status 的线路地址，WAN 口即为公网地址') }, [
+				publicIpText(info)
+			]);
+		};
+
+		o = s.option(form.DummyValue, '_mark', _('mark'));
+		o.modalonly = false;
+		o.textvalue = function(section_id) {
+			return E('code', {}, [ lineMark(section_id) ]);
+		};
+
+		o = s.option(form.DummyValue, '_table', _('表号'));
+		o.modalonly = false;
+		o.textvalue = function(section_id) {
+			return E('code', {}, [ lineTable(section_id) ]);
+		};
+
+		o = s.option(form.ListValue, 'operator', _('运营商（手动指定）'),
+			_('auto 表示按 GEO 库自动识别；手动指定会覆盖识别结果，用于识别错误或特殊线路。'));
+		o.modalonly = true;
+		o.value('auto', _('自动识别'));
+		o.value('telecom', _('电信'));
+		o.value('unicom', _('联通'));
+		o.value('mobile', _('移动'));
+		o.value('cernet', _('教育网'));
+		o.value('other', _('其他'));
+		o.default = 'auto';
+		o.rmempty = false;
+
+		/* ---- 探测 ---- */
+
+		o = s.option(form.DynamicList, 'track', _('探测目标'));
+		o.modalonly = true;
+		o.placeholder = '1.1.1.1';
+		o.description = _('可填 IP 或域名，留空表示不探测（视为常在线）');
+
+		o = s.option(form.ListValue, 'track_method', _('探测方式'));
+		o.modalonly = true;
+		o.value('icmp', _('ICMP（ping）'));
+		o.value('tcp', _('TCP 连接'));
+		o.value('dns', _('DNS 查询'));
+		o.default = 'icmp';
+		o.rmempty = false;
+
+		o = s.option(form.Value, 'track_port', _('探测端口'));
+		o.modalonly = true;
+		o.datatype = 'range(1,65535)';
+		o.default = '443';
+		o.placeholder = '443';
+		o.description = _('tcp 与 dns 方式使用的端口');
+		o.depends('track_method', 'tcp');
+		o.depends('track_method', 'dns');
+
+		o = s.option(form.Value, 'interval', _('正常探测间隔（秒）'));
+		o.modalonly = true;
+		o.datatype = 'uinteger';
+		o.default = '10';
+		o.placeholder = '10';
+
+		o = s.option(form.Value, 'failure_interval', _('失败态探测间隔（秒）'));
+		o.modalonly = true;
+		o.datatype = 'uinteger';
+		o.default = '3';
+		o.placeholder = '3';
+
+		o = s.option(form.Value, 'recovery_interval', _('恢复中探测间隔（秒）'));
+		o.modalonly = true;
+		o.datatype = 'uinteger';
+		o.default = '5';
+		o.placeholder = '5';
+
+		o = s.option(form.Value, 'timeout', _('单次探测超时（秒）'));
+		o.modalonly = true;
+		o.datatype = 'uinteger';
+		o.default = '2';
+		o.placeholder = '2';
+
+		o = s.option(form.Value, 'count', _('每轮探测包数'));
+		o.modalonly = true;
+		o.datatype = 'uinteger';
+		o.default = '1';
+		o.placeholder = '1';
+
+		o = s.option(form.Value, 'reliability', _('成功目标数阈值'));
+		o.modalonly = true;
+		o.datatype = 'uinteger';
+		o.default = '1';
+		o.placeholder = '1';
+		o.description = _('至少多少个探测目标成功才算本轮可用');
+
+		o = s.option(form.Value, 'down', _('连续失败下线阈值'));
+		o.modalonly = true;
+		o.datatype = 'uinteger';
+		o.default = '3';
+		o.placeholder = '3';
+
+		o = s.option(form.Value, 'up', _('连续成功上线阈值'));
+		o.modalonly = true;
+		o.datatype = 'uinteger';
+		o.default = '3';
+		o.placeholder = '3';
+		o.description = _('用于抖动抑制，数值越大越不容易来回切换');
+
+		/* ---- 质量评分 ---- */
+
+		o = s.option(form.Flag, 'quality_check', _('启用质量评分'));
+		o.modalonly = true;
+		o.description = _('启用后延迟或丢包超过阈值也会判定线路质量差');
+
+		o = s.option(form.Value, 'latency_fail', _('延迟阈值-判为质量差（毫秒）'));
+		o.modalonly = true;
+		o.datatype = 'uinteger';
+		o.default = '300';
+		o.placeholder = '300';
+		o.depends('quality_check', '1');
+
+		o = s.option(form.Value, 'latency_recover', _('延迟阈值-判为恢复（毫秒）'));
+		o.modalonly = true;
+		o.datatype = 'uinteger';
+		o.default = '150';
+		o.placeholder = '150';
+		o.depends('quality_check', '1');
+
+		o = s.option(form.Value, 'loss_fail', _('丢包阈值-判为质量差（%）'));
+		o.modalonly = true;
+		o.datatype = 'range(0,100)';
+		o.default = '40';
+		o.placeholder = '40';
+		o.depends('quality_check', '1');
+
+		o = s.option(form.Value, 'loss_recover', _('丢包阈值-判为恢复（%）'));
+		o.modalonly = true;
+		o.datatype = 'range(0,100)';
+		o.default = '10';
+		o.placeholder = '10';
+		o.depends('quality_check', '1');
+
+		/* ---- 会话 ---- */
+
+		o = s.option(form.Flag, 'flush_conntrack', _('下线时清理会话'));
+		o.modalonly = true;
+		o.default = o.enabled;
+		o.description = _('该线路判定为下线时，是否清理它的 conntrack 会话');
+
+		/* 导入面板 + 线路表格（表格单独放在容器里，导入后可原地重绘） */
+		return Promise.resolve(m.render()).then(function(gridNode) {
+			self.gridHolder = E('div', {}, [ gridNode ]);
+
+			return E('div', {}, [
+				self.renderImportPanel(),
+				self.gridHolder
+			]);
+		});
+	},
+
+	/* --------------------------------------------------------------- */
+	/* 从 /etc/config/network 导入未纳管接口                             */
+	/* --------------------------------------------------------------- */
+
+	/* 候选 = network 中还没有被任何线路段引用（network 选项不匹配）的接口 */
+	networkCandidates: function() {
+		var managed = {};
+		var out = [];
+
+		uci.sections('smartwan', 'interface', function(section) {
+			if (section.network)
+				managed[String(section.network)] = true;
+		});
+
+		uci.sections('network', 'interface', function(section, name) {
+			if (!name || managed[name])
+				return;
+
+			var proto = String(section.proto || '');
+
+			if (name === 'loopback' || proto === 'none')
+				return;
+
+			/* 看起来像 WAN 的接口默认勾选（lan 这类桥接接口默认不勾，避免误加） */
+			var wanish = /^(wan|pppoe|wwan|modem|lte|5g|usb)/i.test(name) ||
+				/^(pppoe|pppoe-wan|dhcp|dhcpv6|qmi|ncm|mbim|modemmanager|wwan|3g)$/i.test(proto);
+
+			out.push({
+				name: name,
+				proto: proto,
+				device: String(section.device || section.ifname || ''),
+				label: String(section.label || ''),
+				wanish: wanish
+			});
+		});
+
+		out.sort(function(a, b) {
+			if (a.wanish !== b.wanish)
+				return a.wanish ? -1 : 1;
+
+			return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0);
+		});
+
+		return out;
+	},
+
+	/* 把 network 接口名转成合法的线路逻辑名（[A-Za-z0-9_]{1,15}），并保证不重复 */
+	logicalName: function(networkName, used) {
+		var base = String(networkName).replace(/[^A-Za-z0-9_]/g, '_').substring(0, 15);
+		var name, n = 2;
+
+		if (!base || /^[0-9]/.test(base))
+			base = 'wan' + base;
+
+		name = base;
+
+		while (used[name] || uci.get('smartwan', name) != null) {
+			var suffix = String(n++);
+			name = base.substring(0, Math.max(1, 15 - suffix.length)) + suffix;
+		}
+
+		used[name] = true;
+
+		return name;
+	},
+
+	renderImportPanel: function() {
+		var self = this;
+		var managed = uci.sections('smartwan', 'interface').length;
+		var pending = this.networkCandidates().length;
+
+		return E('div', { 'class': 'cbi-section' }, [
+			E('h3', {}, [ _('导入线路') ]),
+			E('div', { 'class': 'cbi-section-descr' }, [
+				_('扫描 /etc/config/network，把还没有纳管的接口一键加成线路段。当前已纳管') + ' ' +
+				String(managed) + ' ' + _('条，network 中还有') + ' ' + String(pending) + ' ' +
+				_('个接口未纳管。导入只读取网络配置，不会修改它。')
+			]),
+			E('div', { 'class': 'sw-actions' }, [
+				E('button', {
+					'type': 'button',
+					'class': 'cbi-button cbi-button-action',
+					'click': function(ev) {
+						return self.handleImport(ev);
+					}
+				}, [ _('从 /etc/config/network 导入未纳管接口') ])
+			])
+		]);
+	},
+
+	handleImport: function(ev) {
+		var self = this;
+		var list = this.networkCandidates();
+
+		if (!list.length) {
+			this.notify(_('没有发现未纳管的网络接口'), 'warning');
+			return Promise.resolve();
+		}
+
+		var checks = [];
+		var rows = [
+			E('tr', { 'class': 'tr' }, [
+				E('th', { 'class': 'th' }, [ _('导入') ]),
+				E('th', { 'class': 'th' }, [ _('接口') ]),
+				E('th', { 'class': 'th' }, [ _('协议') ]),
+				E('th', { 'class': 'th' }, [ _('设备') ])
+			])
+		];
+
+		for (var i = 0; i < list.length; i++) {
+			var attrs = { 'type': 'checkbox' };
+
+			if (list[i].wanish)
+				attrs['checked'] = 'checked';
+
+			var box = E('input', attrs);
+
+			checks.push({ box: box, iface: list[i] });
+
+			rows.push(E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td' }, [ box ]),
+				E('td', { 'class': 'td' }, [ String(list[i].name) ]),
+				E('td', { 'class': 'td' }, [ list[i].proto || '—' ]),
+				E('td', { 'class': 'td' }, [ list[i].device || '—' ])
+			]));
+		}
+
+		function doImport() {
+			var selected = [];
+
+			for (var j = 0; j < checks.length; j++)
+				if (checks[j].box.checked)
+					selected.push(checks[j].iface);
+
+			ui.hideModal();
+
+			if (!selected.length) {
+				self.notify(_('没有勾选任何接口'), 'warning');
+				return Promise.resolve();
+			}
+
+			return self.importIfaces(selected);
+		}
+
+		ui.showModal(_('从 network 导入线路'), [
+			E('p', {}, [
+				_('下面这些接口在 /etc/config/network 中存在，但还没有对应的线路段。勾选后按接口名生成线路（段名会自动处理成合法字符）。')
+			]),
+			E('table', { 'class': 'table' }, rows),
+			E('div', { 'class': 'alert-message' }, [
+				_('默认只勾选看起来像 WAN 的接口（名字以 wan 开头，或协议为 pppoe/dhcp 等），请自行确认后再导入。')
+			]),
+			E('div', { 'class': 'alert-message' }, [
+				_('导入只新增配置，不会重新下发；请核对探测目标与权重后点击「保存并应用」。')
+			]),
+			E('div', { 'class': 'right' }, [
+				E('button', {
+					'type': 'button',
+					'class': 'cbi-button',
+					'click': ui.hideModal
+				}, [ _('取消') ]),
+				' ',
+				E('button', {
+					'type': 'button',
+					'class': 'cbi-button cbi-button-positive',
+					'click': doImport
+				}, [ _('导入') ])
+			])
+		]);
+
+		return Promise.resolve();
+	},
+
+	importIfaces: function(selected) {
+		var self = this;
+		var used = {};
+		var added = [];
+
+		/* 先落盘当前表单，避免重新渲染时丢掉未保存的修改 */
+		return Promise.resolve(this.map ? this.map.save() : null).then(function() {
+			for (var i = 0; i < selected.length; i++) {
+				var iface = selected[i];
+				var name = self.logicalName(iface.name, used);
+
+				uci.add('smartwan', 'interface', name);
+				uci.set('smartwan', name, 'enabled', '1');
+				uci.set('smartwan', name, 'network', iface.name);
+				uci.set('smartwan', name, 'family', 'both');
+				uci.set('smartwan', name, 'weight', '1');
+				uci.set('smartwan', name, 'operator', 'auto');
+
+				if (iface.label)
+					uci.set('smartwan', name, 'label', iface.label);
+
+				added.push(name);
+			}
+
+			return uci.save();
+		}).then(function() {
+			self.notify(_('已导入') + ' ' + String(added.length) + ' ' + _('条线路，核对参数后请点击「保存并应用」'), 'info');
+			self.refreshGrid();
+
+			return added;
+		}).catch(function(err) {
+			self.notify(_('导入失败：') + errText(err), 'danger');
+		});
+	},
+
+	refreshGrid: function() {
+		var self = this;
+
+		if (!this.gridHolder || !this.map)
+			return;
+
+		try {
+			var node = this.map.render();
+
+			Promise.resolve(node).then(function(res) {
+				replaceChildren(self.gridHolder, [ res ]);
+			});
+		}
+		catch (e) { }
+	},
+
+	/* --------------------------------------------------------------- */
+	/* 保存 / 应用 / 重置                                                */
+	/* --------------------------------------------------------------- */
+
+	notify: function(msg, type) {
+		ui.addNotification(null, E('p', {}, [ msg ]), type || 'info');
+	},
+
+	handleSave: function(ev) {
+		var self = this;
+
+		if (!this.map)
+			return Promise.resolve();
+
+		return this.map.save().then(function() {
+			return uci.save();
+		}).then(function() {
+			self.notify(_('线路配置已保存，点击「保存并应用」后重新下发'), 'info');
+		}).catch(function(err) {
+			self.notify(_('保存失败：') + errText(err), 'danger');
+		});
+	},
+
+	handleSaveApply: function(ev, mode) {
+		var self = this;
+
+		if (!this.map)
+			return Promise.resolve();
+
+		return this.map.save().then(function() {
+			return uci.save();
+		}).then(function() {
+			return uci.apply();
+		}).then(function() {
+			return callReconfigure().then(function() {
+				return true;
+			}).catch(function(err) {
+				self.notify(_('线路配置已保存，但重新下发失败：') + errText(err), 'danger');
+				return false;
+			});
+		}).then(function(ok) {
+			if (ok)
+				self.notify(_('线路配置已保存并重新下发'), 'info');
+		}).catch(function(err) {
+			self.notify(_('保存或应用失败：') + errText(err), 'danger');
+		});
+	},
+
+	handleReset: function(ev) {
+		if (this.map)
+			return this.map.reset();
+
+		return Promise.resolve();
+	}
+});

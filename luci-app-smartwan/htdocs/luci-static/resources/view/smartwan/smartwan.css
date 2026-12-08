@@ -1,0 +1,115 @@
+/*
+ * smartwan 页面补充样式
+ *
+ * 只补充卡片布局、日志框、域名标签等少量样式，
+ * 表格、按钮、提示条等统一沿用 LuCI 主题自带的类
+ * （table / tr / td / cbi-section / cbi-button / alert-message ...）。
+ */
+
+/* ---- 概览页：线路卡片 ---- */
+
+.sw-cards {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 1em;
+	margin: 1em 0;
+}
+
+.sw-card {
+	flex: 1 1 20em;
+	max-width: 34em;
+	margin: 0;
+	padding: .75em 1em;
+}
+
+.sw-card-title {
+	margin: 0 0 .5em 0;
+	font-size: 1.1em;
+	font-weight: bold;
+}
+
+.sw-card .table {
+	margin: 0 0 .5em 0;
+}
+
+.sw-card .table .tr .td {
+	padding: .2em .4em;
+	vertical-align: top;
+}
+
+.sw-card .alert-message {
+	display: inline-block;
+	margin: 0;
+	padding: 0 .5em;
+	border-width: 1px;
+	font-size: .9em;
+}
+
+/* ---- 通用：标签列与按钮行 ---- */
+
+.sw-label {
+	white-space: nowrap;
+	opacity: .8;
+}
+
+.sw-summary .table {
+	margin-bottom: .5em;
+}
+
+.sw-actions {
+	margin-top: .25em;
+}
+
+.sw-actions .cbi-button {
+	margin: 0 .25em .25em 0;
+}
+
+.sw-actions .cbi-button:last-child {
+	margin-right: 0;
+}
+
+/* ---- 日志框 ---- */
+
+.sw-log {
+	max-height: 28em;
+	overflow: auto;
+	margin: .5em 0;
+	padding: .5em;
+	font-family: monospace;
+	font-size: .85em;
+	line-height: 1.4;
+	white-space: pre-wrap;
+	word-break: break-all;
+	background: rgba(128, 128, 128, .12);
+	border: 1px solid rgba(128, 128, 128, .25);
+	border-radius: 3px;
+}
+
+/* ---- 域名分流页 ---- */
+
+.sw-domain-group {
+	margin-bottom: .75em;
+}
+
+.sw-domain-group h4 {
+	margin: 0 0 .25em 0;
+}
+
+.sw-chips {
+	margin-top: .25em;
+	line-height: 1.8;
+}
+
+.sw-chip {
+	display: inline-block;
+	margin: 0 .25em .25em 0;
+	padding: .05em .5em;
+	font-size: .9em;
+	background: rgba(128, 128, 128, .18);
+	border-radius: 3px;
+}
+
+.sw-import-text {
+	width: 100%;
+	font-family: monospace;
+}

@@ -1,0 +1,55 @@
+{
+	"luci-app-smartwan": {
+		"description": "Grant UCI, ubus and service access to the smartwan multi-WAN plugin UI",
+		"read": {
+			"ubus": {
+				"smartwan": [
+					"status",
+					"interfaces",
+					"reconfigure",
+					"switch",
+					"flush",
+					"probe",
+					"notify",
+					"log",
+					"geo_status",
+					"geo_update",
+					"geo_reload",
+					"audit",
+					"snapshots",
+					"snapshot",
+					"rollback",
+					"diag"
+				],
+				"service": [
+					"list"
+				]
+			},
+			"uci": [
+				"smartwan",
+				"network"
+			]
+		},
+		"write": {
+			"ubus": {
+				"smartwan": [
+					"reconfigure",
+					"switch",
+					"flush",
+					"probe",
+					"notify",
+					"geo_update",
+					"geo_reload",
+					"snapshot",
+					"rollback"
+				],
+				"service": [
+					"restart"
+				]
+			},
+			"uci": [
+				"smartwan"
+			]
+		}
+	}
+}

@@ -1,0 +1,40 @@
+# =============================================================================
+# scripts/feeds.conf.smartwan —— 把本仓库挂进 OpenWrt 构建树的 feed 示例
+#
+# 本仓库（smartwan + luci-app-smartwan）**不在**官方 feed 里，用 OpenWrt 的
+# `src-link` 直接把工作区目录当成一个 feed 挂进来即可，无需 git、无需提交。
+#
+# 做法 A（推荐）：追加一行到构建树的 feeds.conf.default
+#   cd <openwrt 源码或 SDK 根目录>
+#   echo "src-link smartwan /path/to/Smartwan" >> feeds.conf.default
+#   ./scripts/feeds update -a
+#   ./scripts/feeds install smartwan luci-app-smartwan
+#   make defconfig
+#   make package/smartwan/compile package/luci-app-smartwan/compile V=s
+#
+# 做法 B：把本文件内容追加到一份独立 feeds 列表再指定给 scripts/feeds
+#   cat feeds.conf.default scripts/feeds.conf.smartwan > feeds.conf
+#   ./scripts/feeds -f feeds.conf update -a
+#   ./scripts/feeds -f feeds.conf install smartwan luci-app-smartwan
+#
+# 说明：
+#   * src-link 的参数是一个**目录**，feeds 会扫描它的**直接子目录**找 Makefile。
+#     本仓库根下的 smartwan/Makefile 与 luci-app-smartwan/Makefile 因此正好被
+#     识别成两个包，包名分别为 smartwan、luci-app-smartwan。
+#   * 在 Windows 上编译的话，路径必须是构建环境（WSL / 容器 / 虚拟机）里可见的
+#     POSIX 路径，例如 /mnt/c/Users/ajie/Documents/Harness/Smartwan。
+#   * src-link 不复制文件，构建时直接读工作区：改完代码不需要重新 feeds update，
+#     但要让产物真的重新编译，得先 make package/<pkg>/{clean,compile}。
+#   * CI（.github/workflows/build.yml）用的是
+#         echo "src-link smartwan $GITHUB_WORKSPACE" >> feeds.conf.default
+#   * 不建议用 src-git 指向本仓库，除非确实已 push 到一个可访问的 git 地址。
+#
+# -----------------------------------------------------------------------------
+# 下面这一行取消注释并把路径换成你自己的即可（CI 脚本也用同样的 grep 守卫来
+# 避免重复追加）：
+#
+#   grep -q '^src-link smartwan ' feeds.conf.default || \
+#       echo "src-link smartwan /path/to/Smartwan" >> feeds.conf.default
+#
+# src-link smartwan /path/to/Smartwan
+# -----------------------------------------------------------------------------
