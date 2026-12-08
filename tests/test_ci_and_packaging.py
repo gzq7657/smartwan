@@ -179,13 +179,13 @@ class TestWorkflow(unittest.TestCase):
     def test_verify_script_checks_requested_package_format(self):
         """产物校验必须拿到「本次请求的格式」，否则抓不到「ipk job 产出 apk」这类假产物。"""
         build = read(os.path.join(ROOT, "scripts", "ci-build.sh"))
-        self.assertIn('sh scripts/ci-verify-pkg.sh sdk "$FMT"', build,
+        self.assertIn('python3 scripts/ci_verify_pkg.py --sdk sdk --fmt "$FMT"', build,
                       "ci-build.sh 没把 FMT 传给校验脚本")
-        ver = read(os.path.join(ROOT, "scripts", "ci-verify-pkg.sh"))
+        ver = read(os.path.join(ROOT, "scripts", "ci_verify_pkg.py"))
         self.assertIn("请求 ipk，但产物里没有 .ipk", ver, "校验脚本没做 ipk 格式断言")
         self.assertIn("请求 apk，但产物里没有 .apk", ver, "校验脚本没做 apk 格式断言")
         # .ipk 是 gzip tar，可以列内容做文件级断言；.apk 是 ADB 封装，只能交给 smoke
-        self.assertIn("ipk_payload_list", ver, "校验脚本没有对 .ipk 做文件级核对")
+        self.assertIn("ipk_payload_names", ver, "校验脚本没有对 .ipk 做文件级核对")
         self.assertIn("ADB", ver, "校验脚本应说明 .apk 为何无法离线核对内容")
         # 打包暂存目录/构建目录都会被清理，不能当硬判据
         self.assertIn("加分项", ver, "暂存目录核对应标为加分项（会被打包流程删掉）")
@@ -404,8 +404,11 @@ class TestRepoHygiene(unittest.TestCase):
 
     def test_no_generated_artifacts_committed(self):
         bad = []
+        skip = {".git", "__pycache__", "node_modules", ".syntax-tmp", ".tmp-work"}
         for dirpath, dirnames, names in os.walk(ROOT):
-            dirnames[:] = [d for d in dirnames if d not in {".git", "__pycache__", "node_modules"}]
+            # .syntax-tmp / .tmp-work 是本地临时工作目录（.gitignore 已忽略），
+            # 单元测试会在里面造假的 ipk/apk，不能算「仓库里的生成物」
+            dirnames[:] = [d for d in dirnames if d not in skip]
             for n in names:
                 if n.endswith((".pyc", ".ipk", ".apk", ".o")):
                     bad.append(os.path.relpath(os.path.join(dirpath, n), ROOT))

@@ -41,7 +41,7 @@ NAME = ""
 TOKEN = ""
 CURL = ""
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SKIP_DIRS = {".git", "__pycache__", ".syntax-tmp", "node_modules", "dist"}
+SKIP_DIRS = {".git", "__pycache__", ".syntax-tmp", ".tmp-work", "node_modules", "dist"}
 SKIP_SUFFIX = (".pyc", ".pyo", ".ipk", ".apk", ".tar.gz", ".log")
 # 本地脚本：可能带令牌，或只是用完就删的临时文件
 SKIP_FILES = {"push.bat", "push_now.py", "run_push.bat", "push_new_token.bat",

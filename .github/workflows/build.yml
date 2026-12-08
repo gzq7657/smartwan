@@ -32,7 +32,7 @@ name: build
 #     feeds.conf.default，feeds 扫描仓库根下的 smartwan/ 与 luci-app-smartwan/。
 #   * smartwan 含 C 编译产物（架构相关，PKGARCH 不设 all），所以按目标架构分别编译；
 #     luci-app-smartwan 是 all 包，每个架构 job 都会产出一份（无害）。
-#   * **产物核对不绑包封装格式**（scripts/ci-verify-pkg.sh）：OpenWrt 25.12 的
+#   * **产物核对**（scripts/ci_verify_pkg.py）：OpenWrt 25.12 的
 #     `apk mkpkg` 产出 apk-tools v3 的 ADB 二进制封装（首 4 字节 "ADBd"），
 #     tar 类工具一律列不出内容；所以核对的是打包真正的载荷目录
 #     （build_dir/…/apk-<arch>/smartwan 或 ipkg-<arch>/smartwan）。详见脚本头注释。
@@ -189,8 +189,8 @@ jobs:
           set -eu
           # build-primary / build-rest 与冒烟脚本都靠这些 sh 脚本驱动；
           # 这里先用 `sh -n` 解析一遍（dash 语义，最严），语法错误立刻暴露。
-          for s in scripts/ci-build.sh scripts/ci-verify-pkg.sh \
-                   scripts/smoke.sh scripts/geo-fixture-test.sh; do
+          for s in scripts/ci-build.sh scripts/smoke.sh \
+                   scripts/geo-fixture-test.sh scripts/verify-device.sh; do
             sh -n "$s"
             echo "OK  $s"
           done

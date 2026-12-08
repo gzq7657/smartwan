@@ -13,7 +13,7 @@
   且 `if: !cancelled() && needs.build-primary.result == 'success'`（探针红就跳过，
   不产生第二条误导性红叉；别的架构红时照常跑）。
 - 流水线从 YAML 抽到 `scripts/ci-build.sh`（两个 build job **共用一份**，
-  契约测试断言两者 steps 逐字相同，防止只改一边）；产物核对抽到 `scripts/ci-verify-pkg.sh`。
+  契约测试断言两者 steps 逐字相同，防止只改一边）；产物核对抽到 `scripts/ci_verify_pkg.py`。
 
 **修复 1：`.apk` 根本不是 tar，抛掉「解包看清单」这条路**
 
@@ -98,6 +98,46 @@
 3. **ipk 做文件级断言**（`smartwand` / `smartwan-cidr` / `smartwan-probe` /
    `smartwan-geo` / `/etc/config/smartwan` 必须在包内）；
    apk 的内容交给 smoke；暂存目录/构建目录仅在还在时加分核对。
+
+**修复 5：`.ipk` 其实是 gzip 外层 tar —— 恢复文件级核对**
+
+- 冻结 `.config` 后 `fmt=ipk` 第一次真正产出 ipk，实测
+  `smartwan_1.0.4-r1_x86_64.ipk` 302748 字节、魔数 `1f8b0800`（**gzip**，不是 ar）。
+- 查 `scripts/ipkg-build`（v25.12.6）确认封装：
+  ```sh
+  ( cd "$tmp_dir" && tar -cf - ./debian-binary ./data.tar.gz ./control.tar.gz | gzip -n - > x.ipk )
+  ```
+  即 **gzip 外层 tar + 三个成员**（25.12 已从传统 `ar` 改成 tar 外层），
+  `data.tar.gz` 才是文件树。传统 ipk 仍是 `ar + data.tar.gz`，两种都兼容。
+- 于是恢复**文件级硬断言**：解出 `data.tar.gz` 后 `tar tzf` 列条目，
+  逐个核对 `smartwand` / `smartwan-cidr` / `smartwan-probe` / `smartwan-geo` /
+  `/etc/config/smartwan`；不足则打印包内前 60 条条目方便排障。
+  （上一版用 `--wildcards -O` 取内层，在 GNU tar 上没取到，已改成
+  「解到临时目录 + 明确路径」，不用通配符。）
+- `.apk`（ADB，内容压缩）仍只能靠 smoke 的 QEMU 安装做端到端验证，
+  脚本里明确写清，避免被误解成「没校验」。
+- `PKG_BUILD_DIR` 里的 C 产物也会被打包流程清掉，所以「架构二进制存在」
+  从硬判据降级为加分项（还在就看一眼，不在只 notice）。
+
+**当前校验口径**
+
+1. 包存在、体积合理（< 50KB 判失败）、魔数合理；
+2. **包格式与请求一致**（`FMT=ipk` 必须有 `.ipk`）；
+3. **ipk 做文件级断言**（五个必需文件必须在包内）；apk 交给 smoke；
+4. 暂存目录/构建目录仅在还在时加分核对。
+
+**修复 6：校验器改用 Python 重写，并补上 8 条「真跑」的单元测试**
+
+- 上一版 sh 校验器把 5 个必需文件全判成「缺少」，原因很朴素：
+  tar 列出来的条目是 `usr/sbin/smartwand`，而必需文件清单写的是 `/usr/sbin/smartwand`，
+  不归一就永远匹配不上。这类错误在 sh 里只能等 20 分钟的 CI 才能发现。
+- 改为 `scripts/ci_verify_pkg.py`（纯标准库 `tarfile`，本机可跑），
+  并用 `tests/test_ci_verify_pkg.py` 的 8 条单元测试覆盖：
+  构造 25.12 封装的假 ipk（gzip 外层 tar + `data.tar.gz`）、传统 `ar` 封装的假 ipk、
+  假 ADB 包，验证「完整包通过 / 缺文件失败 / 格式不符失败 / 体积过小失败 /
+  没有包失败 / ADB 内容列不出应返回空」。**上面那个归一 bug 就是被它当场抓出的。**
+- 顺带让 `tools/verify_all.py` 的临时目录清理容错（遇到目录用 `shutil.rmtree`），
+  避免本机残留把静态验证误判成失败。
 
 ## v1.0.4-r1（2026-12-09）
 

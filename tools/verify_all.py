@@ -117,9 +117,21 @@ def step_syntax():
         if proc.returncode != 0:
             first = (proc.stderr or "").strip().splitlines()
             fails.append(f"{os.path.relpath(p, ROOT)}: {first[-1] if first else '?'}")
+    # 清理要容错：本地沙箱里可能有别的进程/测试留下的子目录，
+    # os.remove 遇到目录会抛异常，把整个静态验证误判成失败。
     for f in os.listdir(tmpdir):
-        os.remove(os.path.join(tmpdir, f))
-    os.rmdir(tmpdir)
+        p = os.path.join(tmpdir, f)
+        if os.path.isdir(p):
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    try:
+        os.rmdir(tmpdir)
+    except OSError:
+        pass
     return not fails, ("全部通过" if not fails else "；".join(fails[:6]))
 
 

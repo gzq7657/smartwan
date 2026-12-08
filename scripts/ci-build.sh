@@ -171,9 +171,11 @@ make -j"$(nproc)" V=s \
 	package/luci-app-smartwan/compile
 
 # ---------------------------------------------------------------------------
-# 5) 产物核对（格式无关，见 scripts/ci-verify-pkg.sh）
+# 5) 产物核对（格式无关，见 scripts/ci_verify_pkg.py）
+#    用 Python 而不是 sh：.ipk 是「gzip 外层 tar 套 data.tar.gz」的嵌套封装，
+#    sh 解这层嵌套不可靠，而且 sh 版本没法在本机（Windows）真跑。
 # ---------------------------------------------------------------------------
 cd "$WS"
-sh scripts/ci-verify-pkg.sh sdk "$FMT"
+python3 scripts/ci_verify_pkg.py --sdk sdk --fmt "$FMT"
 
 echo "== 完成 ${ARCH}/${FMT}"

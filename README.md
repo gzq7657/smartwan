@@ -785,7 +785,7 @@ Smartwan/
 │   ├── smoke.sh                         # 目标机冒烟测试（POSIX sh）
 │   ├── geo-fixture-test.sh              # host 端 GEO 离线往返测试（POSIX sh，不联网）
 │   ├── ci-build.sh                      # CI 构建流水线（两个 build job 共用一份）
-│   ├── ci-verify-pkg.sh                 # CI 产物核对（不绑 apk/ipk 封装格式）
+│   ├── ci_verify_pkg.py                 # CI 产物核对（.ipk 做文件级断言；不绑封装格式）
 │   └── feeds.conf.smartwan              # 本地 feed 挂载示例
 ├── tests/
 │   └── fixtures/*.txt                   # GEO 离线小样本（供 geo-fixture-test.sh 使用）
@@ -984,13 +984,32 @@ runner 时间，而且 6 条红叉会把真正的原因埋掉。实测踩过一�
 5. `sh scripts/ci-verify-pkg.sh` 核对产物（见下）；
 6. 上传 `sdk/bin/packages/**` 下的 `*.apk` 与 `*.ipk` 为 artifact `pkg-<arch>-<fmt>`。
 
-**产物核对不绑包封装格式**（`scripts/ci-verify-pkg.sh`）：OpenWrt 25.12 的
-`apk mkpkg` 产出 apk-tools v3 的 **ADB 二进制封装**（首 4 字节 `41 44 42 64` = `"ADBd"`），
-`tar tzf` / `tar tf` / `--zstd` / 内嵌 `data.tar.*` 全都列不出内容 —— 空清单曾被误判成
-「缺文件」。所以核对的是打包**真正的载荷目录**（`apk mkpkg --files` 与 ipkg 暂存目录，
-即 `build_dir/…/apk-<arch>/smartwan` 或 `…/ipkg-<arch>/smartwan`），
-要求含 `smartwand` / `smartwan-cidr` / `smartwan-probe` / `smartwan-geo` /
-`/etc/config/smartwan`；真正「装上去能不能跑」由 `smoke` job 端到端验证。
+**产物核对**（`scripts/ci_verify_pkg.py`，纯标准库、可在本机真跑）：
+
+| 判据 | 说明 |
+|---|---|
+| 包存在 + 体积 + 魔数 | 体积 < 50KB 判失败（`smartwand` 单文件就 200KB+） |
+| **格式与请求一致** | `FMT=ipk` 就必须有 `.ipk` —— 专抓「ipk 的 job 实际产出 apk」这类假产物 |
+| **ipk 文件级断言** | 必需文件必须在包内 |
+| 加分项 | 暂存目录/构建目录若还在就顺带核对；不在只 notice |
+
+两种封装的实际形状（都是踩出来的）：
+
+* `.apk` = apk-tools v3 的 **ADB 二进制封装**（首 4 字节 `41 44 42 64` = `"ADBd"`）。
+  实测下载官方 25.12.6 的包做字节分析：**全文没有任何明文路径**，载荷块压缩/加密，
+  tar 类工具一律列不出内容 → apk 的内容只能靠 `smoke` job 的 QEMU 安装做端到端验证。
+* `.ipk` = **gzip 外层 tar**（`scripts/ipkg-build` 原文：`tar -cf - ./debian-binary
+  ./data.tar.gz ./control.tar.gz | gzip -n - > x.ipk`），25.12 已从传统 `ar` 改成 tar 外层；
+  `data.tar.gz` 才是文件树 → 可以 `tarfile` 逐层解开做文件级断言。
+  传统 `ar + data.tar.gz` 也兼容。
+* 打包暂存目录（`apk mkpkg --files` 指向的 `ipkg-*/smartwan`）与 `PKG_BUILD_DIR`
+  都会在 `make package/…/compile` 结束时被清掉，**不能当判据**。
+
+> 这个校验器有 8 条**真跑**的单元测试（`tests/test_ci_verify_pkg.py`）：
+> 用构造出来的假 ipk（25.12 封装 / 传统 ar 封装）、假 ADB 包，覆盖
+> 「完整包通过」「缺文件失败」「格式不符失败」「体积过小失败」等。
+> 其中一条直接抓出过真 bug：tar 条目是 `usr/sbin/smartwand`，
+> 而必需文件清单写的是 `/usr/sbin/smartwand`，不归一就永远匹配不上。
 
 **job 2 `build-rest`（`needs: build-primary`，其余 5 个组合）**
 

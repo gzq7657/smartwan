@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 tools/.syntax-tmp/
+tests/.tmp-work/
 # 构建产物
 bin/
 build_dir/
