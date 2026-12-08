@@ -2,26 +2,47 @@ name: build
 
 # smartwan（多线负载 / 策略路由）的打包 CI
 #
-# 设计要点（见 docs/design.md 8.3）：
+# ---------------------------------------------------------------------------
+# 结构（2026-12 调整，用户要求「先编 x86_64/ipk，成功后再编另外 5 个」）
+# ---------------------------------------------------------------------------
+#   * job `build-primary`：**只编 x86_64 + ipk 一个组合**，作为探针先跑。
+#   * job `build-rest`   ：`needs: build-primary`，绿了之后按矩阵并行其余 5 个组合
+#                          （x86_64/apk + aarch64×2 + mipsel×2）。
+#   * job `cidr-unit`    ：与构建无关的 host 端单测 / 静态验证，可并行。
+#   * job `smoke`        ：QEMU 冒烟，`needs: [build-primary, build-rest]`
+#                          （要 x86_64 的 apk 与 ipk 产物），且 `if: !cancelled()`
+#                          让它在别的架构失败时照常跑（它只依赖 x86_64 产物）。
+#
+#   为什么两阶段：6 个组合同时开跑时，一个**共同**错误（实测踩过：产物校验
+#   假定 .apk 是 gzip tar，结果 6 个组合全红）会一次烧掉 6 份 20 分钟的 runner
+#   时间，而且 6 条红叉把真正原因埋掉。两阶段下第一个组合就是探针，日志最短、
+#   最好读；它红就直接停，省掉 5 个组合的空跑。
+#
+#   两个 build job 的 steps **逐字相同**（配置全部走 job 级 env + scripts/ci-build.sh），
+#   tests/test_ci_and_packaging.py 里有一条测试断言这一点，防止以后只改了一边。
+#
+# ---------------------------------------------------------------------------
+# 其它设计要点
+# ---------------------------------------------------------------------------
 #   * 用**官方 SDK tarball**（不用 docker 镜像）：下载地址随 release 变化
 #     （gcc 版本 / libc 出现在文件名里），所以先抓 sha256sums 再从中解析出
-#     真实的 SDK 文件名，并做 sha256 校验 —— 比硬编码文件名更可靠，
-#     也比依赖 openwrt/sdk 镜像的 tag 命名更稳（镜像 tag 命名历史上变过）。
-#   * 本仓库不是 feed，用 `src-link smartwan $GITHUB_WORKSPACE` 挂进 feeds.conf.default，
-#     feeds 扫描仓库根下的 smartwan/ 与 luci-app-smartwan/ 两个子目录。
-#   * smartwan 包含 C 编译产物（架构相关，PKGARCH 不设 all），所以按目标架构分别编译；
+#     真实的 SDK 文件名，并做 sha256 校验 —— 比硬编码文件名更可靠。
+#     这套逻辑在 scripts/ci-build.sh 里（不在 YAML，避免两个 job 各抄一份）。
+#   * 本仓库不是 feed，用 `src-link smartwan $GITHUB_WORKSPACE` 挂进
+#     feeds.conf.default，feeds 扫描仓库根下的 smartwan/ 与 luci-app-smartwan/。
+#   * smartwan 含 C 编译产物（架构相关，PKGARCH 不设 all），所以按目标架构分别编译；
 #     luci-app-smartwan 是 all 包，每个架构 job 都会产出一份（无害）。
-#   * cidr-unit job（v2 新增，见 docs/design-v2.md 第 7 节）：不碰 SDK，
-#     直接在 ubuntu-latest 上用 host gcc 编译 smartwan/src/smartwan-cidr.c
-#     （`-Wall -Wextra -Werror -std=c99 -O2`，比目标机构建更严格），
-#     然后跑 scripts/geo-fixture-test.sh 做**离线**往返测试（只读 tests/fixtures/*.txt，
-#     不联网）。fixtures 尚未生成时该脚本按约定跳过并返回 0。
-#   * smoke job 只跑 x86_64：下载官方 x86/64 ext4-combined 镜像，
-#     把 ipk 与 scripts/smoke.sh **注入镜像的 /root/ci**，再让 guest 首次启动时
-#     由 /etc/rc.local 自动安装 ipk 并执行冒烟，结束后 poweroff；
-#     host 端把镜像挂回来读结果文件 —— 全程不需要 SSH / expect，
-#     避免“等 sshd 起来再喂命令”这类不稳定步骤（默认 root 空密码，
-#     镜像里也没有预置 authorized_keys）。
+#   * **产物核对不绑包封装格式**（scripts/ci-verify-pkg.sh）：OpenWrt 25.12 的
+#     `apk mkpkg` 产出 apk-tools v3 的 ADB 二进制封装（首 4 字节 "ADBd"），
+#     tar 类工具一律列不出内容；所以核对的是打包真正的载荷目录
+#     （build_dir/…/apk-<arch>/smartwan 或 ipkg-<arch>/smartwan）。详见脚本头注释。
+#   * cidr-unit（v2 新增）：不碰 SDK，直接在 ubuntu-latest 上用 host gcc 编译
+#     smartwan/src/smartwan-cidr.c（`-Wall -Wextra -Werror -std=c99 -O2`，比目标机
+#     构建更严格），然后跑 scripts/geo-fixture-test.sh 做**离线**往返测试。
+#   * smoke job 只跑 x86_64：下载官方 x86/64 ext4-combined 镜像，把包与
+#     scripts/smoke.sh **注入镜像的 /root/ci**，再让 guest 首次启动时由
+#     /etc/rc.local 自动安装并执行冒烟，结束后 poweroff；host 端把镜像挂回来
+#     读结果文件 —— 全程不需要 SSH / expect。
 
 on:
   push:
@@ -46,10 +67,53 @@ concurrency:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Job 1：按架构交叉编译出 ipk
+  # Job 1：探针 —— 只编 x86_64 + ipk。红在这里就不浪费另外 5 个组合的时间。
   # ---------------------------------------------------------------------------
-  build:
+  build-primary:
+    name: build-x86_64-ipk（探针）
+    runs-on: ubuntu-latest
+    env:
+      ARCH: x86_64
+      TARGET: x86
+      SUBTARGET: "64"
+      FMT: ipk
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装构建依赖（zstd 解 SDK；binutils 提供 ar 用于 ipk 校验）
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential binutils gawk gettext unzip file libncurses-dev zstd \
+            python3 rsync wget curl git ca-certificates
+
+      - name: 缓存 OpenWrt SDK 压缩包（避免每个组合重复下载 ~250MB）
+        uses: actions/cache@v4
+        with:
+          path: sdk-cache
+          key: sdk-${{ env.OPENWRT_VERSION }}-${{ env.TARGET }}-${{ env.SUBTARGET }}
+
+      - name: 编译并核对产物（SDK → feeds → defconfig → make → 载荷核对）
+        run: |
+          sh scripts/ci-build.sh
+
+      - name: 上传产物 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ env.ARCH }}-${{ env.FMT }}
+          path: |
+            sdk/bin/packages/**/*.apk
+            sdk/bin/packages/**/*.ipk
+          if-no-files-found: error
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # Job 2：其余 5 个组合（探针绿了才跑）
+  # ---------------------------------------------------------------------------
+  build-rest:
     name: build-${{ matrix.arch }}-${{ matrix.fmt }}
+    needs: build-primary
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -58,218 +122,50 @@ jobs:
           # arch 名 = 包里的架构；target/subtarget 用于拼 SDK 下载路径；
           # fmt = 包格式：apk（官方 25.12，CONFIG_USE_APK 默认 y）
           #             / ipk（自制固件如 Kwrt 关掉了 USE_APK，仍是 opkg）
+          # 注：x86_64/ipk 已由 build-primary 产出，这里不再重复。
           - { arch: x86_64,          target: x86,    subtarget: "64",    fmt: apk }
-          - { arch: x86_64,          target: x86,    subtarget: "64",    fmt: ipk }
           - { arch: aarch64_generic, target: armsr,  subtarget: armv8,  fmt: apk }
           - { arch: aarch64_generic, target: armsr,  subtarget: armv8,  fmt: ipk }
           - { arch: mipsel_24kc,     target: ramips, subtarget: mt7621, fmt: apk }
           - { arch: mipsel_24kc,     target: ramips, subtarget: mt7621, fmt: ipk }
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      SUBTARGET: ${{ matrix.subtarget }}
+      FMT: ${{ matrix.fmt }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
 
-      - name: 安装构建依赖（含 zstd，用于解 SDK 的 .tar.zst）
+      - name: 安装构建依赖（zstd 解 SDK；binutils 提供 ar 用于 ipk 校验）
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential gawk gettext unzip file libncurses-dev zstd \
+            build-essential binutils gawk gettext unzip file libncurses-dev zstd \
             python3 rsync wget curl git ca-certificates
 
-      - name: 缓存 OpenWrt SDK 压缩包（避免每个 run 重复下载 250MB×N）
+      - name: 缓存 OpenWrt SDK 压缩包（避免每个组合重复下载 ~250MB）
         uses: actions/cache@v4
         with:
           path: sdk-cache
-          key: sdk-${{ env.OPENWRT_VERSION }}-${{ matrix.target }}-${{ matrix.subtarget }}
+          key: sdk-${{ env.OPENWRT_VERSION }}-${{ env.TARGET }}-${{ env.SUBTARGET }}
 
-      - name: 下载并校验官方 SDK
+      - name: 编译并核对产物（SDK → feeds → defconfig → make → 载荷核对）
         run: |
-          set -eu
-          BASE="https://downloads.openwrt.org/releases/${OPENWRT_VERSION}/targets/${{ matrix.target }}/${{ matrix.subtarget }}"
-          echo "SDK 目录: $BASE"
-          curl -fsSL --retry 6 --retry-delay 3 --retry-all-errors --http1.1 "$BASE/sha256sums" -o sha256sums.txt
-          # 从 sha256sums 里解析 SDK 文件名（带 gcc 版本 / libc 后缀，不能硬编码）
-          SDK_ENTRY="$(grep -E 'openwrt-sdk-.*Linux-x86_64\.tar\.zst' sha256sums.txt | head -n1)"
-          if [ -z "$SDK_ENTRY" ]; then
-            echo "::error::在 $BASE 找不到 Linux-x86_64 的 SDK tarball，请检查 OPENWRT_VERSION"
-            exit 1
-          fi
-          SDK_FILE="$(echo "$SDK_ENTRY" | grep -oE 'openwrt-sdk-[^ ]*\.tar\.zst')"
-          echo "SDK 文件: $SDK_FILE"
-          # 命中 actions/cache（sdk-cache/）就直接复用，省掉 ~250MB×N 的重复下载
-          mkdir -p sdk-cache
-          if [ -s "sdk-cache/$SDK_FILE" ]; then
-            echo "使用缓存的 SDK: sdk-cache/$SDK_FILE"
-            cp "sdk-cache/$SDK_FILE" .
-          else
-            curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors --http1.1 -o "$SDK_FILE" "$BASE/$SDK_FILE"
-            cp "$SDK_FILE" "sdk-cache/$SDK_FILE"
-          fi
-          echo "$SDK_ENTRY" | sha256sum -c -
-          mkdir -p sdk
-          tar --zstd -xf "$SDK_FILE" -C sdk --strip-components=1
-          rm -f "$SDK_FILE"
-          ls sdk | head -n 20
+          sh scripts/ci-build.sh
 
-      - name: 把本仓库加为 src-link feed 并安装包
-        working-directory: sdk
-        run: |
-          set -eu
-          # 追加到末尾；src-link 用绝对路径（$GITHUB_WORKSPACE 在 runner 上可访问）
-          echo "src-link smartwan $GITHUB_WORKSPACE" >> feeds.conf.default
-          tail -n 3 feeds.conf.default
-          ./scripts/feeds update -a
-          ./scripts/feeds install smartwan luci-app-smartwan
-
-      - name: 生成 defconfig 并编译
-        working-directory: sdk
-        run: |
-          set -eu
-          make defconfig
-          # SDK 的 defconfig 会打开 CONFIG_ALL_KMODS，导致顺带编译整套内核模块
-          # （实测把 5 分钟的构建拖成 17 分钟）。这里关掉；本包的依赖里没有 kmod，
-          # 真需要的 kmod 仍会由依赖图自动构建。
-          sed -i 's/^CONFIG_ALL_KMODS=y/# CONFIG_ALL_KMODS is not set/' .config 2>/dev/null || true
-          grep -E '^CONFIG_ALL_KMODS' .config || echo "（.config 里没有 ALL_KMODS 项）"
-
-          # ---- 包格式：apk（官方 25.12 默认）或 ipk（自制固件关掉了 USE_APK）----
-          # 25.12 仍然保留 opkg 路径（config/Config-build.in: CLEAN_IPKG depends on !USE_APK），
-          # 所以同一份 SDK 只要关掉 CONFIG_USE_APK 就产出 .ipk。
-          if [ "${{ matrix.fmt }}" = "ipk" ]; then
-            echo "本次构建目标格式：ipk（CONFIG_USE_APK=n）"
-            sed -i 's/^CONFIG_USE_APK=y/# CONFIG_USE_APK is not set/' .config 2>/dev/null || true
-            grep -q '^# CONFIG_USE_APK is not set' .config || printf '# CONFIG_USE_APK is not set\n' >> .config
-            yes "" | make olddefconfig >/dev/null 2>&1 || true
-          else
-            echo "本次构建目标格式：apk（CONFIG_USE_APK=y）"
-          fi
-          grep -E 'CONFIG_USE_APK' .config || echo "::warning::.config 里找不到 CONFIG_USE_APK，产物格式可能不符预期"
-
-          # 依赖由 make 的包依赖图自动先编译（luci-app-smartwan 依赖 luci-base，
-          # 所以会顺带编译 luci feed 里的 luci-base）
-          make -j"$(nproc)" V=s \
-            package/smartwan/compile \
-            package/luci-app-smartwan/compile
-
-      - name: 校验产物内含 v2 新二进制（apk 与 ipk 两种格式都验）
-        run: |
-          set -u
-          # 25.12 起产物是 .apk；24.10 及更早是 .ipk（ar + data.tar.gz）。
-          # .apk 的内部封装随 apk-tools 版本变过（gzip tar / 未压缩 tar / data.tar.gz 内嵌 /
-          # zstd 内嵌都出现过），所以这里**依次尝试多种解包方式**，而不是假定某一种 ——
-          # 假定单一格式正是本步骤上一轮把所有 arch 都判成失败的原因（列表为空 ≠ 真的缺文件）。
-          # 解包方式全都失败时，退回检查构建暂存目录（ipkg-*/smartwan），并打 warning 说明
-          # 「包格式未识别」，做到既不误判失败、也不放过真的缺文件。
-
-          list_one() {
-            # $1 = 包文件；输出包内文件清单到 stdout（拿不到就输出空）
-            _f="$1"
-            _out=""
-            case "$_f" in
-              *.apk)
-                # ① gzip tar（apk v2 常见）② 未压缩 tar（apk v3 新封装）
-                _out="$(tar tzf "$_f" 2>/dev/null || true)"
-                [ -n "$_out" ] || _out="$(tar tf "$_f" 2>/dev/null || true)"
-                # ③ 整包 zstd tar
-                [ -n "$_out" ] || _out="$(tar --zstd -tf "$_f" 2>/dev/null || true)"
-                [ -n "$_out" ] || _out="$(zstd -dc --no-progress "$_f" 2>/dev/null | tar tf - 2>/dev/null || true)"
-                # ④ 外层 tar 里再内嵌 data.tar.gz / data.tar.zst
-                [ -n "$_out" ] || _out="$(tar xf "$_f" -O data.tar.gz 2>/dev/null | tar tzf - 2>/dev/null || true)"
-                [ -n "$_out" ] || _out="$(tar xf "$_f" -O data.tar.zst 2>/dev/null | tar --zstd -tf - 2>/dev/null || true)"
-                # ⑤ PUT/ADB 头（apk v3 签名段）前缀：跳过非 tar 前缀后再试一次
-                if [ -z "$_out" ]; then
-                  _off="$(grep -abo -m1 'ustar' "$_f" 2>/dev/null | head -n1 | cut -d: -f1 || true)"
-                  if [ -n "${_off:-}" ] && [ "$_off" -gt 0 ]; then
-                    _out="$(dd if="$_f" bs=1 skip=$((_off - 257)) status=none 2>/dev/null | tar tzf - 2>/dev/null || true)"
-                    [ -n "$_out" ] || _out="$(dd if="$_f" bs=1 skip=$((_off - 257)) status=none 2>/dev/null | tar tf - 2>/dev/null || true)"
-                  fi
-                fi
-                ;;
-              *.ipk)
-                _out="$(ar p "$_f" data.tar.gz 2>/dev/null | tar tzf - 2>/dev/null || true)"
-                [ -n "$_out" ] || _out="$(ar p "$_f" data.tar.zst 2>/dev/null | tar --zstd -tf - 2>/dev/null || true)"
-                ;;
-            esac
-            printf '%s\n' "$_out"
-          }
-
-          # 包格式诊断（只在列表为空时打印，帮助定位 apk-tools 新封装）
-          dump_format() {
-            echo "::warning::无法解析 $1 的内部结构，打印格式诊断："
-            file "$1" || true
-            (od -An -tx1 -N64 "$1" 2>/dev/null || true) | head -n 4 || true
-          }
-
-          need_cidr=0; need_geo=0; need_daemon=0; need_conf=0; pkg_seen=0; unparsed=0
-          for f in $(find sdk/bin/packages -type f \( -name '*.apk' -o -name '*.ipk' \) 2>/dev/null | sort); do
-            case "$f" in
-              *luci-app-smartwan*) continue ;;   # all 包，不含上面的二进制
-              *smartwan*) ;;
-              *) continue ;;
-            esac
-            pkg_seen=$((pkg_seen + 1))
-            echo "--- $f"
-            L="$(list_one "$f" | sed 's#^\./##')"
-            printf '%s\n' "$L" | grep -E 'usr/sbin/smartwan-cidr|usr/sbin/smartwan-probe|usr/sbin/smartwan-geo|usr/sbin/smartwand|usr/share/smartwan/(geo|snapshot|txn|proxy|diag)\.uc|etc/config/smartwan' || true
-            if [ -z "$L" ]; then
-              unparsed=$((unparsed + 1))
-              dump_format "$f"
-              continue
-            fi
-            if printf '%s\n' "$L" | grep -q 'usr/sbin/smartwan-cidr';  then need_cidr=1;   fi
-            if printf '%s\n' "$L" | grep -q 'usr/sbin/smartwan-geo';   then need_geo=1;    fi
-            if printf '%s\n' "$L" | grep -q 'usr/sbin/smartwand';      then need_daemon=1; fi
-            if printf '%s\n' "$L" | grep -q 'etc/config/smartwan';     then need_conf=1;   fi
-          done
-
-          if [ "$pkg_seen" = "0" ]; then
-            echo "::error::sdk/bin/packages 下找不到 smartwan 包（构建没有产出产物）"
-            exit 1
-          fi
-
-          # 4 个必需文件都在（跨包合并判断：luci 包被跳过，只看主包）
-          if [ "$need_cidr" = "1" ] && [ "$need_geo" = "1" ] && [ "$need_daemon" = "1" ] && [ "$need_conf" = "1" ]; then
-            echo "OK: 产物内含 smartwand / smartwan-cidr / smartwan-geo / 默认配置"
-            exit 0
-          fi
-
-          # 包格式全部无法解析 -> 退回构建暂存目录核对（真正装进包的文件就来自这里）
-          if [ "$unparsed" = "$pkg_seen" ]; then
-            echo "::warning::所有包的格式都无法解析，改用构建暂存目录核对（不视为失败）"
-            D="$(find sdk/build_dir -type d -path '*/ipkg-*/smartwan' -print -quit 2>/dev/null || true)"
-            echo "暂存目录: ${D:-<未找到>}"
-            if [ -z "$D" ]; then
-              echo "::error::既无法解析包，也找不到构建暂存目录，无法校验产物内容"
-              exit 1
-            fi
-            ok=1
-            for p in usr/sbin/smartwand usr/sbin/smartwan-cidr usr/sbin/smartwan-geo etc/config/smartwan; do
-              if [ -e "$D/$p" ]; then echo "  OK  $p"; else echo "  MISS $p"; ok=0; fi
-            done
-            if [ "$ok" = "1" ]; then
-              echo "OK（按暂存目录核对）: smartwand / smartwan-cidr / smartwan-geo / 默认配置"
-              exit 0
-            fi
-            echo "::error::构建暂存目录里缺少必需文件"
-            exit 1
-          fi
-
-          echo "::error::产物里缺少必需文件（已解析到包内容，但缺 smartwand / smartwan-cidr / smartwan-geo / etc/config/smartwan 之一）：cidr=$need_cidr geo=$need_geo daemon=$need_daemon conf=$need_conf"
-          exit 1
-
-
-      - name: 上传 ipk artifact
+      - name: 上传产物 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: pkg-${{ matrix.arch }}-${{ matrix.fmt }}
-          # 25.12 主线已切 apk 的分支会产出 .apk，两种都收（此处以 .ipk 为准）
+          name: pkg-${{ env.ARCH }}-${{ env.FMT }}
           path: |
-            sdk/bin/packages/**/*.ipk
             sdk/bin/packages/**/*.apk
+            sdk/bin/packages/**/*.ipk
           if-no-files-found: error
           retention-days: 7
 
   # ---------------------------------------------------------------------------
-  # Job 2：smartwan-cidr 的 host 端单测 + GEO 离线往返测试（不碰 SDK，秒级）
+  # Job 3：smartwan-cidr 的 host 端单测 + GEO 离线往返测试（不碰 SDK，秒级）
   #   * 用 -Werror -std=c99 编译 src/smartwan-cidr.c（比目标机构建更严格，
   #     能提前发现隐式声明 / 未使用参数 / C99 兼容问题）
   #   * scripts/geo-fixture-test.sh 验证 merge 去重聚合、check 命中、
@@ -287,6 +183,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential
+
+      - name: shell 脚本语法检查（秒级，比等 20 分钟构建才发现笔误划算）
+        run: |
+          set -eu
+          # build-primary / build-rest 与冒烟脚本都靠这些 sh 脚本驱动；
+          # 这里先用 `sh -n` 解析一遍（dash 语义，最严），语法错误立刻暴露。
+          for s in scripts/ci-build.sh scripts/ci-verify-pkg.sh \
+                   scripts/smoke.sh scripts/geo-fixture-test.sh; do
+            sh -n "$s"
+            echo "OK  $s"
+          done
 
       - name: 编译 smartwan-cidr（host，严格告警）
         run: |
@@ -317,24 +224,27 @@ jobs:
           python3 tools/verify_all.py
 
   # ---------------------------------------------------------------------------
-  # Job 3：x86_64 上 QEMU 冒烟（校验 ipk 能装、nft 表/ip rule 能下发、ubus 能应答）
+  # Job 4：x86_64 上 QEMU 冒烟（校验包能装、nft 表/ip rule 能下发、ubus 能应答）
   # ---------------------------------------------------------------------------
   smoke:
     name: smoke-x86_64
     runs-on: ubuntu-latest
-    needs: build
-    # 任何一个架构失败都会让 needs 聚合结果变 failure，默认会跳过 smoke；
-    # 但 smoke 只依赖 x86_64 的产物，所以用 !cancelled() 让它照常跑
-    # （若 x86_64 产物缺失，下载 artifact 时会明确失败，不会被误当成通过）。
-    if: ${{ !cancelled() }}
+    # 两个 build job 都要等（apk 产物来自 build-rest，ipk 来自 build-primary）；
+    # 但只在**探针**绿了才跑：
+    #   * 探针红 -> 连 x86_64 包都没有，跑冒烟只会多一条误导性红叉，直接跳过；
+    #   * 探针绿、别的架构红 -> 照常跑（它只依赖 x86_64 产物，不该被连带跳过）。
+    needs:
+      - build-primary
+      - build-rest
+    if: ${{ !cancelled() && needs.build-primary.result == 'success' }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
 
-      - name: 下载 x86_64 ipk
+      - name: 下载 x86_64 包（apk 由 build-rest 产出，ipk 由 build-primary 产出）
         uses: actions/download-artifact@v4
         with:
-          name: pkg-x86_64-apk
+          pattern: pkg-x86_64-*
           path: ipk
 
       - name: 安装 qemu / 镜像工具
@@ -355,7 +265,7 @@ jobs:
           mv "openwrt-${OPENWRT_VERSION}-x86-64-generic-ext4-combined.img" openwrt-x86-64.img
           ls -l openwrt-x86-64.img
 
-      - name: 注入 ipk / 冒烟脚本 / 首启钩子
+      - name: 注入包 / 冒烟脚本 / 首启钩子
         run: |
           set -eu
           IMG="$PWD/openwrt-x86-64.img"

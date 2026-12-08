@@ -780,10 +780,12 @@ Smartwan/
 │   ├── root/usr/share/luci/menu.d/luci-app-smartwan.json
 │   ├── root/usr/share/rpcd/acl.d/luci-app-smartwan.json
 │   └── po/{templates/smartwan.pot,zh_Hans/smartwan.po}
-├── .github/workflows/build.yml          # 矩阵编译 + cidr-unit 离线单测 + QEMU 冒烟
+├── .github/workflows/build.yml          # 两阶段矩阵编译 + cidr-unit 离线单测 + QEMU 冒烟
 ├── scripts/
 │   ├── smoke.sh                         # 目标机冒烟测试（POSIX sh）
 │   ├── geo-fixture-test.sh              # host 端 GEO 离线往返测试（POSIX sh，不联网）
+│   ├── ci-build.sh                      # CI 构建流水线（两个 build job 共用一份）
+│   ├── ci-verify-pkg.sh                 # CI 产物核对（不绑 apk/ipk 封装格式）
 │   └── feeds.conf.smartwan              # 本地 feed 挂载示例
 ├── tests/
 │   └── fixtures/*.txt                   # GEO 离线小样本（供 geo-fixture-test.sh 使用）
@@ -948,29 +950,59 @@ make package/luci-app-smartwan/{clean,compile} V=s
 
 ### 15.2 CI（`.github/workflows/build.yml`）
 
-三个 job：
+四个 job，**两阶段**构建：
 
-**job 1 `build`（矩阵）** —— 用**官方 SDK tarball**（不用 docker 镜像），
-版本固定在 `env.OPENWRT_VERSION`（默认 `25.12.6`）：
+```
+build-primary（x86_64/ipk，探针，单跑）
+      │ 绿了才继续
+      ▼
+build-rest（其余 5 个组合，矩阵并行）
+      │                    cidr-unit（与构建无关，可并行）
+      ▼                          │
+smoke（QEMU，needs: [build-primary, build-rest]，if: !cancelled()）
+```
 
-| arch | target/subtarget |
-|---|---|
-| `x86_64` | `x86/64` |
-| `aarch64_generic` | `armsr/armv8` |
-| `mipsel_24kc` | `ramips/mt7621` |
+**为什么要两阶段**：6 个组合同时开跑时，一个**共同**错误会一次烧掉 6 份 20 分钟
+runner 时间，而且 6 条红叉会把真正的原因埋掉。实测踩过一次：产物校验假定 `.apk`
+是 gzip tar，结果 6 个组合全红，真实原因得翻 40MB 日志才看得出来。现在第一个组合
+就是探针，日志最短、最好读；它红就直接停，省掉另外 5 个组合的空跑。
 
-步骤：
+**job 1 `build-primary`（探针：`x86_64` + `ipk`）**
 
-1. 从 `downloads.openwrt.org/releases/<ver>/targets/<target>/<subtarget>/sha256sums`
+配置全部走 job 级 `env`（`ARCH`/`TARGET`/`SUBTARGET`/`FMT`），流水线本体是
+`sh scripts/ci-build.sh`（两个 build job 共用同一份，**不得各抄一份**，
+`tests/test_ci_and_packaging.py` 有测试断言两个 job 的 steps 逐字相同）：
+
+1. `scripts/ci-build.sh` 从 `downloads.openwrt.org/releases/<ver>/targets/<target>/<subtarget>/sha256sums`
    **解析**出真实的 SDK 文件名（文件名里带 gcc/libc 版本，硬编码不可靠）并做 sha256 校验；
-2. `echo "src-link smartwan $GITHUB_WORKSPACE" >> feeds.conf.default`；
-3. `./scripts/feeds update -a && ./scripts/feeds install smartwan luci-app-smartwan`；
-4. `make defconfig`；
-5. `make package/smartwan/compile package/luci-app-smartwan/compile V=s`；
-6. 尽力校验 ipk 里含 `smartwan-cidr`/`smartwan-geo`（布局不同只告警）；
-7. 上传 `sdk/bin/packages/**` 下的 `*.apk`（25.12+）与 `*.ipk`（24.10-）为 artifact `ipk-<arch>`，并校验包内含 `smartwand` / `smartwan-cidr` / `smartwan-geo` / `/etc/config/smartwan`。
+   命中 `actions/cache` 的 `sdk-cache/` 就复用，省掉 ~250MB×N 的重复下载；
+2. `echo "src-link smartwan $GITHUB_WORKSPACE" >> feeds.conf.default` →
+   `./scripts/feeds update -a && ./scripts/feeds install smartwan luci-app-smartwan`；
+3. `make defconfig`（并关掉 `CONFIG_ALL_KMODS`，否则顺带编译整套内核模块）；
+   `FMT=ipk` 时关掉 `CONFIG_USE_APK` 走 opkg 路径；
+4. `make package/smartwan/compile package/luci-app-smartwan/compile V=s`；
+5. `sh scripts/ci-verify-pkg.sh` 核对产物（见下）；
+6. 上传 `sdk/bin/packages/**` 下的 `*.apk` 与 `*.ipk` 为 artifact `pkg-<arch>-<fmt>`。
 
-**job 2 `cidr-unit`（v2 新增，ubuntu-latest，不碰 SDK）** —— 守住 GEO 数据链路：
+**产物核对不绑包封装格式**（`scripts/ci-verify-pkg.sh`）：OpenWrt 25.12 的
+`apk mkpkg` 产出 apk-tools v3 的 **ADB 二进制封装**（首 4 字节 `41 44 42 64` = `"ADBd"`），
+`tar tzf` / `tar tf` / `--zstd` / 内嵌 `data.tar.*` 全都列不出内容 —— 空清单曾被误判成
+「缺文件」。所以核对的是打包**真正的载荷目录**（`apk mkpkg --files` 与 ipkg 暂存目录，
+即 `build_dir/…/apk-<arch>/smartwan` 或 `…/ipkg-<arch>/smartwan`），
+要求含 `smartwand` / `smartwan-cidr` / `smartwan-probe` / `smartwan-geo` /
+`/etc/config/smartwan`；真正「装上去能不能跑」由 `smoke` job 端到端验证。
+
+**job 2 `build-rest`（`needs: build-primary`，其余 5 个组合）**
+
+| arch | target/subtarget | fmt |
+|---|---|---|
+| `x86_64` | `x86/64` | `apk` |
+| `aarch64_generic` | `armsr/armv8` | `apk` / `ipk` |
+| `mipsel_24kc` | `ramips/mt7621` | `apk` / `ipk` |
+
+（`x86_64/ipk` 已由探针产出，矩阵里不重复编。`fail-fast: false`：一个架构红了不影响同批其它架构把结果跑完。）
+
+**job 3 `cidr-unit`（v2 新增，ubuntu-latest，不碰 SDK）** —— 守住 GEO 数据链路：
 
 1. `gcc -Wall -Wextra -Werror -std=c99 -O2 smartwan/src/smartwan-cidr.c -o /tmp/smartwan-cidr`
    （比目标机构建更严格，能提前发现隐式声明/C99 兼容问题）；
@@ -982,17 +1014,19 @@ make package/luci-app-smartwan/{clean,compile} V=s
    `sets.json` 与 `*.nft` 格式，不联网、不改本机 uci）。
    **全程离线**；fixtures 或 `smartwan-geo` 缺失时对应用例按约定跳过，整体仍返回 0。
 
-**job 3 `smoke`（仅 x86_64，`needs: build`）** —— 验证产物**真的能装、能跑**：
+**job 4 `smoke`（仅 x86_64，`needs: [build-primary, build-rest]`，`if: !cancelled()`）**
+—— 验证产物**真的能装、能跑**：
 
-1. 下载并 sha256 校验 `openwrt-25.12.6-x86-64-generic-ext4-combined.img.gz`；
-2. `losetup -Pf` 挂出 ext4 根分区，把 `*.ipk`、`scripts/smoke.sh` 和一个
+1. 用 `actions/download-artifact` 的 `pattern: pkg-x86_64-*` 一次拿齐 x86_64 的 apk 与 ipk；
+2. 下载并 sha256 校验 `openwrt-25.12.6-x86-64-generic-ext4-combined.img.gz`；
+3. `losetup -Pf` 挂出 ext4 根分区，把包、`scripts/smoke.sh` 和一个
    **guest 首启脚本**注入 `/root/ci/`，并让 `/etc/rc.local` 在 boot 末尾执行它；
-3. `qemu-system-x86_64` 启动（有 `/dev/kvm` 就 `-enable-kvm`，否则 TCG；`-nic user` 提供
-   出网以便 `opkg` 拉依赖）；
-4. guest 内：等网络 → `opkg update` → `opkg install` 本地 ipk → 用 `uci` 把
+4. `qemu-system-x86_64` 启动（有 `/dev/kvm` 就 `-enable-kvm`，否则 TCG；`-nic user` 提供
+   出网以便拉依赖）；
+5. guest 内：等网络 → `apk update`/`opkg update` → 安装本地包 → 用 `uci` 把
    `wan1`(→`wan`) 打开、`wan2` 关掉、`track_method` 换成 `tcp`（slirp 下 ICMP 不稳）
    → `reconfigure` → 执行 `scripts/smoke.sh` → 把退出码写进 `/root/ci/result.txt` → `poweroff -f`；
-5. host 侧把镜像挂回来（`ro,noload`）读 `result.txt` 与 `guest.log`，非 0 则 job 失败；
+6. host 侧把镜像挂回来（`ro,noload`）读 `result.txt` 与 `guest.log`，非 0 则 job 失败；
    日志作为 `smoke-logs` artifact 上传。
 
 `smoke` 这一步**验证的是**：包的依赖可解析且能装上（25.12 用 `apk add --allow-untrusted`，

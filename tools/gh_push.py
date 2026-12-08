@@ -27,6 +27,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -41,9 +42,16 @@ TOKEN = ""
 CURL = ""
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKIP_DIRS = {".git", "__pycache__", ".syntax-tmp", "node_modules", "dist"}
-SKIP_SUFFIX = (".pyc", ".pyo", ".ipk", ".apk", ".tar.gz")
-# Local push scripts that may contain tokens
-SKIP_FILES = {"push.bat", "push_now.py", "run_push.bat", "push_new_token.bat"}
+SKIP_SUFFIX = (".pyc", ".pyo", ".ipk", ".apk", ".tar.gz", ".log")
+# 本地脚本：可能带令牌，或只是用完就删的临时文件
+SKIP_FILES = {"push.bat", "push_now.py", "run_push.bat", "push_new_token.bat",
+              "watch_ci.py", "getlog.py", "getlog2.py", "g2.py", "push_fix.py"}
+# 仓库推送前的最后一道闸：任何文件里出现 GitHub 令牌/常见密钥形态就整批拒绝。
+# 理由：GitHub 的 push protection 会在 **blob 上传**阶段就 422 拒绝整次推送
+# （提示 "Secret detected in content"），排错时很难看出是哪个文件，
+# 而且一旦漏过去就是真泄露。这里本地先拦住并点名。
+SECRET_RE = re.compile(rb"(github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,}"
+                       rb"|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)")
 
 
 def _curl_api(path, token, method, payload):
@@ -121,8 +129,13 @@ def _urllib_api(path, token, method, payload, accept):
 
 
 def collect_files():
-    """返回 [(repo 内相对路径, bytes)]，保持稳定顺序。"""
+    """返回 [(repo 内相对路径, bytes)]，保持稳定顺序。
+
+    含疑似密钥的文件会被点名拒绝（GitHub 的 push protection 在 blob 阶段就 422，
+    日志里只写 "Secret detected in content"，不指出是哪个文件 —— 本地先拦更省事）。
+    """
     out = []
+    leaked = []
     for dirpath, dirnames, filenames in os.walk(ROOT):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         for name in sorted(filenames):
@@ -135,7 +148,16 @@ def collect_files():
             if rel.startswith(".git/"):
                 continue
             with open(full, "rb") as fh:
-                out.append((rel, fh.read()))
+                data = fh.read()
+            if SECRET_RE.search(data):
+                leaked.append(rel)
+                continue
+            out.append((rel, data))
+    if leaked:
+        print("⚠️ 以下文件疑似含密钥/令牌，已**排除**在推送之外（请手工确认后再决定是否提交）：",
+              file=sys.stderr)
+        for rel in leaked:
+            print("   - " + rel, file=sys.stderr)
     return out
 
 
@@ -307,7 +329,8 @@ def main():
         return 1
 
     print(f"\n✅ 推送完成：{repo.get('html_url')}/commits/{args.branch}")
-    print(f"   Actions 会自动开跑：build（三架构 ipk）/ cidr-unit（C 工具 + 契约回归）/ smoke（QEMU）")
+    print(f"   Actions 会自动开跑：build-primary（x86_64/ipk 探针）→ build-rest（其余 5 组合）"
+          f" / cidr-unit（C 工具 + 契约回归）/ smoke（QEMU）")
     return 0
 
 

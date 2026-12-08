@@ -43,7 +43,8 @@ class TestWorkflow(unittest.TestCase):
         self.assertIn("workflow_dispatch", trig, "缺少手动触发（便于重跑）")
 
     def test_expected_jobs(self):
-        self.assertEqual(sorted(self.jobs), ["build", "cidr-unit", "smoke"])
+        self.assertEqual(sorted(self.jobs),
+                         ["build-primary", "build-rest", "cidr-unit", "smoke"])
 
     def test_needs_are_valid(self):
         for name, job in self.jobs.items():
@@ -68,17 +69,54 @@ class TestWorkflow(unittest.TestCase):
             action, ver = m.group(1), m.group(2)
             self.assertRegex(ver, r"^v\d+(\.\d+)*$", f"动作 {action} 的版本应固定为主版本，实际 {ver}")
 
+    def test_primary_builds_first_then_the_rest(self):
+        """两阶段构建：x86_64/ipk 先单跑（探针），绿了才并行其余 5 个组合。
+
+        6 个组合同时开跑时，一个共同错误会一次烧掉 6 份 20 分钟 runner 时间，
+        而且 6 条红叉会把真正原因埋掉（实测踩过：产物校验误判全矩阵失败）。
+        """
+        primary = self.jobs["build-primary"]
+        rest = self.jobs["build-rest"]
+
+        # 探针只编一个组合，且必须是 x86_64 + ipk（官方包与自制固件都要，先验最典型的一个）
+        penv = primary.get("env") or {}
+        self.assertEqual(penv.get("ARCH"), "x86_64", "探针必须是 x86_64")
+        self.assertEqual(penv.get("FMT"), "ipk", "探针必须是 ipk")
+        self.assertNotIn("strategy", primary, "探针 job 不应有矩阵（只编一个组合）")
+
+        # 其余 5 个组合必须等探针
+        self.assertEqual(rest.get("needs"), "build-primary",
+                         "build-rest 必须 needs: build-primary（探针绿了才继续）")
+
+        include = rest["strategy"]["matrix"]["include"]
+        self.assertEqual(len(include), 5, f"其余组合应为 5 个（6 - 探针 1），实际 {len(include)}")
+        self.assertNotIn(("x86_64", "ipk"),
+                         {(e["arch"], e["fmt"]) for e in include},
+                         "x86_64/ipk 已由探针产出，不应在矩阵里重复编")
+
+        # 两个 build job 的流水线必须逐字相同（配置全走 env + scripts/ci-build.sh），
+        # 否则迟早只改了一边
+        self.assertEqual(primary.get("steps"), rest.get("steps"),
+                         "build-primary 与 build-rest 的 steps 必须完全一致")
+
     def test_build_matrix_matches_arch_contract(self):
-        build = self.jobs["build"]
-        matrix = (build.get("strategy") or {}).get("matrix") or {}
-        include = matrix.get("include") or []
-        self.assertGreaterEqual(len(include), 3, "build 矩阵应覆盖至少 3 个架构")
-        got = {(e.get("arch"), e.get("target"), str(e.get("subtarget"))) for e in include
-               if isinstance(e, dict)}
+        got = {("x86_64", "x86", "64")}
+        for include in self._build_includes():
+            got |= {(e.get("arch"), e.get("target"), str(e.get("subtarget")))
+                    for e in include if isinstance(e, dict)}
         expect = {("x86_64", "x86", "64"),
                   ("aarch64_generic", "armsr", "armv8"),
                   ("mipsel_24kc", "ramips", "mt7621")}
         self.assertTrue(expect.issubset(got), f"build 矩阵缺少: {expect - got}")
+
+    def _build_includes(self):
+        """两个 build job 的矩阵合起来才是完整契约（探针 job 无矩阵）。"""
+        out = []
+        for name in ("build-primary", "build-rest"):
+            m = (self.jobs[name].get("strategy") or {}).get("matrix") or {}
+            if m.get("include"):
+                out.append(m["include"])
+        return out
 
     def test_matrix_builds_both_package_formats(self):
         """同一份 SDK 必须同时产出 apk 与 ipk。
@@ -86,20 +124,29 @@ class TestWorkflow(unittest.TestCase):
         OpenWrt 25.12 的 USE_APK 可关（Kwrt 等自制固件就是 opkg），
         只按版本号假定 apk 会让这类固件装不上。
         """
-        include = self.jobs["build"]["strategy"]["matrix"]["include"]
-        fmts = {e.get("fmt") for e in include}
+        pretty = [{"arch": "x86_64", "fmt": (self.jobs["build-primary"].get("env") or {}).get("FMT")}]
+        for include in self._build_includes():
+            pretty.extend(include)
+        # 探针组合也在契约内：x86_64 必须 apk + ipk 都有
+        fmts = {e.get("fmt") for e in pretty}
         self.assertEqual(fmts, {"apk", "ipk"}, f"矩阵必须覆盖两种包格式，实际 {fmts}")
-        # 每个架构都要有两种格式
         per_arch = {}
-        for e in include:
+        for e in pretty:
             per_arch.setdefault(e["arch"], set()).add(e["fmt"])
         for arch, fs in per_arch.items():
             self.assertEqual(fs, {"apk", "ipk"}, f"{arch} 缺少格式：{({'apk','ipk'} - fs)}")
-        # 构建步骤必须真的切换 CONFIG_USE_APK
-        raw = read(WF)
-        self.assertIn("CONFIG_USE_APK is not set", raw, "build 步骤没有关闭 USE_APK 的逻辑")
-        self.assertIn("olddefconfig", raw, "改 .config 后必须 make olddefconfig")
-        self.assertIn("pkg-${{ matrix.arch }}-${{ matrix.fmt }}", raw, "artifact 名应带格式")
+
+    def test_package_format_switch_lives_in_ci_script(self):
+        """CONFIG_USE_APK 的切换逻辑必须真的存在（放在 ci-build.sh 里，两个 job 共用）。"""
+        script = read(os.path.join(ROOT, "scripts", "ci-build.sh"))
+        self.assertIn("CONFIG_USE_APK is not set", script, "构建脚本没有关闭 USE_APK 的逻辑")
+        self.assertIn("olddefconfig", script, "改 .config 后必须 make olddefconfig")
+        self.assertIn("pkg-${{ env.ARCH }}-${{ env.FMT }}", self.raw, "artifact 名应带格式")
+
+    def test_ci_build_script_is_called_by_both_build_jobs(self):
+        for name in ("build-primary", "build-rest"):
+            runs = " ".join(str(s.get("run", "")) for s in self.jobs[name]["steps"])
+            self.assertIn("scripts/ci-build.sh", runs, f"{name} 没有调用 scripts/ci-build.sh")
 
     def test_ipk_docs_for_custom_firmware(self):
         """文档必须说明「格式取决于构建配置，不是版本号」（Kwrt 场景）。"""
@@ -107,9 +154,14 @@ class TestWorkflow(unittest.TestCase):
         self.assertIn("CONFIG_USE_APK", dep, "deploy.md 未解释包格式由 USE_APK 决定")
         self.assertIn("Kwrt", dep, "deploy.md 未提到 Kwrt 这类 opkg 制 25.12 固件")
 
-    def test_smoke_depends_on_build(self):
-        self.assertEqual(self.jobs["smoke"].get("needs"), "build",
-                         "smoke 必须依赖 build（没有 ipk 就无从验证）")
+    def test_smoke_depends_on_both_build_jobs(self):
+        need = self.jobs["smoke"].get("needs")
+        need = [need] if isinstance(need, str) else list(need or [])
+        self.assertEqual(sorted(need), ["build-primary", "build-rest"],
+                         "smoke 必须等两个 build job（apk 来自 build-rest，ipk 来自 build-primary）")
+        # 别的架构失败时不应连带跳过 smoke（它只依赖 x86_64 产物）
+        self.assertIn("cancelled", str(self.jobs["smoke"].get("if", "")),
+                      "smoke 需要 if: !cancelled() 才能在别的架构失败时照常跑")
 
     def test_referenced_repo_paths_exist(self):
         """run 脚本里出现的仓库路径必须真实存在（否则 CI 必红）。"""
@@ -129,22 +181,23 @@ class TestWorkflow(unittest.TestCase):
         self.assertRegex(ver, r"^\d+\.\d+\.\d+$", f"OPENWRT_VERSION 应为 X.Y.Z，实际 {ver!r}")
 
     def test_sdk_is_cached(self):
-        """SDK 每个 250MB，6 个矩阵 job 不缓存会拖到十几分钟。"""
-        steps = self.jobs["build"]["steps"]
-        cache = [s for s in steps if str(s.get("uses", "")).startswith("actions/cache")]
-        self.assertTrue(cache, "build job 缺少 actions/cache 步骤")
-        key = str(cache[0].get("with", {}).get("key", ""))
-        self.assertIn("OPENWRT_VERSION", key, "缓存 key 应包含 OPENWRT_VERSION")
-        self.assertIn("matrix.target", key, "缓存 key 应区分 target/subtarget")
-        # 下载步骤要真的用缓存目录
-        dl = [s for s in steps if s.get("name") == "下载并校验官方 SDK"]
-        self.assertTrue(dl, "找不到 SDK 下载步骤")
-        self.assertIn("sdk-cache", dl[0]["run"], "下载步骤没有复用 sdk-cache")
+        """SDK 每个 250MB，每个组合不缓存会拖到十几分钟。"""
+        for name in ("build-primary", "build-rest"):
+            steps = self.jobs[name]["steps"]
+            cache = [s for s in steps if str(s.get("uses", "")).startswith("actions/cache")]
+            self.assertTrue(cache, f"{name} 缺少 actions/cache 步骤")
+            key = str(cache[0].get("with", {}).get("key", ""))
+            self.assertIn("OPENWRT_VERSION", key, f"{name} 缓存 key 应包含 OPENWRT_VERSION")
+            self.assertIn("TARGET", key, f"{name} 缓存 key 应区分 target/subtarget")
+        # 下载/复用 sdk-cache 的逻辑在脚本里（两个 job 共用）
+        script = read(os.path.join(ROOT, "scripts", "ci-build.sh"))
+        self.assertIn("sdk-cache", script, "构建脚本没有复用 sdk-cache")
 
     def test_build_failures_are_fatal(self):
-        for idx, step in enumerate(self.jobs["build"].get("steps") or []):
-            self.assertNotEqual(step.get("continue-on-error"), True,
-                                f"build 第 {idx + 1} 步不允许 continue-on-error（构建失败必须暴露）")
+        for name in ("build-primary", "build-rest"):
+            for idx, step in enumerate(self.jobs[name].get("steps") or []):
+                self.assertNotEqual(step.get("continue-on-error"), True,
+                                    f"{name} 第 {idx + 1} 步不允许 continue-on-error（构建失败必须暴露）")
 
 
 class TestSmartwanMakefile(unittest.TestCase):

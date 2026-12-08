@@ -4,16 +4,28 @@
 
 ## 未发布（CI 修复）
 
-**修复（CI，2026-12-09 那次 run 全矩阵失败）**
+**改成两阶段构建（用户要求：先编 x86_64/ipk，成功后再编另外 5 个）**
 
-- 「校验产物内含 v2 新二进制」把所有架构都判成失败，根因是**假定 `.apk` 一定是 gzip tar**：
-  `tar tzf` 在 25.12 的 apk 封装上列不出内容，空清单被当成「缺文件」。构建本身是成功的。
-  改为依次尝试 6 种解包方式（gzip tar / 未压缩 tar / 整包 zstd / 内嵌 `data.tar.gz`
-  / 内嵌 `data.tar.zst` / 扫描 `ustar` 魔数跳过 apk v3 签名段），并区分两种失败语义：
-  - **能解析但缺文件** → 立刻 `::error::`（真问题，必须暴露）；
-  - **所有包都解析不出结构** → 打 `::warning::` 并退回核对构建暂存目录
-    `build_dir/target-*/…/ipkg-*/smartwan`（真正被打进包的文件就来自这里），
-    暂存目录也缺才失败。同时打印 `file` 与首 64 字节 hex 诊断，便于下次收紧格式判断。
+- 原来 6 个组合（3 架构 × apk/ipk）在同一个矩阵里同时开跑。踩到的坑：一个**共同**错误
+  （产物校验误判）一次烧掉 6 份 20 分钟 runner 时间，6 条红叉还把真正原因埋掉。
+- 现在：`build-primary` 只编 `x86_64 + ipk` 作探针；`build-rest`（`needs: build-primary`）
+  绿了才并行其余 5 个组合。`smoke` 改为 `needs: [build-primary, build-rest]`
+  并用 `pattern: pkg-x86_64-*` 一次拿齐 apk 与 ipk。
+- 流水线从 YAML 抽到 `scripts/ci-build.sh`（两个 build job **共用一份**，
+  契约测试断言两者 steps 逐字相同，防止只改一边）；产物核对抽到 `scripts/ci-verify-pkg.sh`。
+
+**修复（2026-12-09 那次 run 全矩阵失败）**
+
+- 「校验产物内含 v2 新二进制」把所有架构都判成失败，根因是**假定 `.apk` 一定是 gzip tar**。
+  实测 25.12 的 `apk mkpkg` 产出的是 apk-tools v3 的 **ADB 二进制封装**
+  （首 4 字节 `41 44 42 64` = `"ADBd"`，`file` 只报 `data`）——
+  `tar tzf` / `tar tf` / `--zstd` / 内嵌 `data.tar.gz` / 内嵌 `data.tar.zst` 六种解包
+  方式全部列不出内容，空清单被误当成「缺文件」。构建本身一直是成功的。
+- 现在改为核对打包**真正的载荷目录**（`apk mkpkg --files` 与 ipkg 暂存目录：
+  `build_dir/…/apk-<arch>/smartwan` 或 `…/ipkg-<arch>/smartwan`），与封装格式无关；
+  要求含 `smartwand` / `smartwan-cidr` / `smartwan-probe` / `smartwan-geo` /
+  `/etc/config/smartwan`，缺文件立刻 `::error::`，并打印包魔数、体积、
+  载荷目录树与落库二进制位置用于排障。
 
 ## v1.0.4-r1（2026-12-09）
 

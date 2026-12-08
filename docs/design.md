@@ -422,10 +422,18 @@ luci-app-smartwan:
 
 ### 8.3 CI（`.github/workflows/build.yml`）
 
-- 矩阵：`x86_64`、`aarch64_generic`、`mipsel_24kc`、`arm_cortex-a7_neon-vfpv4`
+- **两阶段**：先 `build-primary` 只编 `x86_64 + ipk` 作探针，绿了再由
+  `build-rest`（`needs: build-primary`）并行其余 5 个组合（3 架构 × apk/ipk 减去探针那一个）。
+  共同错误只烧一份 runner 时间，红叉也只出现一次，日志短、好读。
+- 矩阵里的架构：`x86_64`（x86/64）、`aarch64_generic`（armsr/armv8）、
+  `mipsel_24kc`（ramips/mt7621）；每种都要 apk 与 ipk 两种格式
+  （25.12 官方是 apk，Kwrt 一类自制固件仍是 opkg）。
 - 用官方 SDK：`./scripts/feeds update -a; ./scripts/feeds install smartwan luci-app-smartwan; make defconfig; make package/...`
-- 额外 job：`x86_64` 产物 + OpenWrt 官方 x86-64 rootfs → QEMU 里安装 ipk，跑冒烟脚本 `scripts/smoke.sh`
-- 上传 artifact
+  —— 这套流水线在 `scripts/ci-build.sh`，两个 build job 共用一份。
+- 产物核对在 `scripts/ci-verify-pkg.sh`，**不绑包封装格式**（25.12 的 `.apk` 是
+  apk-tools v3 的 ADB 二进制封装，tar 类工具列不出内容），核对的是打包载荷目录。
+- 额外 job：`x86_64` 产物 + OpenWrt 官方 x86-64 rootfs → QEMU 里安装包，跑冒烟脚本 `scripts/smoke.sh`。
+- 上传 artifact（`pkg-<arch>-<fmt>`）
 
 ---
 
