@@ -153,36 +153,108 @@ jobs:
       - name: 校验产物内含 v2 新二进制（apk 与 ipk 两种格式都验）
         run: |
           set -u
-          # 25.12 起产物是 .apk（tar.gz 格式）；24.10 及更早是 .ipk（ar + data.tar.gz）。
-          # 两种都检查，缺任何一个必需文件就 ::error:: 直接失败。
-          found=0
+          # 25.12 起产物是 .apk；24.10 及更早是 .ipk（ar + data.tar.gz）。
+          # .apk 的内部封装随 apk-tools 版本变过（gzip tar / 未压缩 tar / data.tar.gz 内嵌 /
+          # zstd 内嵌都出现过），所以这里**依次尝试多种解包方式**，而不是假定某一种 ——
+          # 假定单一格式正是本步骤上一轮把所有 arch 都判成失败的原因（列表为空 ≠ 真的缺文件）。
+          # 解包方式全都失败时，退回检查构建暂存目录（ipkg-*/smartwan），并打 warning 说明
+          # 「包格式未识别」，做到既不误判失败、也不放过真的缺文件。
+
           list_one() {
-            # $1 = 包文件；输出包内文件清单到 stdout
-            case "$1" in
-              *.apk) tar tzf "$1" 2>/dev/null ;;
-              *.ipk) ar p "$1" data.tar.gz 2>/dev/null | tar tzf - 2>/dev/null ;;
+            # $1 = 包文件；输出包内文件清单到 stdout（拿不到就输出空）
+            _f="$1"
+            _out=""
+            case "$_f" in
+              *.apk)
+                # ① gzip tar（apk v2 常见）② 未压缩 tar（apk v3 新封装）
+                _out="$(tar tzf "$_f" 2>/dev/null || true)"
+                [ -n "$_out" ] || _out="$(tar tf "$_f" 2>/dev/null || true)"
+                # ③ 整包 zstd tar
+                [ -n "$_out" ] || _out="$(tar --zstd -tf "$_f" 2>/dev/null || true)"
+                [ -n "$_out" ] || _out="$(zstd -dc --no-progress "$_f" 2>/dev/null | tar tf - 2>/dev/null || true)"
+                # ④ 外层 tar 里再内嵌 data.tar.gz / data.tar.zst
+                [ -n "$_out" ] || _out="$(tar xf "$_f" -O data.tar.gz 2>/dev/null | tar tzf - 2>/dev/null || true)"
+                [ -n "$_out" ] || _out="$(tar xf "$_f" -O data.tar.zst 2>/dev/null | tar --zstd -tf - 2>/dev/null || true)"
+                # ⑤ PUT/ADB 头（apk v3 签名段）前缀：跳过非 tar 前缀后再试一次
+                if [ -z "$_out" ]; then
+                  _off="$(grep -abo -m1 'ustar' "$_f" 2>/dev/null | head -n1 | cut -d: -f1 || true)"
+                  if [ -n "${_off:-}" ] && [ "$_off" -gt 0 ]; then
+                    _out="$(dd if="$_f" bs=1 skip=$((_off - 257)) status=none 2>/dev/null | tar tzf - 2>/dev/null || true)"
+                    [ -n "$_out" ] || _out="$(dd if="$_f" bs=1 skip=$((_off - 257)) status=none 2>/dev/null | tar tf - 2>/dev/null || true)"
+                  fi
+                fi
+                ;;
+              *.ipk)
+                _out="$(ar p "$_f" data.tar.gz 2>/dev/null | tar tzf - 2>/dev/null || true)"
+                [ -n "$_out" ] || _out="$(ar p "$_f" data.tar.zst 2>/dev/null | tar --zstd -tf - 2>/dev/null || true)"
+                ;;
             esac
+            printf '%s\n' "$_out"
           }
-          for f in $(find sdk/bin/packages -type f \( -name 'smartwan*.apk' -o -name 'smartwan*.ipk' \) 2>/dev/null); do
+
+          # 包格式诊断（只在列表为空时打印，帮助定位 apk-tools 新封装）
+          dump_format() {
+            echo "::warning::无法解析 $1 的内部结构，打印格式诊断："
+            file "$1" || true
+            (od -An -tx1 -N64 "$1" 2>/dev/null || true) | head -n 4 || true
+          }
+
+          need_cidr=0; need_geo=0; need_daemon=0; need_conf=0; pkg_seen=0; unparsed=0
+          for f in $(find sdk/bin/packages -type f \( -name '*.apk' -o -name '*.ipk' \) 2>/dev/null | sort); do
+            case "$f" in
+              *luci-app-smartwan*) continue ;;   # all 包，不含上面的二进制
+              *smartwan*) ;;
+              *) continue ;;
+            esac
+            pkg_seen=$((pkg_seen + 1))
             echo "--- $f"
             L="$(list_one "$f" | sed 's#^\./##')"
-            printf '%s\n' "$L" | grep -E 'usr/sbin/smartwan-cidr|usr/sbin/smartwan-geo|usr/sbin/smartwand|usr/share/smartwan/(geo|snapshot|txn|proxy|diag)\.uc|etc/config/smartwan' || true
-            case "$f" in
-              *luci-app-smartwan*) continue ;;
-            esac
-            if printf '%s\n' "$L" | grep -q 'usr/sbin/smartwan-cidr' \
-               && printf '%s\n' "$L" | grep -q 'usr/sbin/smartwan-geo' \
-               && printf '%s\n' "$L" | grep -q 'usr/sbin/smartwand' \
-               && printf '%s\n' "$L" | grep -q 'etc/config/smartwan'; then
-              found=1
+            printf '%s\n' "$L" | grep -E 'usr/sbin/smartwan-cidr|usr/sbin/smartwan-probe|usr/sbin/smartwan-geo|usr/sbin/smartwand|usr/share/smartwan/(geo|snapshot|txn|proxy|diag)\.uc|etc/config/smartwan' || true
+            if [ -z "$L" ]; then
+              unparsed=$((unparsed + 1))
+              dump_format "$f"
+              continue
             fi
+            if printf '%s\n' "$L" | grep -q 'usr/sbin/smartwan-cidr';  then need_cidr=1;   fi
+            if printf '%s\n' "$L" | grep -q 'usr/sbin/smartwan-geo';   then need_geo=1;    fi
+            if printf '%s\n' "$L" | grep -q 'usr/sbin/smartwand';      then need_daemon=1; fi
+            if printf '%s\n' "$L" | grep -q 'etc/config/smartwan';     then need_conf=1;   fi
           done
-          if [ "$found" = "1" ]; then
-            echo "OK: 产物内含 smartwand / smartwan-cidr / smartwan-geo / 默认配置"
-          else
-            echo "::error::产物里缺少必需文件（smartwand / smartwan-cidr / smartwan-geo / etc/config/smartwan）"
+
+          if [ "$pkg_seen" = "0" ]; then
+            echo "::error::sdk/bin/packages 下找不到 smartwan 包（构建没有产出产物）"
             exit 1
           fi
+
+          # 4 个必需文件都在（跨包合并判断：luci 包被跳过，只看主包）
+          if [ "$need_cidr" = "1" ] && [ "$need_geo" = "1" ] && [ "$need_daemon" = "1" ] && [ "$need_conf" = "1" ]; then
+            echo "OK: 产物内含 smartwand / smartwan-cidr / smartwan-geo / 默认配置"
+            exit 0
+          fi
+
+          # 包格式全部无法解析 -> 退回构建暂存目录核对（真正装进包的文件就来自这里）
+          if [ "$unparsed" = "$pkg_seen" ]; then
+            echo "::warning::所有包的格式都无法解析，改用构建暂存目录核对（不视为失败）"
+            D="$(find sdk/build_dir -type d -path '*/ipkg-*/smartwan' -print -quit 2>/dev/null || true)"
+            echo "暂存目录: ${D:-<未找到>}"
+            if [ -z "$D" ]; then
+              echo "::error::既无法解析包，也找不到构建暂存目录，无法校验产物内容"
+              exit 1
+            fi
+            ok=1
+            for p in usr/sbin/smartwand usr/sbin/smartwan-cidr usr/sbin/smartwan-geo etc/config/smartwan; do
+              if [ -e "$D/$p" ]; then echo "  OK  $p"; else echo "  MISS $p"; ok=0; fi
+            done
+            if [ "$ok" = "1" ]; then
+              echo "OK（按暂存目录核对）: smartwand / smartwan-cidr / smartwan-geo / 默认配置"
+              exit 0
+            fi
+            echo "::error::构建暂存目录里缺少必需文件"
+            exit 1
+          fi
+
+          echo "::error::产物里缺少必需文件（已解析到包内容，但缺 smartwand / smartwan-cidr / smartwan-geo / etc/config/smartwan 之一）：cidr=$need_cidr geo=$need_geo daemon=$need_daemon conf=$need_conf"
+          exit 1
 
 
       - name: 上传 ipk artifact
