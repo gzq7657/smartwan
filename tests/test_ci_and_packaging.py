@@ -137,11 +137,37 @@ class TestWorkflow(unittest.TestCase):
             self.assertEqual(fs, {"apk", "ipk"}, f"{arch} 缺少格式：{({'apk','ipk'} - fs)}")
 
     def test_package_format_switch_lives_in_ci_script(self):
-        """CONFIG_USE_APK 的切换逻辑必须真的存在（放在 ci-build.sh 里，两个 job 共用）。"""
+        """CONFIG_USE_APK 的切换必须**先写种子 .config 再 defconfig**。
+
+        实测踩过：先 `make defconfig` 再 `sed` 改 `CONFIG_USE_APK`，然后
+        `make olddefconfig` 会把它按默认值算回 y —— 于是「ipk 的 job」实际
+        产出了 .apk（fmt=ipk 白跑，还产出假产物）。同理 CONFIG_ALL_KMODS 被算回 y，
+        顺带编整套内核模块，构建从 5 分钟变 15 分钟。
+        """
         script = read(os.path.join(ROOT, "scripts", "ci-build.sh"))
-        self.assertIn("CONFIG_USE_APK is not set", script, "构建脚本没有关闭 USE_APK 的逻辑")
-        self.assertIn("olddefconfig", script, "改 .config 后必须 make olddefconfig")
+        m_seed = re.search(r'echo "# CONFIG_USE_APK is not set"', script)
+        m_defcfg = re.search(r"^make defconfig$", script, re.M)
+        self.assertIsNotNone(m_seed, "构建脚本没有把 USE_APK 写进种子 .config")
+        self.assertIsNotNone(m_defcfg, "构建脚本没有 make defconfig")
+        self.assertLess(m_seed.start(), m_defcfg.start(),
+                        "必须先写种子 .config 再 make defconfig（顺序反了会被 kconfig 算回默认 y）")
+        self.assertNotIn("make olddefconfig", script,
+                         "olddefconfig 会把关掉的开关算回默认值，不要再用它")
+        # BUILDBOT 会 select ALL_NONSHARED → ALL_KMODS（整套内核模块 + 编完删构建目录）
+        self.assertIn('echo "# CONFIG_BUILDBOT is not set"', script,
+                      "必须关掉 BUILDBOT，否则会顺带编译整套内核模块")
         self.assertIn("pkg-${{ env.ARCH }}-${{ env.FMT }}", self.raw, "artifact 名应带格式")
+
+    def test_verify_script_checks_requested_package_format(self):
+        """产物校验必须拿到「本次请求的格式」，否则抓不到「ipk job 产出 apk」这类假产物。"""
+        build = read(os.path.join(ROOT, "scripts", "ci-build.sh"))
+        self.assertIn('sh scripts/ci-verify-pkg.sh sdk "$FMT"', build,
+                      "ci-build.sh 没把 FMT 传给校验脚本")
+        ver = read(os.path.join(ROOT, "scripts", "ci-verify-pkg.sh"))
+        self.assertIn("请求 ipk，但产物里没有 .ipk", ver, "校验脚本没做 ipk 格式断言")
+        self.assertIn("请求 apk，但产物里没有 .apk", ver, "校验脚本没做 apk 格式断言")
+        # 打包暂存目录会被清理，不能当硬判据
+        self.assertIn("加分项", ver, "载荷目录核对应标为加分项（暂存目录会被打包流程删掉）")
 
     def test_ci_build_script_is_called_by_both_build_jobs(self):
         for name in ("build-primary", "build-rest"):

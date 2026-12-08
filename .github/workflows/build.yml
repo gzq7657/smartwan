@@ -112,7 +112,7 @@ jobs:
   # Job 2：其余 5 个组合（探针绿了才跑）
   # ---------------------------------------------------------------------------
   build-rest:
-    name: build-${{ matrix.arch }}-${{ matrix.fmt }}
+    name: build-rest-${{ matrix.arch }}-${{ matrix.fmt }}
     needs: build-primary
     runs-on: ubuntu-latest
     strategy:

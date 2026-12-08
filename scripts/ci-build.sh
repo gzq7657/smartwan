@@ -80,26 +80,49 @@ tail -n 3 feeds.conf.default
 ./scripts/feeds install smartwan luci-app-smartwan
 
 # ---------------------------------------------------------------------------
-# 3) defconfig + 包格式
+# 3) .config 种子 + defconfig
+#
+# ★ 顺序很关键：**先把要关的开关写进种子 .config，再 make defconfig**。
+#   反过来（先 defconfig，再用 sed 改，再 olddefconfig）会被 kconfig 按默认值
+#   算回去 —— 实测 `CONFIG_USE_APK` 就这样被改回 y，导致 fmt=ipk 的 job 实际
+#   产出了 .apk；`CONFIG_ALL_KMODS` 同理被改回 y，于是顺带编整套内核模块
+#   （把 5 分钟的构建拖成 15 分钟）。
+#
+#   BUILDBOT：SDK 的 defconfig 会默认打开它，而它 select ALL_NONSHARED → ALL_KMODS，
+#   还会「编完就删构建目录」。全关掉，只编我们要的两个包。
 # ---------------------------------------------------------------------------
-make defconfig
-# SDK 的 defconfig 会打开 CONFIG_ALL_KMODS，顺带编译整套内核模块（~17 分钟）。
-# 本包依赖里没有 kmod，关掉；真需要的仍由依赖图自动构建。
-sed -i 's/^CONFIG_ALL_KMODS=y/# CONFIG_ALL_KMODS is not set/' .config 2>/dev/null || true
-grep -E '^CONFIG_ALL_KMODS' .config || echo "（.config 里没有 ALL_KMODS 项）"
+echo "== 生成 .config 种子（先写设置再 defconfig，顺序不能反）"
+{
+	echo "# CONFIG_BUILDBOT is not set"
+	echo "# CONFIG_ALL is not set"
+	echo "# CONFIG_ALL_NONSHARED is not set"
+	echo "# CONFIG_ALL_KMODS is not set"
+	# 25.12 仍保留 opkg 路径（CLEAN_IPKG depends on !USE_APK），
+	# 关掉 USE_APK 就走 opkg，产出 .ipk（Kwrt 等自制固件用 opkg）。
+	if [ "$FMT" = "ipk" ]; then
+		echo "# CONFIG_USE_APK is not set"
+	fi
+} >.config
 
-# 25.12 仍保留 opkg 路径（CLEAN_IPKG depends on !USE_APK），
-# 所以同一份 SDK 只要关掉 CONFIG_USE_APK 就产出 .ipk（Kwrt 等自制固件用 opkg）。
-if [ "$FMT" = "ipk" ]; then
-	echo "本次构建目标格式：ipk（CONFIG_USE_APK=n）"
-	sed -i 's/^CONFIG_USE_APK=y/# CONFIG_USE_APK is not set/' .config 2>/dev/null || true
-	grep -q '^# CONFIG_USE_APK is not set' .config \
-		|| printf '# CONFIG_USE_APK is not set\n' >> .config
-	yes "" | make olddefconfig >/dev/null 2>&1 || true
-else
-	echo "本次构建目标格式：apk（CONFIG_USE_APK=y）"
+make defconfig
+
+echo "---- 关键符号（缺项 = 取默认；带 # 前缀 = 已关闭）----"
+grep -E '^(# )?CONFIG_(BUILDBOT|ALL|ALL_NONSHARED|ALL_KMODS|USE_APK|CLEAN_IPKG)[ =]' .config || true
+
+# 断言包格式真的按请求切了：这一步错了后面 15 分钟全是白跑，
+# 而且会产出「名字叫 ipk job、实际是 apk」的假产物（就是之前那样）。
+if [ "$FMT" = "ipk" ] && grep -q '^CONFIG_USE_APK=y' .config; then
+	echo "::error::请求 ipk，但 defconfig 后 CONFIG_USE_APK 仍是 y —— 该 SDK 关不掉 apk，产不出 .ipk"
+	echo "::error::（若 25.12 已移除 opkg 路径，ipk 需改用 24.10 SDK 构建）"
+	exit 1
 fi
-grep -E 'CONFIG_USE_APK' .config || echo "::warning::.config 里找不到 CONFIG_USE_APK，产物格式可能不符预期"
+if [ "$FMT" = "apk" ] && grep -q '^# CONFIG_USE_APK is not set' .config; then
+	echo "::error::请求 apk，但 CONFIG_USE_APK 被关掉了"
+	exit 1
+fi
+if grep -q '^CONFIG_ALL_KMODS=y' .config; then
+	echo "::warning::CONFIG_ALL_KMODS 仍是 y：会顺带编译整套内核模块（+10 分钟）"
+fi
 
 # ---------------------------------------------------------------------------
 # 4) 编译（依赖由 make 的包依赖图自动先编译：luci-app-smartwan 依赖 luci-base）
@@ -112,6 +135,6 @@ make -j"$(nproc)" V=s \
 # 5) 产物核对（格式无关，见 scripts/ci-verify-pkg.sh）
 # ---------------------------------------------------------------------------
 cd "$WS"
-sh scripts/ci-verify-pkg.sh sdk
+sh scripts/ci-verify-pkg.sh sdk "$FMT"
 
 echo "== 完成 ${ARCH}/${FMT}"

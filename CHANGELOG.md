@@ -9,23 +9,55 @@
 - 原来 6 个组合（3 架构 × apk/ipk）在同一个矩阵里同时开跑。踩到的坑：一个**共同**错误
   （产物校验误判）一次烧掉 6 份 20 分钟 runner 时间，6 条红叉还把真正原因埋掉。
 - 现在：`build-primary` 只编 `x86_64 + ipk` 作探针；`build-rest`（`needs: build-primary`）
-  绿了才并行其余 5 个组合。`smoke` 改为 `needs: [build-primary, build-rest]`
-  并用 `pattern: pkg-x86_64-*` 一次拿齐 apk 与 ipk。
+  绿了才并行其余 5 个组合。`smoke` 改为 `needs: [build-primary, build-rest]`，
+  且 `if: !cancelled() && needs.build-primary.result == 'success'`（探针红就跳过，
+  不产生第二条误导性红叉；别的架构红时照常跑）。
 - 流水线从 YAML 抽到 `scripts/ci-build.sh`（两个 build job **共用一份**，
   契约测试断言两者 steps 逐字相同，防止只改一边）；产物核对抽到 `scripts/ci-verify-pkg.sh`。
 
-**修复（2026-12-09 那次 run 全矩阵失败）**
+**修复 1：`.apk` 根本不是 tar，抛掉「解包看清单」这条路**
 
-- 「校验产物内含 v2 新二进制」把所有架构都判成失败，根因是**假定 `.apk` 一定是 gzip tar**。
-  实测 25.12 的 `apk mkpkg` 产出的是 apk-tools v3 的 **ADB 二进制封装**
-  （首 4 字节 `41 44 42 64` = `"ADBd"`，`file` 只报 `data`）——
-  `tar tzf` / `tar tf` / `--zstd` / 内嵌 `data.tar.gz` / 内嵌 `data.tar.zst` 六种解包
-  方式全部列不出内容，空清单被误当成「缺文件」。构建本身一直是成功的。
-- 现在改为核对打包**真正的载荷目录**（`apk mkpkg --files` 与 ipkg 暂存目录：
-  `build_dir/…/apk-<arch>/smartwan` 或 `…/ipkg-<arch>/smartwan`），与封装格式无关；
-  要求含 `smartwand` / `smartwan-cidr` / `smartwan-probe` / `smartwan-geo` /
-  `/etc/config/smartwan`，缺文件立刻 `::error::`，并打印包魔数、体积、
-  载荷目录树与落库二进制位置用于排障。
+- 实测 25.12 的 `apk mkpkg` 产出 apk-tools v3 的 **ADB 二进制封装**
+  （首 4 字节 `41 44 42 64` = `"ADBd"`，`file` 只报 `data`）。
+- 进一步下载官方 25.12.6 的真实包做字节分析：**全文没有任何明文路径**，
+  载荷块是压缩/加密的 —— 所以 tar 类（gzip tar / 未压缩 tar / `--zstd` /
+  内嵌 `data.tar.gz` / 内嵌 `data.tar.zst`）**全都不可能**列出内容。
+  上一轮加的那 6 种解包尝试注定失败（这个我一开始判断错了，已纠正）。
+
+**修复 2：打包暂存目录也不能当判据（它会被删）**
+
+- 曾想用 `apk mkpkg --files …/ipkg-x86_64/smartwan` 那个目录核对文件，
+  但日志证明它在 `make package/…/compile` 结束时已被 `rm -rf` 删掉——
+  拿它当硬判据同样会把正确构建判成失败。
+
+**修复 3：`CONFIG_USE_APK` 被 kconfig 算回 y（真 bug：ipk 的 job 产出 apk）**
+
+- 原写法「先 `make defconfig`，再 `sed` 关掉 `CONFIG_USE_APK`，再 `make olddefconfig`」
+  会把开关**算回默认 y**。实证：探针日志里 `本次构建目标格式：ipk` 之后立刻是
+  `CONFIG_USE_APK=y`，产物是 `smartwan-1.0.4-r1.apk`（301KB）。也就是说
+  `fmt=ipk` 的组合一直在白跑，产出的还是 apk — 对 Kwrt 这类 opkg 固件没有意义。
+- 改为**先写种子 `.config` 再 `make defconfig`**，并在 defconfig 后**断言**
+  包格式与请求一致（不一致直接 `::error::` 退出，不再白跑 15 分钟）。
+  同时关掉 `CONFIG_BUILDBOT`（它 `select ALL_NONSHARED → ALL_KMODS`，
+  而且「编完就删构建目录」）：这才是 `CONFIG_ALL_KMODS` 关不掉、构建被拖到
+  15 分钟的真正原因。
+
+**产物校验现在的口径（可靠且真防回归）**
+
+1. 包存在、体积合理（< 50KB 判失败，smartwand 单文件就 200KB+）、魔数符合预期；
+2. **包格式与请求一致**（`FMT=ipk` 必须有 `.ipk`）——专抓上面那个假产物 bug；
+3. 架构相关 C 产物真的编出来了（`smartwan-probe` / `smartwan-cidr` 在 PKG_BUILD_DIR）；
+4. 暂存目录若碰巧还在，顺带逐文件核对（**加分项**，不在只 notice）。
+   包内容最终由 `smoke` job 的 QEMU 安装做端到端验证。
+
+**顺手加的防护**
+
+- `cidr-unit` 增加 `sh -n` 语法检查（12 秒出结果，不用等 20 分钟构建才发现笔误）。
+- `tools/gh_push.py` 现在会**本地拦截含令牌的文件**并在推送前点名
+  （GitHub 的 push protection 在 blob 阶段就 422，日志只说 "Secret detected in content"，
+  不指出是哪个文件，排查很费劲）。
+- 新增契约测试：两阶段顺序、两个 build job steps 逐字相同、
+  种子 `.config` 必须在 `make defconfig` 之前、校验脚本必须收到 `FMT`。
 
 ## v1.0.4-r1（2026-12-09）
 
