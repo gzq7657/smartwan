@@ -1,41 +1,26 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0
 #
-# CI：核对 smartwan 产物「真的带上了该带的文件」——**与包封装格式无关**。
+# CI：核对 smartwan 产物「真的带上了该带的文件」。
 #
 # 用法：sh scripts/ci-verify-pkg.sh [sdk 目录] [期望格式 apk|ipk]
 #
 # ---------------------------------------------------------------------------
-# 为什么不能「解开包看清单」
+# 为什么校验口径长这样（都是实测踩出来的）
 # ---------------------------------------------------------------------------
-#   OpenWrt 25.12 的 `apk mkpkg` 产出 apk-tools v3 的 **ADB 二进制封装**
-#   （首 4 字节 `41 44 42 64` = "ADBd"，`file` 只报 `data`）。
-#   实测下载官方 25.12.6 的包做字节分析：**全文没有任何明文路径**，
-#   载荷块是压缩/加密的 —— 所以 tar 类（gzip tar / 未压缩 tar / zstd /
-#   内嵌 data.tar.*）全都不可能列出内容，空清单曾被误判成「缺文件」，
-#   把 6 个架构一次全判成失败（见 CHANGELOG）。
-#   要读包内容只能靠 apk-tools 自身或真机安装，两点 CI 都不划算。
+#   * `.apk` 是 apk-tools v3 的 **ADB 二进制封装**（首 4 字节 "ADBd"），
+#     实测下载官方 25.12.6 的包做字节分析：**全文没有任何明文路径**，
+#     载荷块是压缩/加密的 —— tar 类工具一律列不出内容，所以 apk 的内容
+#     核不了（只能靠 smoke job 的 QEMU 安装做端到端验证）。
+#   * `.ipk` 在 25.12 实测是 **gzip tar**（首 2 字节 1f 8b），可以 `tar tzf` 列内容；
+#     传统 ipk 是 `ar` + `data.tar.gz`，两种都兼容。所以 ipk 能做**文件级断言**。
+#   * 打包暂存目录（`apk mkpkg --files` 指向的 ipkg-*/smartwan）在
+#     `make package/…/compile` 结束时就被 `rm -rf` 了 —— 不能当判据。
+#   * `PKG_BUILD_DIR`（target-*/smartwan-1.0.4）里的 C 产物也会被打包流程清掉，
+#     同样不能当硬判据 —— 只能作「还在就顺带看一眼」的加分项。
 #
-#   另外**也不能核对打包暂存目录**（apk mkpkg --files 指向的 ipkg-*/smartwan）：
-#   实测它在 `make package/…/compile` 结束时已被删掉
-#   （日志里 `rm -rf …/smartwan-1.0.4/ipkg-x86_64/smartwan`），
-#   拿它当硬判据同样会把正确构建判成失败。
-#
-# ---------------------------------------------------------------------------
-# 所以这里核对三件**可靠且真能防回归**的事
-# ---------------------------------------------------------------------------
-#   1. 包文件存在、体积合理、魔数符合预期；
-#   2. **包格式与本次请求一致**（FMT=ipk 就必须有 .ipk）——
-#      这条专抓一个真实 bug：先 defconfig 再改 CONFIG_USE_APK 会被 kconfig
-#      算回 y，于是「ipk 的 job」实际产出 .apk（曾发生）；
-#   3. 架构相关的 C 产物真的编出来了（smartwan-probe / smartwan-cidr 在
-#      PKG_BUILD_DIR 里）—— 这是本包唯一跟架构挂钩、最容易悄悄丢的东西；
-#      Makefile 的安装清单与实际文件的一致性另由 tests/test_ci_and_packaging.py
-#      （`test_all_files_installed`）守住。
-#   4. 若打包暂存目录碰巧还在（某些配置不会清理），顺带把 5 个必需文件逐个核一遍
-#      —— 属于加分项，不在就只 notice，不当失败。
-#
-#   真正「装上去能不能跑」由 smoke job（QEMU 里 apk add）端到端验证。
+#   于是硬判据只剩可靠的几条：包存在、体积合理、魔数合理、**格式与请求一致**；
+#   ipk 再加一条**文件级断言**（必需文件必须在包内）。
 set -u
 
 SDK=${1:-sdk}
@@ -60,6 +45,31 @@ pkg_n=0
 apk_n=0
 ipk_n=0
 
+# 列出 .ipk 里的文件路径（兼容 gzip tar 与 ar+data.tar.gz 两种封装）
+ipk_payload_list() {
+	_f=$1
+	_out=""
+	# ① gzip tar（25.12 实测）
+	_out=$(tar tzf "$_f" 2>/dev/null) || _out=""
+	if [ -n "$_out" ]; then
+		# 内层还套了一层 data.tar.gz 就展开它
+		if printf '%s\n' "$_out" | grep -q 'data\.tar\.gz'; then
+			_inner=$(tar xzf "$_f" -O --wildcards '*data.tar.gz' 2>/dev/null |
+				tar tzf - 2>/dev/null) || _inner=""
+			if [ -n "$_inner" ]; then
+				printf '%s\n' "$_inner"
+				return 0
+			fi
+		fi
+		printf '%s\n' "$_out"
+		return 0
+	fi
+	# ② 传统 ipk：ar 归档 + data.tar.gz
+	_out=$(ar p "$_f" data.tar.gz 2>/dev/null | tar tzf - 2>/dev/null) || _out=""
+	printf '%s\n' "$_out"
+	return 0
+}
+
 # ---------------------------------------------------------------------------
 # 1) 包文件本身
 # ---------------------------------------------------------------------------
@@ -76,7 +86,7 @@ for f in $(find "$PKGS" -type f \( -name '*.apk' -o -name '*.ipk' \) 2>/dev/null
 	*.ipk) ipk_n=$((ipk_n + 1)) ;;
 	esac
 
-	# luci-app-smartwan 是 all 包（纯 JS/CSS/po 资源），体积判据不适用，只计数
+	# luci-app-smartwan 是 all 包（纯 JS/CSS/po 资源），体积判据不适用
 	case "$f" in
 	*luci-app-smartwan*)
 		echo "  （luci 界面包，只做格式计数）"
@@ -84,24 +94,23 @@ for f in $(find "$PKGS" -type f \( -name '*.apk' -o -name '*.ipk' \) 2>/dev/null
 		;;
 	esac
 
-	# 体积下限 50KB：smartwand 一个文件就有 200KB+（ucode 拼包），
-	# 远低于这个数说明包基本是空的
+	# 体积下限 50KB：smartwand 一个文件就 200KB+（ucode 拼包），远低于这个数说明包基本是空的
 	if [ "$sz" -lt 51200 ]; then
 		echo "::error::$f 体积异常（${sz} 字节；smartwand 单文件就 200KB+，包不可能这么小）"
 		fail=1
 	fi
 
-	# 魔数只提示不判死（apk 封装换过：gzip / ADB；ipk 是 ar）
 	case "$f" in
 	*.ipk)
+		# 25.12：gzip tar（1f8b）；传统：ar（"!<arch>"）
 		case "$magic" in
-		213c617263683e*) ;; # "!<arch>"
-		*) echo "::warning::$f 不是 ar 归档（魔数 $magic）" ;;
+		1f8b*|213c617263683e*) ;;
+		*) echo "::warning::$f 魔数既不是 gzip 也不是 ar（$magic）" ;;
 		esac
 		;;
 	*.apk)
 		case "$magic" in
-		41444264*|1f8b*) ;;    # "ADBd"（apk-tools v3）或 gzip（旧格式）
+		41444264*|1f8b*) ;; # "ADBd"（apk-tools v3）或 gzip（旧格式）
 		*) echo "::warning::$f 魔数不是 ADBd/gzip（$magic），apk 封装可能又变了" ;;
 		esac
 		;;
@@ -115,7 +124,9 @@ fi
 echo "  小结：共 $pkg_n 个包（apk=$apk_n ipk=$ipk_n）"
 
 # ---------------------------------------------------------------------------
-# 2) 包格式必须与请求一致（专抓「ipk job 产出 apk」这类假产物）
+# 2) 包格式必须与请求一致
+#    专抓一个真实 bug：SDK 会在每次 make 前按默认值重算 .config，
+#    导致 fmt=ipk 的 job 实际产出 .apk（名字叫 ipk、内容是 apk 的假产物）。
 # ---------------------------------------------------------------------------
 if [ -n "$FMT" ]; then
 	echo "== 2) 包格式校验"
@@ -123,7 +134,7 @@ if [ -n "$FMT" ]; then
 	ipk)
 		if [ "$ipk_n" -eq 0 ]; then
 			echo "::error::请求 ipk，但产物里没有 .ipk（只有 apk=$apk_n）"
-			echo "::error::CONFIG_USE_APK 没被关掉：见 scripts/ci-build.sh 里「先写种子 .config 再 defconfig」的顺序要求"
+			echo "::error::CONFIG_USE_APK 没被关掉：见 scripts/ci-build.sh 里「冻结 .config」那段"
 			fail=1
 		else
 			echo "  OK  有 $ipk_n 个 .ipk"
@@ -141,63 +152,80 @@ if [ -n "$FMT" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 3) 架构相关 C 产物（PKG_BUILD_DIR，编译完就一直在，除非 BUILDBOT 清理目录）
+# 3) 内容核对：ipk 能解包 → 文件级硬断言；apk 解不开 → 交给 smoke
 # ---------------------------------------------------------------------------
-echo "== 3) 架构相关二进制"
-bin_checked=0
-for d in $(find "$BUILD" -maxdepth 3 -type d -name 'smartwan-*' 2>/dev/null | sort); do
-	[ -d "$d" ] || continue
-	bin_checked=$((bin_checked + 1))
-	for b in smartwan-probe smartwan-cidr; do
-		if [ -x "$d/$b" ]; then
-			echo "  OK   $d/$b"
-		else
-			echo "::error::$d/$b 不存在或不可执行（架构相关产物没编出来）"
-			fail=1
-		fi
-	done
-done
-if [ "$bin_checked" -eq 0 ]; then
-	echo "::notice::找不到 PKG_BUILD_DIR（target-*/smartwan-*），跳过二进制核对（BUILDBOT 可能删了构建目录）"
-fi
-
-# ---------------------------------------------------------------------------
-# 4) 加分项：打包暂存目录若还在，逐个核对必需文件
-# ---------------------------------------------------------------------------
-echo "== 4) 载荷目录（存在才核对，属加分项）"
-payload_hit=0
-for d in $(find "$BUILD" -type d \
-	\( -path '*/apk-*/smartwan' -o -path '*/ipkg-*/smartwan' -o -path '*/ipk-*/smartwan' \) \
-	2>/dev/null | sort); do
-
+echo "== 3) 包内容核对"
+for f in $(find "$PKGS" -type f -name '*.ipk' 2>/dev/null | sed -n '/smartwan/p' | sort); do
+	case "$f" in
+	*luci-app-smartwan*) continue ;;
+	esac
+	echo "  --- $f"
+	L=$(ipk_payload_list "$f" | sed 's#^\./##')
+	if [ -z "$L" ]; then
+		echo "::warning::无法列出 $f 的内容（封装又变了？），跳过文件级核对"
+		continue
+	fi
 	miss=""
-	ok=1
 	while IFS= read -r p; do
 		[ -n "$p" ] || continue
-		if [ ! -e "$d$p" ]; then
-			ok=0
+		if printf '%s\n' "$L" | grep -q "$p"; then
+			echo "    OK   $p"
+		else
+			echo "::error::   缺少 $p"
 			miss="$miss $p"
+			fail=1
 		fi
 	done <<EOF
 $REQ
 EOF
+	[ -z "$miss" ] || echo "::error::$f 缺少必需文件:$miss"
+done
 
-	if [ "$ok" -eq 1 ]; then
+# apk 的 ADB 封装读不了内容，明确说明交给谁验证，避免被误解成「没校验」
+if [ "$apk_n" -gt 0 ]; then
+	echo "  notice：.apk 是 ADB 二进制封装（内容压缩，无法离线列清单），"
+	echo "          其内容由 smoke job 的 QEMU 安装做端到端验证。"
+fi
+
+# ---------------------------------------------------------------------------
+# 4) 加分项：打包暂存目录 / PKG_BUILD_DIR 若还在，顺带看一眼
+#    （这两个都会被 OpenWrt 打包流程清掉，所以只提示，不当失败）
+# ---------------------------------------------------------------------------
+echo "== 4) 附加核对（存在才看，属加分项）"
+extra=0
+for d in $(find "$BUILD" -type d \
+	\( -path '*/apk-*/smartwan' -o -path '*/ipkg-*/smartwan' -o -path '*/ipk-*/smartwan' \) \
+	2>/dev/null | sort); do
+	extra=$((extra + 1))
+	miss=""
+	while IFS= read -r p; do
+		[ -n "$p" ] || continue
+		[ -e "$d$p" ] || miss="$miss $p"
+	done <<EOF
+$REQ
+EOF
+	if [ -z "$miss" ]; then
 		echo "  OK   $d"
-		payload_hit=$((payload_hit + 1))
 	else
 		echo "::error::$d 缺少必需文件:$miss"
 		fail=1
 	fi
 done
-if [ "$payload_hit" -eq 0 ]; then
-	echo "  notice：暂存目录已被打包流程清理（正常现象），本项跳过；"
-	echo "          包内容由 smoke job 的 QEMU 安装做端到端验证。"
-fi
+for d in $(find "$BUILD" -maxdepth 3 -type d -name 'smartwan-*' 2>/dev/null | sort); do
+	extra=$((extra + 1))
+	for b in smartwan-probe smartwan-cidr; do
+		if [ -x "$d/$b" ]; then
+			echo "  OK   $d/$b"
+		else
+			echo "  notice：$d/$b 不在（打包完成后构建目录会被清理，属正常）"
+		fi
+	done
+done
+[ "$extra" -eq 0 ] && echo "  notice：暂存目录/构建目录都已被清理（正常现象），本项跳过。"
 
 if [ "$fail" -ne 0 ]; then
 	echo "::error::产物核对失败"
 	exit 1
 fi
-echo "OK: 产物核对通过（包已生成且格式正确 / 架构二进制齐全）"
+echo "OK: 产物核对通过（包已生成、格式正确；ipk 已做文件级核对）"
 exit 0

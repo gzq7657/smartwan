@@ -138,8 +138,17 @@ if [ "$FMT" = "ipk" ]; then
 	config_off CONFIG_USE_APK
 fi
 
+# ★ 只关 CONFIG_ALL_KMODS 是**不够**的：defconfig 在 ALL_KMODS=y 的那一轮已经往
+#   .config 里写了几百条 `CONFIG_PACKAGE_kmod-*=y`，这些**显式选择**仍然会让
+#   `package/kernel/linux` 把整套内核模块编一遍（实测多花 13 分钟，占整轮 70%）。
+#   所以把这些选择一并清掉。真需要的 kmod 仍会由包的依赖图自动构建。
+_n_kmod=$(grep -c '^CONFIG_PACKAGE_kmod-.*=[ym]$' .config 2>/dev/null || true)
+sed -i 's|^\(CONFIG_PACKAGE_kmod-[^=]*\)=[ym]$|# \1 is not set|' .config
+echo "  已关闭 ${_n_kmod:-0} 个显式选中的 kmod 包"
+
 echo "---- 关键符号（缺项 = 取默认；带 # 前缀 = 已关闭）----"
 grep -E '^(# )?CONFIG_(BUILDBOT|ALL|ALL_NONSHARED|ALL_KMODS|USE_APK|CLEAN_IPKG)[ =]' .config || true
+echo "  仍选中的 kmod 包：$(grep -c '^CONFIG_PACKAGE_kmod-.*=[ym]$' .config 2>/dev/null || echo 0) 个"
 
 # 断言包格式真的按请求切了：错了就直接停，不白跑十几分钟
 if [ "$FMT" = "ipk" ] && ! grep -q '^# CONFIG_USE_APK is not set' .config; then

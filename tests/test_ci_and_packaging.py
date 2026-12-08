@@ -170,6 +170,10 @@ class TestWorkflow(unittest.TestCase):
         self.assertIn("config_off CONFIG_BUILDBOT", script,
                       "必须关掉 BUILDBOT，否则会顺带编译整套内核模块")
         self.assertIn("config_off CONFIG_ALL_KMODS", script, "必须关掉 ALL_KMODS")
+        # 只关 ALL_KMODS 不够：defconfig 已经写进几百条 CONFIG_PACKAGE_kmod-*=y，
+        # 这些显式选择仍会让 package/kernel/linux 编整套模块（实测多花 13 分钟）
+        self.assertIn("CONFIG_PACKAGE_kmod-", script,
+                      "必须清掉 defconfig 写进 .config 的 kmod 显式选择")
         self.assertIn("pkg-${{ env.ARCH }}-${{ env.FMT }}", self.raw, "artifact 名应带格式")
 
     def test_verify_script_checks_requested_package_format(self):
@@ -180,8 +184,11 @@ class TestWorkflow(unittest.TestCase):
         ver = read(os.path.join(ROOT, "scripts", "ci-verify-pkg.sh"))
         self.assertIn("请求 ipk，但产物里没有 .ipk", ver, "校验脚本没做 ipk 格式断言")
         self.assertIn("请求 apk，但产物里没有 .apk", ver, "校验脚本没做 apk 格式断言")
-        # 打包暂存目录会被清理，不能当硬判据
-        self.assertIn("加分项", ver, "载荷目录核对应标为加分项（暂存目录会被打包流程删掉）")
+        # .ipk 是 gzip tar，可以列内容做文件级断言；.apk 是 ADB 封装，只能交给 smoke
+        self.assertIn("ipk_payload_list", ver, "校验脚本没有对 .ipk 做文件级核对")
+        self.assertIn("ADB", ver, "校验脚本应说明 .apk 为何无法离线核对内容")
+        # 打包暂存目录/构建目录都会被清理，不能当硬判据
+        self.assertIn("加分项", ver, "暂存目录核对应标为加分项（会被打包流程删掉）")
 
     def test_ci_build_script_is_called_by_both_build_jobs(self):
         for name in ("build-primary", "build-rest"):

@@ -70,6 +70,35 @@
 - 新增契约测试：两阶段顺序、两个 build job steps 逐字相同、
   种子 `.config` 必须在 `make defconfig` 之前、校验脚本必须收到 `FMT`。
 
+**修复 4：只关 `CONFIG_ALL_KMODS` 不够 —— 整套 kmod 仍会编（占整轮 70% 时间）**
+
+- 冻结 `.config` 之后日志证明开关都对（`# CONFIG_ALL_KMODS is not set` 等），
+  但 `package/kernel/linux/compile` 仍跑了 **196s CPU / 425s wall**，
+  把整轮从 5 分钟拖到 19 分钟。
+- 原因：`make defconfig` 那一轮 `ALL_KMODS=y` 时，已经往 `.config` 写了几百条
+  `CONFIG_PACKAGE_kmod-*=y`。关掉 `ALL_KMODS` 只是不再「默认全选」，
+  这些**显式选择**还在，于是整套 kmod 照样编。
+- 现在把这些显式选择一并清掉（`sed` 成 `# CONFIG_PACKAGE_kmod-x is not set`），
+  并打印关掉了多少个；真需要的 kmod 仍由依赖图自动构建。
+
+**修复 5：`.ipk` 其实是 gzip tar —— 可以做文件级核对了**
+
+- 冻结 `.config` 后 `fmt=ipk` 第一次真正产出 ipk，实测
+  `smartwan_1.0.4-r1_x86_64.ipk` 302743 字节、魔数 `1f8b0800`（**gzip**，不是 ar）。
+- 于是 `.ipk` 能 `tar tzf` 列内容 → 恢复**文件级硬断言**（必需文件必须在包内）；
+  同时兼容传统 `ar` + `data.tar.gz` 封装。`.apk`（ADB，内容压缩）仍只能靠
+  smoke 的 QEMU 安装做端到端验证，脚本里明确写清这一点，避免被误解成「没校验」。
+- `PKG_BUILD_DIR` 里的 C 产物也会被打包流程清掉，所以「架构二进制存在」
+  从硬判据降级为加分项（还在就看一眼，不在只 notice）。
+
+**当前校验口径**
+
+1. 包存在、体积合理（< 50KB 判失败）、魔数合理；
+2. **包格式与请求一致**（`FMT=ipk` 必须有 `.ipk`）；
+3. **ipk 做文件级断言**（`smartwand` / `smartwan-cidr` / `smartwan-probe` /
+   `smartwan-geo` / `/etc/config/smartwan` 必须在包内）；
+   apk 的内容交给 smoke；暂存目录/构建目录仅在还在时加分核对。
+
 ## v1.0.4-r1（2026-12-09）
 
 首个**在 GitHub Actions 上真实构建成功**的版本（x86_64 产出 `apk`，`cidr-unit` 全绿）。
