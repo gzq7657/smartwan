@@ -182,6 +182,20 @@
   smartwan 开头），smoke 注入侧同样修正。契约测试改成用 `fnmatch` 拿**真实包名**
   （连字符 + 下划线各两种）去验 glob，防止再写窄。
 
+**修复 13：结果通道改用串口控制台（不再依赖 guest 写盘）**
+
+- 现象：注入成功、QEMU 正常启动并在 403s 自行 `reboot: Power down`（说明 guest 跑完了），
+  但 host 读到 `guest.log` 是**空文件**、`result.txt` 却有值 `1`。
+- 根因：guest 的 `/` 是**只读挂载 + overlay**
+  （串口日志：`EXT4-fs (sda2): mounted filesystem … ro`、`VFS: Mounted root (ext4 filesystem) readonly`），
+  写盘落在 `/overlay/...` 上层，host 从镜像里读 `/root/ci` 读到的是注入时的原始内容，
+  与 guest 实际写的不是同一份 —— overlay 造成的错觉。
+- 改法：guest 的 `run.sh` 把**全部输出直接打到 `/dev/console`**（`-nographic` 下即 ttyS0），
+  并在跑完 `smoke.sh` 后打一行 `=== SMARTWAN_SMOKE_RESULT=<rc> ===`；
+  host 侧删掉「挂镜像回读」那一步，改成从 `qemu.log` 里 `grep` 退出码，
+  并打印 `SMARTWAN_CI_SMOKE_BEGIN…END` 之间整段日志（含 `apk add` 输出与 WARN）。
+  串口是唯一不依赖 guest 文件系统语义的通道，也顺带省掉一次挂载。
+
 **修复 12：smoke 的 rootfs 挂载做成「带诊断 + 自愈」**
 
 第二轮验证发现：p1/p2 **都是 ext4**（superblock `0xEF53`），说明「按内容找 rootfs」的方向

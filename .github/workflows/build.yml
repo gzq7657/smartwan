@@ -376,11 +376,17 @@ jobs:
           sudo cp scripts/smoke.sh "$MP/root/ci/smoke.sh"
 
           # ---- guest 端一次性执行脚本：装包 -> 调整配置 -> 跑 smoke.sh -> 写结果 -> 关机 ----
+          # ---- guest 端一次性执行脚本 ----
+          # ★ 输出**直接打到串口控制台**（-nographic 下就是 ttyS0），由 host 从 qemu.log
+          #   里读结果。不再写 /root/ci/guest.log —— guest 的 / 是只读挂载 + overlay，
+          #   写盘落在 /overlay/... 上层，host 从镜像里读 /root/ci 根本读不到（实测
+          #   guest.log 是空的、result.txt 却有值，就是 overlay 造成的错觉）。
+          #   串口是唯一不依赖文件系统语义的通道。
           sudo tee "$MP/root/ci/run.sh" >/dev/null <<'GUEST'
           #!/bin/sh
-          exec >/root/ci/guest.log 2>&1
-          echo "=== smartwan CI smoke on guest: $(date) ==="
-          cat /etc/openwrt_release 2>/dev/null
+          exec >/dev/console 2>&1
+          echo "=== SMARTWAN_CI_SMOKE_BEGIN $(date) ==="
+          cat /etc/openwrt_release 2>/dev/null || true
 
           # 1) 等网络：qemu -nic user（slirp）内部网关固定 10.0.2.2
           i=0
@@ -392,8 +398,8 @@ jobs:
           echo "网络等待结束（轮次 $i）"
           sleep 5
 
-          # 2) 安装软件包：25.12 起 OpenWrt 已切到 apk（官方源里是 *.apk），
-          #    24.10 及更早是 opkg（*.ipk）。两种都支持，按 guest 上实际存在的包管理器选。
+          # 2) 装包：25.12 起是 apk（*.apk），24.10 及更早是 opkg（*.ipk）。
+          #    依赖由在线源提供，所以只注入 smartwan 自己的两个包。
           if command -v apk >/dev/null 2>&1; then
             echo "包管理器: apk（25.12+）"
             apk update || echo "WARN: apk update 失败"
@@ -416,7 +422,7 @@ jobs:
           (apk list --installed 2>/dev/null | grep -i smartwan) || true
           (opkg list-installed 2>/dev/null | grep -i smartwan) || true
 
-          # 3) 让随包默认配置在“单网卡 + slirp”环境里可用：
+          # 3) 让随包默认配置在「单网卡 + slirp」环境里可用：
           #    VM 里只暴露 wan，wan2 不存在必须关掉；探测改用 tcp
           #    （slirp 对 ICMP 支持不稳定，TCP 会经 host 的真实网络转发，可靠）
           uci set smartwan.settings.enabled='1'
@@ -439,26 +445,25 @@ jobs:
           done
           sleep 10
 
-          # 5) 跑冒烟脚本，记录退出码
+          # 5) 跑冒烟脚本，把退出码打到串口（host 靠这一行判定）
           sh /root/ci/smoke.sh
-          echo "$?" > /root/ci/result.txt
+          rc=$?
+          echo "=== SMARTWAN_SMOKE_RESULT=$rc ==="
 
-          # 6) 失败时把诊断信息留在 guest.log 里，方便在 CI artifact 中排查
-          {
-            echo "=== uci show smartwan ==="
-            uci show smartwan
-            echo "=== ubus call smartwan status ==="
-            ubus call smartwan status
-            echo "=== ip rule ==="
-            ip rule show
-            echo "=== ip -6 rule ==="
-            ip -6 rule show
-            echo "=== nft list table inet smartwan ==="
-            nft list table inet smartwan
-            echo "=== logread (smartwan) ==="
-            logread -e smartwan 2>/dev/null | tail -n 60
-            echo "=== result: $(cat /root/ci/result.txt) ==="
-          } >> /root/ci/guest.log 2>&1
+          # 6) 诊断信息也一并打到串口
+          echo "=== uci show smartwan ==="
+          uci show smartwan || true
+          echo "=== ubus call smartwan status ==="
+          ubus call smartwan status || true
+          echo "=== ip rule ==="
+          ip rule show || true
+          echo "=== ip -6 rule ==="
+          ip -6 rule show || true
+          echo "=== nft list table inet smartwan ==="
+          nft list table inet smartwan || true
+          echo "=== logread (smartwan) ==="
+          logread -e smartwan 2>/dev/null | tail -n 60 || true
+          echo "=== SMARTWAN_CI_SMOKE_END ==="
 
           sync
           poweroff -f
@@ -500,33 +505,25 @@ jobs:
           echo "---- qemu.log (tail) ----"
           tail -n 80 qemu.log || true
 
-      - name: 回读 guest 结果并判定
+      - name: 判定 guest 结果（从串口日志里读退出码）
         run: |
           set -eu
-          MP="$(mktemp -d)"
-          LOOP="$(sudo losetup -Pf --show "$PWD/openwrt-x86-64.img")"
-          for p in "$LOOP"p* "$LOOP"; do
-            [ -b "$p" ] || continue
-            # noload：guest 被 timeout 杀掉时文件系统可能是脏的，跳过 journal 回放只读挂
-            # 同注入步骤：只认含 etc/openwrt_release 的 rootfs 分区（p2，不是 p1 kernel）
-            if sudo mount -t ext4 -o ro,noload "$p" "$MP" 2>/dev/null; then
-              if [ -f "$MP/etc/openwrt_release" ]; then break; fi
-              sudo umount "$MP" 2>/dev/null || true
-            fi
-          done
-          if ! mountpoint -q "$MP"; then
-            echo "::error::无法回读 guest 文件系统，冒烟判定为失败"
-            sudo losetup -d "$LOOP" || true
+          # guest 把结果打到串口（qemu.log），这里只解析，不挂镜像 ——
+          # guest 的 / 是只读 + overlay，从镜像里读它写的东西不可靠（实测读到空文件）。
+          echo "===== 串口日志里的 smoke 段 ====="
+          sed -n '/SMARTWAN_CI_SMOKE_BEGIN/,/SMARTWAN_CI_SMOKE_END/p' qemu.log || true
+          echo "===== 结尾 40 行（排障用）====="
+          tail -n 40 qemu.log || true
+
+          RESULT="$(grep -o 'SMARTWAN_SMOKE_RESULT=[0-9]*' qemu.log | tail -n1 | cut -d= -f2 || true)"
+          if [ -z "$RESULT" ]; then
+            echo "::error::串口日志里没有 SMARTWAN_SMOKE_RESULT —— guest 没跑到冒烟（装包/起服务阶段就挂了？）"
+            echo "::error::请看上面的串口日志（含 apk add 的输出与 WARN）"
             exit 1
           fi
-          echo "===== guest.log ====="
-          sudo cat "$MP/root/ci/guest.log" || true
-          RESULT="$(sudo cat "$MP/root/ci/result.txt" 2>/dev/null || echo missing)"
-          sudo umount "$MP"
-          sudo losetup -d "$LOOP" || true
           echo "===== smoke.sh 退出码: $RESULT ====="
           if [ "$RESULT" != "0" ]; then
-            echo "::error::QEMU 冒烟失败（result=$RESULT），详见上方 guest.log"
+            echo "::error::QEMU 冒烟失败（result=$RESULT），详见上面的串口日志"
             exit 1
           fi
           echo "QEMU 冒烟通过"
