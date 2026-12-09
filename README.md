@@ -680,15 +680,15 @@ command -v opkg >/dev/null && echo 'opkg / *.ipk'   # 24.10- 以及关掉 USE_AP
 ```sh
 apk info --print-arch                     # 例：x86_64 / aarch64_generic / mipsel_24kc
 apk update
-apk add --allow-untrusted ./smartwan-1.0.4-r1.<arch>.apk
-apk add --allow-untrusted ./luci-app-smartwan-1.0.4-r1.all.apk
+apk add --allow-untrusted ./smartwan-1.0.5-r1.<arch>.apk
+apk add --allow-untrusted ./luci-app-smartwan-1.0.5-r1.all.apk
 ```
 
 **24.10 及更早（opkg）**
 ```sh
 opkg print-architecture                   # 例：x86_64 / aarch64_generic / mipsel_24kc
-opkg install ./smartwan_1.0.4-1_<arch>.ipk
-opkg install ./luci-app-smartwan_1.0.4-1_all.ipk
+opkg install ./smartwan_1.0.5-1_<arch>.ipk
+opkg install ./luci-app-smartwan_1.0.5-1_all.ipk
 ```
 
 `smartwan` 含 C 程序（`smartwan-probe`、`smartwan-cidr`），是**架构相关包**；`luci-app-smartwan` 是 `all`。
@@ -1069,7 +1069,7 @@ runner 时间，而且 6 条红叉会把真正的原因埋掉。实测踩过一�
 3. 生成 `SHA256SUMS.txt` 一并作为资产上传；
 4. `softprops/action-gh-release@v2` 创建 Release，`generate_release_notes: true`；
    tag 名里带 `-rc` / `-beta` / `-alpha` / `-pre` 时当 **prerelease**。
-   （**不能**用「含 `-`」判断：本仓库版本约定是 `v1.0.4-r1`，永远带 `-rN`，
+   （**不能**用「含 `-`」判断：本仓库版本约定是 `v1.0.5-r1`，永远带 `-rN`，
    那样会把所有正式版都标成预发布。）
 
 设计取舍：
@@ -1079,7 +1079,7 @@ runner 时间，而且 6 条红叉会把真正的原因埋掉。实测踩过一�
 * **三个 job 必须全绿才发**：宁可没有 Release，也不要发一个没被 build/smoke 验过的包；
 * workflow 顶层 `permissions: contents: read`，只有这个 job 提权到 `contents: write`。
 
-发布操作：`git tag v1.0.4-r1 && git push origin v1.0.4-r1`（本仓库无 git 环境时，
+发布操作：`git tag v1.0.5-r1 && git push origin v1.0.5-r1`（本仓库无 git 环境时，
 可用 GitHub 网页 "Create a new release" 直接打 tag，效果相同）。
 
 ---

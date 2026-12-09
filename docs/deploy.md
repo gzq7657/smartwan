@@ -26,8 +26,8 @@ OpenWrt **25.12 起包管理器换成了 apk**（官方源里 `luci-base-*.apk`�
 
 | 固件 | 包管理器 | 本仓库 CI 产物 | 安装命令 |
 |---|---|---|---|
-| 25.12.x | `apk` | `*.apk` | `apk add --allow-untrusted ./smartwan-1.0.4-r1.<arch>.apk` |
-| 24.10.x 及更早 | `opkg` | `*.ipk` | `opkg install ./smartwan_1.0.4-1_<arch>.ipk` |
+| 25.12.x | `apk` | `*.apk` | `apk add --allow-untrusted ./smartwan-1.0.5-r1.<arch>.apk` |
+| 24.10.x 及更早 | `opkg` | `*.ipk` | `opkg install ./smartwan_1.0.5-1_<arch>.ipk` |
 
 判断方法（**看固件实际带的包管理器，不要看版本号**）：
 
@@ -64,15 +64,15 @@ ipk），artifact 名为 `pkg-<arch>-apk` 与 `pkg-<arch>-ipk`；按你的固件
 **25.12+（apk）**
 ```sh
 apk update
-apk add --allow-untrusted ./smartwan-1.0.4-r1.<arch>.apk
-apk add --allow-untrusted ./luci-app-smartwan-1.0.4-r1.all.apk   # 版本号以 artifact 实际文件名为准
+apk add --allow-untrusted ./smartwan-1.0.5-r1.<arch>.apk
+apk add --allow-untrusted ./luci-app-smartwan-1.0.5-r1.all.apk   # 版本号以 artifact 实际文件名为准
 ```
 
 **24.10 及更早（opkg）**
 ```sh
 opkg update
-opkg install ./smartwan_1.0.4-1_<arch>.ipk
-opkg install ./luci-app-smartwan_1.0.4-1_all.ipk
+opkg install ./smartwan_1.0.5-1_<arch>.ipk
+opkg install ./luci-app-smartwan_1.0.5-1_all.ipk
 ```
 
 * `smartwan` 是**架构相关**包（含 C 探测器 `smartwan-probe` 与 `smartwan-cidr`），arch 必须匹配：
@@ -681,8 +681,8 @@ nft list tables | grep -E 'openbox|sing-box|mihomo'
 ss -ltn | grep -E '9095|7853|7854|7891|3036'
 
 # 3) 再装 smartwan（普通包，见第 2 节），并立刻审计
-apk add --allow-untrusted ./smartwan-1.0.4-r1.<arch>.apk      # 25.12+
-# opkg install ./smartwan_1.0.4-1_<arch>.ipk               # 24.10 及更早
+apk add --allow-untrusted ./smartwan-1.0.5-r1.<arch>.apk      # 25.12+
+# opkg install ./smartwan_1.0.5-1_<arch>.ipk               # 24.10 及更早
 smartwan audit                     # detected[] 应列出 Open-Box；conflicts[] 应为空
 ```
 
@@ -831,7 +831,7 @@ uci show network | head -n 3
 
 ```sh
 # 覆盖安装即可，conffile 与快照目录都会保留
-opkg install --force-reinstall ./smartwan_1.0.4-1_<arch>.ipk
+opkg install --force-reinstall ./smartwan_1.0.5-1_<arch>.ipk
 ubus call smartwan reconfigure
 nft list table inet smartwan | head
 ```

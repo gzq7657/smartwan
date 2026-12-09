@@ -5967,6 +5967,28 @@ sw__nft_chain_lines = function(ctx, chain) {
 	for (let i = 0; i < length(protect); i++)
 		sw__push(lines, protect[i]);
 
+	/* 0.1) 管理面保护：发往本机地址的包绝不能参与选线。
+	 * LAN 客户端访问路由器 Web/SSH/DNS 时，请求包在 pre 链若被打上 mark，
+	 * conntrack 会记住它；路由器回包在 out 链经下面的 ct mark 恢复规则打上
+	 * 同一个 mark 后，ip rule 会把回包甩进 WAN 路由表（从 WAN 口出去、源地址
+	 * 也变成 WAN IP），表现为「LAN 访问 Web 不通、WAN/公网访问正常」。
+	 * 本机地址位于 local 表（priority 0），这里在 pre 链最前面直接 return，
+	 * 让整条本机会话不带 smartwan mark，回包自然走主表从 br-lan 回到 LAN。 */
+	if (chain == "pre")
+		sw__push(lines, "fib daddr type local return");
+
+	/* 0.2) out 链：非成员线路设备发出的包（LAN / loopback / docker 等）也不参与选线。
+	 * 路由器回给 LAN 客户端的应答 oif 是 br-lan，不在 member_devs 里，必须在此
+	 * return（放在 ct mark 恢复之前，连旧会话残留的 mark 一起跳过），否则下面的
+	 * jump sched 会给它打 mark 并按策略路由从 WAN 口发出，导致 LAN Web 立刻失联。
+	 * 仅当确实有成员线路时才需要这条保护（无成员线路时 sched 恒为 return）。 */
+	if (chain == "out") {
+		let devs = ctx["member_devs"];
+
+		if (type(devs) == "array" && length(devs) > 0)
+			sw__push(lines, "oifname != { " + sw__join(devs, ", ") + " } return");
+	}
+
 	/* 1) 已建会话：从 conntrack 恢复 mark（含回程包） */
 	sw__push(lines, sw__nft_mask_expr(ctx, "ct mark") + " != 0x0 meta mark set ct mark return");
 

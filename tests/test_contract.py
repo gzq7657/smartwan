@@ -196,6 +196,32 @@ class TestNftInvariants(unittest.TestCase):
         self.assertIn("ct mark", self.code)
         self.assertRegex(self.code, r"meta mark set ct mark", "缺少从 conntrack 恢复 mark")
 
+    def test_local_management_traffic_bypasses_marking(self):
+        """防止回归：本机/ LAN 管理流量被 out 链打 mark 后甩到 WAN（LAN Web 失联）。
+
+        真机症状：装包后 LAN IPv4 访问 LuCI 立刻不通，IPv6 与 WAN/公网正常，
+        卸载 smartwan 立即恢复。根因是发往路由器自身的请求在 pre 链被选中，
+        路由器回包在 out 链恢复 ct mark 后被 ip rule 丢进 WAN 路由表。
+        """
+        # pre 链最前面必须排除本机地址（Web/SSH/DNS 等管理面）
+        self.assertIn('"fib daddr type local return"', self.code,
+                      "pre 链缺少本机地址豁免（fib daddr type local）")
+        # out 链必须排除非成员线路设备（br-lan/lo/docker），否则回程包从 WAN 出去
+        self.assertRegex(self.code, r'"oifname != \{ " \+ sw__join\(devs, ", "\) \+ " \} return"',
+                         "out 链缺少非成员设备豁免（oifname != member_devs）")
+        # 两条保护规则都必须在 ct mark 恢复之前生效
+        fn = re.search(r"function sw__nft_chain_lines.*?\n\}", self.code, re.S)
+        self.assertIsNotNone(fn, "找不到 sw__nft_chain_lines")
+        body = fn.group(0)
+        idx_local = body.find('"fib daddr type local return"')
+        idx_nonmember = body.find('"oifname != { "')
+        idx_ct_restore = body.find("meta mark set ct mark")
+        self.assertGreater(idx_local, -1)
+        self.assertGreater(idx_nonmember, -1)
+        self.assertGreater(idx_ct_restore, -1)
+        self.assertLess(idx_local, idx_ct_restore, "本机地址豁免必须在 ct mark 恢复之前")
+        self.assertLess(idx_nonmember, idx_ct_restore, "非成员设备豁免必须在 ct mark 恢复之前")
+
     def test_sched_incremental_does_not_redeclare_chain(self):
         gen = re.search(r"function sw__nft_generate_sched.*?\n\}", self.code, re.S)
         self.assertIsNotNone(gen, "找不到 sched 增量生成函数")

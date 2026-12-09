@@ -2,7 +2,29 @@
 
 版本号规则：`PKG_VERSION-PKG_RELEASE`（例：`1.0.1-1`）；Git 提交信息里写作 `v1.0.1-r1`。
 
-## 未发布（CI 修复）
+## v1.0.5-r1（2026-12-09）
+
+**修复：装包后 LAN IPv4 访问 LuCI 立刻失联（IPv6 / WAN / 公网正常）**
+
+- 现象：安装 `smartwan` + `luci-app-smartwan` 两个包后，局域网 IPv4 访问 OpenWrt
+  Web 管理页立刻不通；用 IPv6 地址、或从 WAN/公网侧访问正常；卸载 smartwan 立即恢复。
+- 根因：`nft.uc` 生成的 `out` 链（`type route hook output priority -190`）对**所有**
+  本机发出的包执行 `jump sched`。LAN 客户端访问路由器 Web 时，请求包在 `pre` 链
+  被打上 fwmark 并由 conntrack 记住；路由器回包在 `out` 链经
+  `ct mark` 恢复规则重新打标后，`ip rule`（优先级 100，优于主表）把回包甩进 WAN
+  路由表，从 WAN 口以 WAN 源地址发出（fw4 masquerade），LAN 客户端永远收不到应答。
+  而 WAN/公网发起的请求，其回包 oif 就是成员 WAN 口，恰好被
+  `oifname { member_devs } return` 豁免，所以 WAN 侧访问不受影响 —— 这正是
+  「LAN 不通、WAN 通」的不对称来源。IPv6 无 WAN 默认网关时不下发 ip6 rule，故 IPv6 正常。
+- 修复（`smartwan/files/usr/share/smartwan/nft.uc` 的 `sw__nft_chain_lines`）：
+  1. `pre` 链最前面加 `fib daddr type local return`：发往本机地址（含 Web/SSH/DNS
+     等管理面）的包一律不参与选线，整条本机会话不带 smartwan mark；
+  2. `out` 链在 `ct mark` 恢复之前加 `oifname != { member_devs } return`：
+     非成员线路设备（br-lan / lo / docker 等）发出的包直接 return，包括旧会话残留的
+     ct mark 也一并跳过，回包走主表从原接口回到 LAN。
+  两条规则都放在保护规则之后、ct mark 恢复之前，不影响转发流量与代理共存语义。
+- 已同步重新打包 `smartwand`（bundle），并新增契约回归
+  `TestNftInvariants.test_local_management_traffic_bypasses_marking` 锁住顺序与存在性。
 
 **改成两阶段构建（用户要求：先编 x86_64/ipk，成功后再编另外 5 个）**
 
