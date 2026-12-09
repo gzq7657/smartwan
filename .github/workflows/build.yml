@@ -298,20 +298,36 @@ jobs:
           LOOP="$(sudo losetup -Pf --show "$IMG")"
           MP="$(mktemp -d)"
 
-          # 定位 ext4 根分区：先试 p1/p2...，失败再试整盘（单分区镜像）
+          # ★ 必须挂到**真正的 rootfs**，不能只挑「第一个能挂上的分区」。
+          #   OpenWrt x86 的 ext4-combined 镜像是两个分区：
+          #     p1 = kernel/boot（很小，没有 /etc）
+          #     p2 = ext4 rootfs（有 /etc/openwrt_release）
+          #   曾经只取 p1，后果实测两次：
+          #     ① 拷依赖包时 `No space left on device`（p1 只有十几 MB）；
+          #     ② 写 /etc/rc.local 时 `Directory nonexistent`（p1 没有 /etc）。
+          #   判据：挂上后目录里有 etc/openwrt_release 才算 rootfs。
           MOUNTED=""
           for p in "$LOOP"p* "$LOOP"; do
             [ -b "$p" ] || continue
-            if sudo mount -t ext4 -o rw "$p" "$MP" 2>/dev/null; then MOUNTED="$p"; break; fi
+            if sudo mount -t ext4 -o rw "$p" "$MP" 2>/dev/null; then
+              if [ -f "$MP/etc/openwrt_release" ]; then
+                MOUNTED="$p"
+                break
+              fi
+              sudo umount "$MP" 2>/dev/null || true
+            fi
           done
           if [ -z "$MOUNTED" ]; then
-            echo "::error::无法挂载镜像里的 ext4 根分区"
+            echo "::error::无法定位镜像里的 rootfs 分区（需含 etc/openwrt_release）"
+            sudo losetup -d "$LOOP" || true
             exit 1
           fi
-          echo "根分区: $MOUNTED"
+          echo "根分区: $MOUNTED（$(sudo cat "$MP/etc/openwrt_release" | head -n1)）"
 
           sudo mkdir -p "$MP/root/ci"
           sudo cat "$MP/etc/openwrt_release" > ci-image-release.txt 2>/dev/null || true
+          echo "rootfs 可用空间：$(sudo df -h "$MP" | tail -n1)"
+
           # artifact 保留了 bin/packages/... 的目录结构，用 find 摊平。
           # 只拷 smartwan 自己的包：依赖（libc/nftables/ucode/…）由 guest 里的
           # apk/opkg 从在线源装。全拷会把镜像分区塞爆（实测 No space left on device）。
@@ -460,7 +476,11 @@ jobs:
           for p in "$LOOP"p* "$LOOP"; do
             [ -b "$p" ] || continue
             # noload：guest 被 timeout 杀掉时文件系统可能是脏的，跳过 journal 回放只读挂
-            if sudo mount -t ext4 -o ro,noload "$p" "$MP" 2>/dev/null; then break; fi
+            # 同注入步骤：只认含 etc/openwrt_release 的 rootfs 分区（p2，不是 p1 kernel）
+            if sudo mount -t ext4 -o ro,noload "$p" "$MP" 2>/dev/null; then
+              if [ -f "$MP/etc/openwrt_release" ]; then break; fi
+              sudo umount "$MP" 2>/dev/null || true
+            fi
           done
           if ! mountpoint -q "$MP"; then
             echo "::error::无法回读 guest 文件系统，冒烟判定为失败"

@@ -182,6 +182,17 @@
   smartwan 开头），smoke 注入侧同样修正。契约测试改成用 `fnmatch` 拿**真实包名**
   （连字符 + 下划线各两种）去验 glob，防止再写窄。
 
+**修复 11：smoke 挂错了分区 —— 拷的是 kernel 分区而不是 rootfs**
+
+- 现象（连续两轮，看起来是两个不同问题，其实是同一个 bug）：
+  * 早先拷依赖包时 `cp: error writing '…/root/ci/libncurses6-…apk': No space left on device`；
+  * 后来写钩子时 `sh: 1: cannot create /tmp/…/etc/rc.local: Directory nonexistent`。
+- 根因：注入/回读步骤用 `for p in "$LOOP"p*; do mount …; break; done` 取**第一个能挂上的
+  分区** —— 对 `ext4-combined` 镜像来说那是 **p1（kernel/boot，十几 MB，没有 /etc）**，
+  rootfs 在 p2。于是既装不下包，也没有 `/etc` 可写。
+- 现在按**内容**判定 rootfs：挂上后目录里有 `etc/openwrt_release` 才算，否则卸载继续找；
+  注入步骤顺带打印 `df -h` 可用空间，回读步骤同样只认 rootfs（要读 `/root/ci/result.txt`）。
+
 **修复 10：25.12 镜像里没有 `/etc/rc.local`**
 
 - smoke 注入步骤报 `/tmp/…/etc/rc.local: No such file or directory (os error 2)`。
