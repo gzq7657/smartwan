@@ -457,6 +457,21 @@ class TestRepoHygiene(unittest.TestCase):
             self.assertIn(want, text, f"verify-device.sh 缺少检查：{want}")
         self.assertIn("exit 1", text, "有 FAIL 时必须返回非零退出码")
 
+    def test_smoke_skips_ipv6_when_no_default_route(self):
+        """smoke.sh 的 IPv6 断言必须「没有 v6 默认路由就 SKIP」。
+
+        route.uc 的语义：某条线路有 v6 网关才给它下发 ip -6 rule，没有 v6 上游还
+        硬下发只会把 v6 流量打进黑洞。因此只有 IPv4 的环境（CI 的 slirp、只用 v4
+        宽带的路由器）没有 ip -6 rule 是**正确行为**。
+        实测踩过：smoke.sh 把它当 FAIL，导致 QEMU 冒烟一直红（5 项里唯一失败项）。
+        """
+        text = read(os.path.join(ROOT, "scripts", "smoke.sh"))
+        self.assertIn("ip -6 route show default", text,
+                      "smoke.sh 应先判断本机是否有 IPv6 默认路由")
+        self.assertIn("跳过 IPv6 规则检查", text, "无 v6 默认路由时应 SKIP 而不是 FAIL")
+        # SKIP 不能计入失败：汇总只用 FAIL_N 决定退出码
+        self.assertIn('if [ "$FAIL_N" -gt 0 ]', text, "汇总应按 FAIL_N 判定")
+
     def test_gitignore_covers_generated(self):
         gi = read(os.path.join(ROOT, ".gitignore"))
         for pat in ("__pycache__", "*.ipk", ".syntax-tmp"):

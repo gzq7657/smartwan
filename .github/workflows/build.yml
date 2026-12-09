@@ -427,7 +427,10 @@ jobs:
           if command -v apk >/dev/null 2>&1; then
             echo "包管理器: apk（25.12+）"
             apk update || echo "WARN: apk update 失败"
-            for f in /root/ci/*.apk; do
+            # ★ 先装主包，再装 luci 界面包：luci-app-smartwan 依赖 smartwan，
+            #   而 glob 顺序里 luci-* 排在 smartwan-* 前面 —— 实测会报
+            #   `ERROR: unable to select packages: smartwan (no such package)`。
+            for f in /root/ci/smartwan-*.apk /root/ci/luci-app-smartwan-*.apk; do
               [ -f "$f" ] || continue
               echo "--- apk add $f"
               apk add --allow-untrusted "$f" || echo "WARN: 安装 $f 失败"
@@ -436,7 +439,8 @@ jobs:
           if command -v opkg >/dev/null 2>&1; then
             echo "包管理器: opkg（24.10 及更早）"
             opkg update || echo "WARN: opkg update 失败"
-            for f in /root/ci/*.ipk; do
+            # 同上：主包优先
+            for f in /root/ci/smartwan_*.ipk /root/ci/luci-app-smartwan_*.ipk; do
               [ -f "$f" ] || continue
               echo "--- opkg install $f"
               opkg install "$f" || echo "WARN: 安装 $f 失败"

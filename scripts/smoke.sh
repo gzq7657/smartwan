@@ -186,6 +186,14 @@ check_ip_rule() {
 		skip "3/5 跳过 IPv6 规则检查（settings.ipv6=0）"
 		return
 	fi
+	# 还要「本机确实有 IPv6 默认路由」才要求：
+	#   route.uc 的语义是——某条线路有 v6 网关时才给它下发 ip -6 rule，
+	#   没有 v6 上游还硬下发规则只会把 v6 流量打进黑洞。所以在只有 IPv4 的环境里
+	#   （CI 的 slirp、只用 v4 宽带的真机）没有 ip -6 rule 是**正确行为**，应 SKIP 而不是 FAIL。
+	if ! ip -6 route show default 2>/dev/null | grep -q default; then
+		skip "3/5 跳过 IPv6 规则检查（本机没有 IPv6 默认路由，按设计不下发 ip -6 rule）"
+		return
+	fi
 	rule_probe 6
 	rc6=$?
 	case "$rc6" in

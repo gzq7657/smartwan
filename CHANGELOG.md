@@ -182,6 +182,26 @@
   smartwan 开头），smoke 注入侧同样修正。契约测试改成用 `fnmatch` 拿**真实包名**
   （连字符 + 下划线各两种）去验 glob，防止再写窄。
 
+**修复 15：冒烟全链打通，只剩一条过严断言（IPv6）**
+
+- 串口日志显示整条链路都通了：
+  ```
+  网关 10.0.2.2: OK
+  OK: 11250 distinct packages available
+  smartwan-1.0.4-r1 x86_64 … [installed]
+  [PASS] 1/5 命令依赖齐全   [PASS] 2/5 nft 表已下发（3 chain）
+  [PASS] 3/5 IPv4 fwmark 规则存在
+  [FAIL] 3/5 ip -6 rule 里没有 smartwan 的 fwmark 规则
+  [PASS] 4/5 ubus status   [PASS] 5/5 探测器回环
+  PASS: 5   FAIL: 1
+  ```
+- 这条 FAIL 是**断言过严**，不是产品 bug：route.uc 的语义是「线路有 v6 网关才下发
+  ip -6 rule」，没有 v6 上游硬下发只会把 v6 打进黑洞。CI 的 slirp 只有 IPv4。
+- `scripts/smoke.sh` 改为先判断 `ip -6 route show default`，没有就 **SKIP**（不算失败）；
+  并加契约测试锁住（SKIP 不计入 FAIL_N）。
+- 顺带修了 guest 装包顺序：luci-app-smartwan 依赖 smartwan，而 glob 里 `luci-*`
+  排在 `smartwan-*` 之前，实测报 `smartwan (no such package)`；改成显式「先主包后界面包」。
+
 **修复 14：guest 没网 —— 官方镜像把 eth0 桥进 br-lan，没有 WAN**
 
 - 串口日志（第一次能完整看到 guest 侧输出）：
