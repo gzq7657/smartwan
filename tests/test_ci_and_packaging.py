@@ -46,6 +46,25 @@ class TestWorkflow(unittest.TestCase):
         self.assertEqual(sorted(self.jobs),
                          ["build-primary", "build-rest", "cidr-unit", "release", "smoke"])
 
+    def test_artifacts_carry_only_smartwan_packages(self):
+        """artifact 只能收 smartwan 自己的包，**不能**通配全部包。
+
+        实测两次踩这个坑（路径曾写成 `sdk/bin/packages/**/*.apk`）：
+          ① smoke 把这些依赖包（libc / nftables / ucode / libncurses …）全拷进
+             QEMU 镜像的 /root/ci，把 ext4 分区塞爆：`cp: No space left on device`；
+          ② Release 里混进一堆依赖包，资产清单失去意义。
+        依赖应由 guest 里的 apk/opkg 从在线源安装。
+        """
+        for name in ("build-primary", "build-rest"):
+            steps = self.jobs[name]["steps"]
+            uploads = [s for s in steps
+                       if str(s.get("uses", "")).startswith("actions/upload-artifact")]
+            self.assertTrue(uploads, f"{name} 缺少 upload-artifact")
+            path = str(uploads[0].get("with", {}).get("path", ""))
+            self.assertIn("smartwan_*", path, f"{name} 的 artifact 路径应按包名过滤")
+            self.assertNotIn("**/*.apk", path, f"{name} 的 artifact 路径不能通配全部 apk")
+            self.assertNotIn("**/*.ipk", path, f"{name} 的 artifact 路径不能通配全部 ipk")
+
     def test_release_only_on_tags_and_needs_verified_builds(self):
         """Release 只在推 v* tag 时发，且必须等三个 build/smoke job 全绿。
 
@@ -65,7 +84,8 @@ class TestWorkflow(unittest.TestCase):
                          "release job 需要 contents: write")
         raw = str(rel)
         self.assertIn("softprops/action-gh-release@v2", raw, "缺少创建 Release 的 action")
-        self.assertIn("prerelease", raw, "tag 带 - 时应标记为 prerelease")
+        # 预发布判定不能用「含 -」——版本约定 v1.0.4-r1 永远带 -rN，会被误标成 prerelease
+        self.assertIn("-rc", raw, "prerelease 判定应认 -rc/-beta/-alpha/-pre 这类明确标记")
         self.assertIn("SHA256SUMS", raw, "Release 资产应带校验和")
 
     def test_needs_are_valid(self):

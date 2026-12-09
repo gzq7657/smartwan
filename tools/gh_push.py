@@ -45,7 +45,8 @@ SKIP_DIRS = {".git", "__pycache__", ".syntax-tmp", ".tmp-work", "node_modules", 
 SKIP_SUFFIX = (".pyc", ".pyo", ".ipk", ".apk", ".tar.gz", ".log")
 # 本地脚本：可能带令牌，或只是用完就删的临时文件
 SKIP_FILES = {"push.bat", "push_now.py", "run_push.bat", "push_new_token.bat",
-              "watch_ci.py", "getlog.py", "getlog2.py", "g2.py", "push_fix.py"}
+              "watch_ci.py", "getlog.py", "getlog2.py", "g2.py", "push_fix.py",
+              "tag_release.py"}
 # 仓库推送前的最后一道闸：任何文件里出现 GitHub 令牌/常见密钥形态就整批拒绝。
 # 理由：GitHub 的 push protection 会在 **blob 上传**阶段就 422 拒绝整次推送
 # （提示 "Secret detected in content"），排错时很难看出是哪个文件，

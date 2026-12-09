@@ -146,10 +146,29 @@
   `needs: [build-primary, build-rest, smoke]`（三个全绿才发），job 级提权
   `contents: write`；拉全部 artifact → 摊平成 `dist/`（`luci-app-smartwan` all 包只留一份）
   → 生成 `SHA256SUMS.txt` → `softprops/action-gh-release@v2` 发布。
-  tag 里带 `-`（如 `v1.0.4-rc1`）自动当 prerelease。
+  预发布判定只认 `-rc` / `-beta` / `-alpha` / `-pre` —— **不能**用「含 `-`」判断，
+  因为版本约定 `v1.0.4-r1` 永远带 `-rN`，那样会把正式版全标成 prerelease。
 - 刻意**不在 main 上自动发**：否则每次提交都是一个「版本」，tag 就没意义了。
 - 契约测试加了 4 条断言守住这些（只在 tag 触发 / needs 三个 job / contents: write /
   资产带校验和）。
+
+**修复 7：artifact 把「全部依赖包」都收了 —— QEMU 镜像被塞爆**
+
+- 现象：6 个构建全绿，`smoke` 却在注入步骤失败：
+  `cp: error writing '…/root/ci/libncurses6-6.4-r3.apk': No space left on device`。
+- 根因：artifact 路径写的是 `sdk/bin/packages/**/*.apk`，把**所有依赖包**
+  （libc / nftables / ucode / libncurses / …）也收进来了；`smoke` 把它们全拷进
+  QEMU 镜像的 `/root/ci`，把 ext4 分区撑爆。同一条路径还会让 Release 混进
+  一堆依赖包，资产清单失去意义。
+- 现在 artifacts 只收 `smartwan_*` 与 `luci-app-smartwan_*`（依赖由 guest 里的
+  apk/opkg 从在线源安装）；`smoke` 注入侧也按包名过滤，并打印注入个数与体积。
+  加了契约测试防止再把路径写回通配。
+
+**修复 8：Release 预发布判定会把正式版误标为 prerelease**
+
+- 原判定是 `contains(github.ref_name, '-')`，而本仓库版本约定是 **`v1.0.4-r1`**
+  —— 永远带 `-rN`，于是正式版会被标成预发布。
+- 改为只认明确标记：`-rc` / `-beta` / `-alpha` / `-pre`。
 
 ## v1.0.4-r1（2026-12-09）
 

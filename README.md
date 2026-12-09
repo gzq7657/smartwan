@@ -1068,7 +1068,9 @@ runner 时间，而且 6 条红叉会把真正的原因埋掉。实测踩过一�
 2. 摊平成 `dist/`（`luci-app-smartwan` 是 all 包，每个架构各有一份，只留一份）；
 3. 生成 `SHA256SUMS.txt` 一并作为资产上传；
 4. `softprops/action-gh-release@v2` 创建 Release，`generate_release_notes: true`；
-   tag 名里带 `-`（如 `v1.0.4-rc1`）自动当 **prerelease**。
+   tag 名里带 `-rc` / `-beta` / `-alpha` / `-pre` 时当 **prerelease**。
+   （**不能**用「含 `-`」判断：本仓库版本约定是 `v1.0.4-r1`，永远带 `-rN`，
+   那样会把所有正式版都标成预发布。）
 
 设计取舍：
 
