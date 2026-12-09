@@ -277,7 +277,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            qemu-system-x86 qemu-utils zstd curl ca-certificates
+            qemu-system-x86 qemu-utils zstd curl ca-certificates e2fsprogs
 
       - name: 下载并校验官方 x86-64 ext4-combined 镜像
         run: |
@@ -296,6 +296,11 @@ jobs:
           set -eu
           IMG="$PWD/openwrt-x86-64.img"
           LOOP="$(sudo losetup -Pf --show "$IMG")"
+          # 分区设备节点由 udev 异步创建：给一点时间并主动触发一次扫描，
+          # 否则 /dev/loopXp2 可能还不存在，循环会「静默跳过」整个 rootfs 分区。
+          sleep 2
+          sudo partprobe "$LOOP" 2>/dev/null || true
+          sleep 1
           MP="$(mktemp -d)"
 
           # ★ 必须挂到**真正的 rootfs**，不能只挑「第一个能挂上的分区」。
@@ -306,19 +311,46 @@ jobs:
           #     ① 拷依赖包时 `No space left on device`（p1 只有十几 MB）；
           #     ② 写 /etc/rc.local 时 `Directory nonexistent`（p1 没有 /etc）。
           #   判据：挂上后目录里有 etc/openwrt_release 才算 rootfs。
+          # 先把分区情况打出来（一次 run 只出一次结论，别靠猜）
+          echo "==== 分区表 ===="
+          sudo fdisk -l "$IMG" 2>&1 | tail -n 20 || true
+          for _p in "$LOOP"p*; do
+            [ -b "$_p" ] || continue
+            echo "---- $(sudo blkid "$_p" 2>&1 || true)"
+          done
+
+          # 挂载一个小工具：正常挂 → 失败就 e2fsck 修一遍再挂 → 再失败就 noload（跳过 journal）
+          try_mount() {
+            sudo mount -t ext4 -o rw "$1" "$MP" && return 0
+            echo "     mount 失败，e2fsck -f -p 后重试"
+            sudo e2fsck -f -p "$1" || true
+            sudo mount -t ext4 -o rw "$1" "$MP" && return 0
+            echo "     仍失败，再试 noload（跳过 journal 回放）"
+            sudo mount -t ext4 -o rw,noload "$1" "$MP" && return 0
+            return 1
+          }
+
           MOUNTED=""
           for p in "$LOOP"p* "$LOOP"; do
             [ -b "$p" ] || continue
-            if sudo mount -t ext4 -o rw "$p" "$MP" 2>/dev/null; then
+            echo "---- 尝试挂载 $p（$(sudo blkid -o value -s TYPE "$p" 2>/dev/null || echo '?')）"
+            # 注意：这里**不要**吞掉 mount 的 stderr —— 挂不上时要能看到原因
+            if try_mount "$p"; then
+              echo "     挂载成功，顶层: $(ls -A "$MP" 2>/dev/null | tr '\n' ' ')"
               if [ -f "$MP/etc/openwrt_release" ]; then
                 MOUNTED="$p"
                 break
               fi
-              sudo umount "$MP" 2>/dev/null || true
+              echo "     没有 etc/openwrt_release → 不是 rootfs，卸载继续"
+              sudo umount "$MP" || true
+            else
+              echo "     $p 挂不上，跳过"
             fi
           done
           if [ -z "$MOUNTED" ]; then
             echo "::error::无法定位镜像里的 rootfs 分区（需含 etc/openwrt_release）"
+            echo "---- 设备状态 ----"; sudo lsblk -f "$LOOP" || true
+            echo "---- 内核日志尾部 ----"; sudo dmesg | tail -n 20 || true
             sudo losetup -d "$LOOP" || true
             exit 1
           fi

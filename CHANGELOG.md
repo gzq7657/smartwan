@@ -182,6 +182,18 @@
   smartwan 开头），smoke 注入侧同样修正。契约测试改成用 `fnmatch` 拿**真实包名**
   （连字符 + 下划线各两种）去验 glob，防止再写窄。
 
+**修复 12：smoke 的 rootfs 挂载做成「带诊断 + 自愈」**
+
+第二轮验证发现：p1/p2 **都是 ext4**（superblock `0xEF53`），说明「按内容找 rootfs」的方向
+没错，但 p2 挂载本身失败了 —— 而旧代码把 `mount` 的 stderr 用 `2>/dev/null` 吞掉，
+只能看到「一个都没找到」。现在：
+
+- `losetup -Pf` 后 `sleep 2` + `partprobe`：分区设备节点由 udev 异步创建，早一刻就看不到 p2；
+- 挂载小工具 `try_mount`：正常挂 → 失败 `e2fsck -f -p` 修一遍再挂 → 再失败用 `noload`
+  跳过 journal 回放（镜像可能是脏的）；
+- **保留 mount 的报错**，并打印 `fdisk -l` / `blkid` / `lsblk -f` / `dmesg` 尾部；
+- apt 依赖加 `e2fsprogs`（e2fsck 用）。
+
 **修复 11：smoke 挂错了分区 —— 拷的是 kernel 分区而不是 rootfs**
 
 - 现象（连续两轮，看起来是两个不同问题，其实是同一个 bug）：
