@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="../../actions/workflows/build.yml"><img src="https://github.com/smartwan/smartwan/actions/workflows/build.yml/badge.svg" alt="build"></a>
+  <a href="https://github.com/gzq7657/smartwan/actions/workflows/build.yml"><img src="https://github.com/gzq7657/smartwan/actions/workflows/build.yml/badge.svg" alt="build"></a>
   <img src="https://img.shields.io/badge/OpenWrt-25.12%20%7C%2024.10-00A6D6?logo=openwrt&logoColor=white" alt="OpenWrt">
   <img src="https://img.shields.io/badge/nftables-native-4E9A06" alt="nftables">
   <img src="https://img.shields.io/badge/License-GPL--2.0--or--later-blue" alt="License">
