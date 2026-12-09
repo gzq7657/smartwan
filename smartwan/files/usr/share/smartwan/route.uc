@@ -640,6 +640,144 @@ function sw__route_gc_rules(tstart, count, removed_hint) {
  *   （最多 20 次）；仍找不到就用原 base 并 warn。最终 base 记入 applied 每条记录的
  *   rule_base，并体现在 prio（= rule_base + index）上。
  */
+/* ------------------------------------------------------------------ 按目标 IP 选路 */
+
+/*
+ * settings.proxy_follow_policy：为「目标地址明确、无源条件」的策略生成 ip rule，
+ * 让**任何**访问该目标的流量（含代理内核 0x2024 的出站）都查对应线路表。
+ *
+ * 用 `to <CIDR>` 而不是 fwmark：不改写 mark，代理的回环保护逻辑不受影响；
+ * 优先级取 rule_base - 10 + i，排在 proxy_line（-5）与线路规则之前。
+ */
+/* 取数组前 n 个（common.uc 的 sw__push 已可用；这里只为可读性） */
+function sw__route_head(arr, n) {
+	let out = [];
+
+	for (let i = 0; i < length(arr) && i < n; i++)
+		sw__push(out, arr[i]);
+
+	return out;
+}
+
+/*
+ * 按目标 IP 规则的优先级区间：rule_base - 40 起（默认 rule_base=100 → 60、61…）。
+ * 刻意与 proxy_line 的 rule_base - 5（95/96）拉开，避免两组规则撞同一优先级。
+ * 同时给 rule_base 很小的场景兜底（最低 50）。
+ */
+function sw__route_policy_prio(rule_base, idx) {
+	let base = int(rule_base) - 40;
+	let p = ((base > 50) ? base : 50) + int(idx);
+
+	return (p > 0) ? p : 50;
+}
+
+/*
+ * 解析「访问某目标地址实际走哪张路由表 / 哪个接口」。
+ *   dst  : CIDR 或单 IP
+ *   mark : 用哪个 mark 去查（代理出站传 0x2024，普通流量传 0x0）
+ * 返回 { table, dev, gw, src, via } —— via 是命中的 ip rule 描述（to-rule / fwmark / main）。
+ */
+function sw__route_resolve_target(dst, mark) {
+	let out = { table: null, dev: null, gw: null, src: null, via: null };
+
+	let c = sw__parse_cidr(dst);
+
+	if (c == null)
+		return out;
+
+	let fam = (c["family"] == "v6") ? "v6" : "v4";
+	let pre = (fam == "v6") ? "ip -6" : "ip";
+	let mstr = sw_hexstr(sw_hex((type(mark) == "int") ? mark : 0));
+	let cmd = sprintf("%s route get %s mark %s 2>/dev/null", pre, c["addr"], mstr);
+	let r = null;
+
+	try { r = sw_run(cmd, 8); } catch (e) { r = null; }
+
+	if (type(r) != "object" || type(r["code"]) != 0 || type(r["out"]) != "string")
+		return out;
+
+	let ln = sw__trim(r["out"]);
+
+	if (length(ln) == 0)
+		return out;
+
+	/* 输出样例：
+	 *   8.8.8.8 via 100.108.0.1 dev pppoe-wan1 table 101 src 100.108.46.140 mark 0x2024
+	 *   2606:4700::1111 from :: via fe80::... dev pppoe-wan table 103 src ... */
+	let toks = sw__split_ws(ln);
+
+	/* 逐个字段取值 */
+	for (let i = 0; i < length(toks); i++) {
+		let tk = toks[i];
+
+		if (substr(tk, 0, 4) == "dev=")
+			out["dev"] = substr(tk, 4);
+		else if (substr(tk, 0, 6) == "table=")
+			out["table"] = int(substr(tk, 6));
+		else if (substr(tk, 0, 3) == "via")
+			out["gw"] = toks[i + 1];
+		else if (substr(tk, 0, 4) == "src=")
+			out["src"] = substr(tk, 4);
+	}
+
+	/* ip route get 只在非 main 表时打印 table=；缺失即 main（254） */
+	if (out["table"] == null)
+		out["table"] = 254;
+
+	return out;
+}
+
+function sw__route_drop_policy_rules(list) {
+	if (type(list) != "array")
+		return;
+
+	for (let i = 0; i < length(list); i++) {
+		let r = list[i];
+
+		if (type(r) != "object")
+			continue;
+
+		let pre = (r["fam"] == "v6") ? "ip -6" : "ip";
+
+		sw__exec_quiet(sprintf("%s rule del to %s lookup %d priority %d",
+		                       pre, r["dst"], int(r["table"]), int(r["prio"])), 10);
+	}
+}
+
+/* ------------------------------------------------------------------ 代理出站选路 */
+
+/*
+ * settings.proxy_line：把代理内核的出站连接（reserved_marks）钉到某条线路上。
+ *
+ * 为什么不改 mark：代理内核（mihomo/sing-box）靠自己的 fwmark 区分「我发出的包」，
+ * 用来避免被自己的 TUN 重新劫持；改掉它会让回环保护失效。所以这里只加 ip rule：
+ *   ip rule add fwmark 0x2024/0xffffffff lookup <线路表> priority <rule_base - 5>
+ * 优先级比线路规则更靠前，也远早于 Open-Box 自己装的 9000，于是这些包直接查 smartwan 的表。
+ */
+function sw__route_proxy_prio(rule_base, idx) {
+	let p = int(rule_base) - 5 + int(idx);
+
+	return (p > 0) ? p : 1;
+}
+
+/* 删掉一批代理出站规则（清理旧状态用，失败忽略） */
+function sw__route_drop_proxy_rules(list) {
+	if (type(list) != "array")
+		return;
+
+	for (let i = 0; i < length(list); i++) {
+		let r = list[i];
+
+		if (type(r) != "object")
+			continue;
+
+		let pre = (r["fam"] == "v6") ? "ip -6" : "ip";
+
+		sw__exec_quiet(sprintf("%s rule del fwmark %s/%s table %d priority %d",
+		                       pre, r["mark"], r["mask"], int(r["table"]), int(r["prio"])), 10);
+	}
+}
+
 function sw_route_apply(m, status) {
 	let res = { applied: [], errors: [], rule_priority: 0 };
 
@@ -686,7 +824,8 @@ function sw_route_apply(m, status) {
 	res["rule_priority"] = rule_base;
 
 	let path = sw_state_dir() + "/applied.json";
-	let oldmap = sw__route_records(sw_read_json(path));
+	let old_state = sw_read_json(path);
+	let oldmap = sw__route_records(old_state);
 	let ifaces = m["ifaces"];
 
 	if (type(ifaces) != "array")
@@ -820,8 +959,206 @@ function sw_route_apply(m, status) {
 		sw__push(res["applied"], e);
 	}
 
+	/* ---- ③b 代理出站固定走指定线路（settings.proxy_line / proxy_line6） ---- */
+	let proxy_rules = [];
+
+	/* 先清掉上次留下的（配置变了/线路没了都要回收） */
+	if (type(old_state) == "object") {
+		sw__route_drop_proxy_rules(old_state["proxy_rules"]);
+		sw__route_drop_policy_rules(old_state["policy_rules"]);
+	}
+
+	let rmarks = (type(settings["reserved_marks"]) == "array") ? settings["reserved_marks"] : [];
+
+	/*
+	 * v4 与 v6 分别指定：PPPoE 双栈的 v4/v6 常常挂在不同的逻辑线路上
+	 * （如 wan=移动V4 与 wan6=移动V6），共用一个字段会选错表。
+	 */
+	let proxy_fams = [
+		{ fam: "v4", line: ((type(settings["proxy_line"]) == "string") ? settings["proxy_line"] : ""),
+		  label: "IPv4" },
+		{ fam: "v6", line: ((type(settings["proxy_line6"]) == "string") ? settings["proxy_line6"] : ""),
+		  label: "IPv6" }
+	];
+
+	for (let fi = 0; fi < length(proxy_fams); fi++) {
+		let pf = proxy_fams[fi];
+		let fam = pf["fam"];
+		let pline = pf["line"];
+
+		if (!enabled || length(pline) == 0)
+			continue;
+
+		let pt = plan[pline];
+
+		if (type(pt) != "object") {
+			sw_logx("policy", "warn", sprintf("settings.proxy_line%s=%s 不是可用线路，代理出站 %s 继续走主路由表",
+			                       (fam == "v6") ? "6" : "", pline, pf["label"]));
+			continue;
+		}
+
+		if (type(pt[fam]) != "object") {
+			sw_logx("policy", "warn", sprintf("settings.proxy_line%s=%s 没有 %s 网关（该线路未启用该地址族或未就绪），代理出站 %s 继续走主路由表",
+			                       (fam == "v6") ? "6" : "", pline, pf["label"], pf["label"]));
+			continue;
+		}
+
+		let pidx = 0;
+
+		for (let i = 0; i < length(rmarks); i++) {
+			let mk = sw_hexstr(sw_hex(rmarks[i]));
+			let pp = sw__route_proxy_prio(rule_base, pidx);
+			pidx = pidx + 1;
+
+			if (sw__exec_rule(sw__route_cmd_rule(fam, mk, "0xffffffff", pt["table"], pp),
+			                  res["errors"], sprintf("代理出站 %s(%s) → 线路 %s", pf["label"], mk, pline)))
+				sw__push(proxy_rules, { fam: fam, mark: mk, mask: "0xffffffff",
+				                        table: pt["table"], prio: pp });
+		}
+
+		sw_logx("policy", "notice", sprintf("代理出站 %s（reserved_marks %s）固定走线路 %s（table %d，priority %d 起）",
+		                       pf["label"], join(",", rmarks), pline, pt["table"],
+		                       sw__route_proxy_prio(rule_base, 0)));
+	}
+
+	/* ---- ③c 代理出站按目标 IP 跟随策略（settings.proxy_follow_policy） ---- */
+	let policy_rules = [];
+
+	if (enabled && sw_bool(settings["proxy_follow_policy"])) {
+		let pols = (type(m["policies"]) == "array") ? m["policies"] : [];
+		let pidx = 0;
+
+		for (let i = 0; i < length(pols); i++) {
+			let p = pols[i];
+
+			if (type(p) != "object" || !sw_bool(p["enabled"]))
+				continue;
+
+			/* 只处理指向具体线路的策略；balance/proxy/main/block 没有确定的表 */
+			let tgt = (type(p["target"]) == "string") ? p["target"] : "";
+			let pt = plan[tgt];
+
+			if (type(pt) != "object" || pt["state"] != "online")
+				continue;
+
+			/* 有源条件时 `to` 规则无法表达（会误伤其它源），跳过并提示一次 */
+			let src_ip = (type(p["src_ip"]) == "array") ? p["src_ip"] : [];
+			let src_mac = (type(p["src_mac"]) == "array") ? p["src_mac"] : [];
+			let src_if = (type(p["src_iface"]) == "array") ? p["src_iface"] : [];
+
+			if (length(src_ip) > 0 || length(src_mac) > 0 || length(src_if) > 0) {
+				if (length(src_ip) + length(src_mac) + length(src_if) > 0)
+					sw_logx("policy", "debug", sprintf("策略 %s 含源条件，代理出站跟随跳过（ip rule to 无法表达源匹配）", p["name"]));
+				continue;
+			}
+
+			/*
+			 * 目标来源两种：
+			 *   ① dst_ip          —— 直接是 CIDR；
+			 *   ② dst_domain      —— 用自建解析缓存里的真实 IP（域名策略在 nft 层是集合匹配，
+			 *                        代理出站被 reserved mark 提前 return，够不到；这里退一步按 IP 选路）
+			 */
+			let targets = [];
+
+			let dsts = (type(p["dst_ip"]) == "array") ? p["dst_ip"] : [];
+
+			for (let k = 0; k < length(dsts); k++) {
+				let c = sw__parse_cidr(dsts[k]);
+
+				if (c == null) {
+					sw_logx("policy", "warn", sprintf("策略 %s 的 dst_ip '%s' 非法，代理出站跟随跳过", p["name"], dsts[k]));
+					continue;
+				}
+
+				sw__push(targets, { fam: (c["family"] == "v6") ? "v6" : "v4", dst: c["text"] });
+			}
+
+			let doms = (type(p["dst_domain"]) == "array") ? p["dst_domain"] : [];
+
+			if (length(doms) > 0) {
+				let ddoc = null;
+
+				if (type(sw_dns_self_status) == "function") {
+					try { ddoc = sw_dns_self_status(); } catch (e) { ddoc = null; }
+				}
+
+				let dom_map = (type(ddoc) == "object" && type(ddoc["domains"]) == "object")
+				              ? ddoc["domains"] : {};
+
+				for (let k = 0; k < length(doms); k++) {
+					let dom = sw__lc(sw__trim(doms[k]));
+
+					if (length(dom) == 0)
+						continue;
+
+					let e = dom_map[dom];
+
+					if (type(e) != "object" || e["ok"] != true) {
+						sw_logx("policy", "debug", sprintf("策略 %s 的域名 %s 还没解析出地址，代理出站跟随本次跳过", p["name"], dom));
+						continue;
+					}
+
+					let v4 = (type(e["v4"]) == "array") ? e["v4"] : [];
+					let v6 = (type(e["v6"]) == "array") ? e["v6"] : [];
+
+					for (let m = 0; m < length(v4); m++)
+						sw__push(targets, { fam: "v4", dst: v4[m] + "/32" });
+
+					for (let m = 0; m < length(v6); m++)
+						sw__push(targets, { fam: "v6", dst: v6[m] + "/128" });
+				}
+			}
+
+			/* 去重：多个域名常解析到同一 IP（同一台服务器/CDN），重复的 to-rule 没有意义 */
+			let uniq = {};
+			let tdedup = [];
+
+			for (let k = 0; k < length(targets); k++) {
+				let key = targets[k]["fam"] + "|" + targets[k]["dst"];
+
+				if (uniq[key] == true)
+					continue;
+
+				uniq[key] = true;
+				sw__push(tdedup, targets[k]);
+			}
+
+			targets = tdedup;
+
+			/* ip rule 是线性匹配，条目太多会拖慢路由查找：每条策略最多 16 条、全局最多 32 条 */
+			if (length(targets) > 16) {
+				sw_logx("policy", "notice", sprintf("策略 %s 的代理出站跟随目标过多（%d 条），只取前 16 条", p["name"], length(targets)));
+				targets = sw__route_head(targets, 16);
+			}
+
+			for (let k = 0; k < length(targets) && pidx < 32; k++) {
+				let tg = targets[k];
+				let fam = tg["fam"];
+
+				if (type(pt[fam]) != "object")
+					continue;
+
+				let prio = sw__route_policy_prio(rule_base, pidx);
+				let pre = (fam == "v6") ? "ip -6" : "ip";
+				let spec = sprintf("%s rule add to %s lookup %d priority %d",
+				                   pre, tg["dst"], int(pt["table"]), prio);
+
+				if (sw__exec_rule(spec, res["errors"],
+				                  sprintf("策略 %s 目标 %s → 线路 %s（代理出站跟随）", p["name"], tg["dst"], tgt))) {
+					sw__push(policy_rules, { fam: fam, dst: tg["dst"], table: int(pt["table"]), prio: prio });
+					pidx = pidx + 1;
+				}
+			}
+		}
+
+		if (length(policy_rules) > 0)
+			sw_logx("policy", "notice", sprintf("代理出站跟随策略：已生成 %d 条按目标 IP 选路规则（priority %d 起）",
+			                       length(policy_rules), sw__route_policy_prio(rule_base, 0)));
+	}
+
 	/* ---- ④ 落盘 ---- */
-	let state = { updated: sw_mono(), settings: { mark_mask: maskstr, ipv6: ipv6_on, rule_priority: rule_base }, ifaces: {} };
+	let state = { updated: sw_mono(), settings: { mark_mask: maskstr, ipv6: ipv6_on, rule_priority: rule_base },
+	              ifaces: {}, proxy_rules: proxy_rules, policy_rules: policy_rules };
 
 	for (let i = 0; i < length(plan_names); i++) {
 		let k = plan_names[i];
@@ -861,6 +1198,20 @@ function sw_route_cleanup(applied) {
 
 	for (let i = 0; i < length(rec_names); i++)
 		sw__route_drop_record(map[rec_names[i]], res["errors"], res["removed"]);
+
+	/* 代理出站规则与按目标 IP 规则也要回收 */
+	if (from_file) {
+		let st = sw_read_json(path);
+
+		if (type(st) == "object") {
+			sw__route_drop_proxy_rules(st["proxy_rules"]);
+			sw__route_drop_policy_rules(st["policy_rules"]);
+		}
+	}
+	else if (type(applied) == "object") {
+		sw__route_drop_proxy_rules(applied["proxy_rules"]);
+		sw__route_drop_policy_rules(applied["policy_rules"]);
+	}
 
 	if (from_file) {
 		let empty = { updated: sw_mono(), ifaces: {} };

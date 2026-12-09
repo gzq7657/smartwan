@@ -1199,7 +1199,9 @@ function sds_targets(m, conf) {
 		}
 	}
 
-	if (conf["resolve_track"] == true) {
+	/* 线路探测目标里的域名始终加入自建解析列表（不限 mode=own），
+	 * 这样探测器可以优先使用插件自己解析出的真实 IP，而不依赖可能被代理污染的 dnsmasq。 */
+	{
 		let ifaces = (m != null && type(m.ifaces) == "array") ? m.ifaces : [];
 
 		for (let i = 0; i < length(ifaces); i++) {
@@ -1298,6 +1300,33 @@ function sds_write_sets(m, results, conf) {
 				sw__push(out["errors"], "写入集合 " + setname + " 失败："
 				                          + ((type(r) == "object") ? r["error"] : "未知错误"));
 			}
+		}
+	}
+
+	/* 逐域名独立集合（供 nft 逐域名计数器） */
+	for (let i = 0; i < length(results); i++) {
+		let r = results[i];
+
+		if (type(r) != "object" || r["base"] == null)
+			continue;
+
+		let dsuf = sw__nft_domain_suffix(r["domain"]);
+		let v4 = (type(r["used_v4"]) == "array") ? r["used_v4"] : [];
+		let v6 = (type(r["used_v6"]) == "array") ? r["used_v6"] : [];
+		let dnames = [ [ r["base"] + "_" + dsuf + "_v4", v4 ],
+		               [ r["base"] + "_" + dsuf + "_v6", v6 ] ];
+
+		for (let j = 0; j < length(dnames); j++) {
+			let setname = dnames[j][0];
+			let addrs = dnames[j][1];
+
+			if (type(sw__nft_set_exists) != "function")
+				break;
+
+			if (sw__nft_set_exists(setname) != true)
+				continue;
+
+			sw__nft_set_replace(setname, addrs);
 		}
 	}
 

@@ -94,29 +94,94 @@ function matchEntry(e, want) {
 	return ((e.cat || 'run') === want);
 }
 
+/*
+ * 深色底上的高对比配色。
+ * 「策略命中：…」这类逐条命中记录单独用亮黄高亮（见 HIT_COLOR），
+ * 其余策略路由日志（规则顺序、下发过程）保持柔和色，避免整片刺眼。
+ */
 function entryColor(level, cat) {
 	if (ERR_LEVELS[String(level)])
-		return (level === 'warn') ? '#ef6c00' : '#c62828';
+		return (level === 'warn') ? '#ffca28' : '#ff5252';
 
 	switch (cat) {
+	case 'run':
+		return '#b0bec5';
+
 	case 'balance':
-		return '#1565c0';
+		return '#40c4ff';
 
 	case 'policy':
-		return '#6a1b9a';
+		return '#b0bec5';
 
 	case 'health':
-		return '#00838f';
+		return '#18ffff';
 
 	case 'geo':
-		return '#2e7d32';
+		return '#69f0ae';
 
 	case 'dns':
-		return '#00695c';
+		return '#64ffda';
 
 	default:
-		return '';
+		return '#ffffff';
 	}
+}
+
+/* 逐条命中记录里「域名/IP」与「协议:端口」的强调色 */
+var HIT_WHAT_COLOR = '#ffd740';   /* 域名 / IP 本身 */
+var HIT_PROTO_COLOR = '#69f0ae';  /* 地址族与协议:端口 */
+
+/* 命中「具体域名/IP」时整条日志的强调色（与运营商类命中区分开） */
+var HIT_DOMAIN_ROW = '#ffd740';
+
+/* 这条日志是不是「策略命中」记录 */
+function isHitEntry(e) {
+	var m = (e && e.msg != null) ? String(e.msg) : '';
+
+	return (m.indexOf('策略命中：') === 0);
+}
+
+/*
+ * 把「策略命中：<what> <IPv4|IPv6> <协议:端口> → <其余>」拆成若干段，
+ * 便于只给「域名/IP」和「协议:端口」上色，其余保持普通色。
+ * 返回 null 表示这条不是命中记录（或格式不认识），调用方按普通日志渲染。
+ */
+function splitHitEntry(msg) {
+	if (msg.indexOf('策略命中：') !== 0)
+		return null;
+
+	var rest = msg.substr(5);                 /* 去掉「策略命中：」 */
+	var arrow = rest.indexOf(' → ');
+
+	if (arrow < 0)
+		return null;
+
+	var head = rest.substr(0, arrow);          /* <what> <家族> <协议:端口> */
+	var tail = rest.substr(arrow);             /* 「 → …」原样保留 */
+	var toks = head.split(/\s+/);
+	var out = { what: toks[0] || '', family: '', proto: '', tail: tail };
+
+	/* 后面最多两段：地址族、协议:端口 */
+	var rest2 = [];
+
+	for (var i = 1; i < toks.length; i++) {
+		if (!out.family && (toks[i] === 'IPv4' || toks[i] === 'IPv6')) {
+			out.family = toks[i];
+			continue;
+		}
+
+		if (!out.proto) {
+			out.proto = toks[i];
+			continue;
+		}
+
+		rest2.push(toks[i]);
+	}
+
+	if (rest2.length)
+		out.extra = ' ' + rest2.join(' ');
+
+	return out;
 }
 
 return view.extend({
@@ -140,11 +205,12 @@ return view.extend({
 		this.counts = {};
 		this.available = (data != null);
 
-		this.apply(data);
-
 		this.logNode = E('div', { 'class': 'sw-log', 'style': 'font-family:monospace;font-size:92%;'
-			+ 'max-height:60vh;overflow:auto;background:#111;color:#e0e0e0;padding:8px;border-radius:4px;' }, []);
+			+ 'max-height:60vh;overflow:auto;background:#0d1117;color:#ffffff;padding:8px;border-radius:4px;'
+			+ 'border:1px solid #30363d;' }, []);
 		this.statusNode = E('span', { 'class': 'cbi-value-description' }, []);
+
+		this.apply(data);
 
 		this.countSelect = E('select', { 'class': 'cbi-input-select' }, [
 			E('option', { 'value': '100' }, [ '100' ]),
@@ -258,6 +324,9 @@ return view.extend({
 	},
 
 	update: function() {
+		if (!this.logNode)
+			return;
+
 		if (!this.available) {
 			replaceChildren(this.logNode, [
 				E('div', { 'style': 'color:#ff8a80' }, [
@@ -277,13 +346,63 @@ return view.extend({
 
 			for (var i = 0; i < this.entries.length; i++) {
 				var e = this.entries[i];
-				var color = entryColor(e.level, e.cat);
+				var msg = String(e.msg == null ? '' : e.msg);
+				var parts = splitHitEntry(msg);
 
-				rows.push(E('div', { 'style': 'white-space:pre-wrap;' + (color ? 'color:' + color : '') }, [
-					E('span', { 'style': 'color:#616161;' }, [ (e.t ? e.t + ' ' : '') ]),
-					E('span', { 'style': 'color:#9e9e9e;' }, [ '[' + catLabel(e.cat) + '] ' ]),
-					E('span', {}, [ String(e.msg == null ? '' : e.msg) ])
-				]));
+				/* 时间与分类标签：次要信息，统一灰/柔和色 */
+				var timeSpan = E('span', { 'style': 'color:#6e7681;' }, [ (e.t ? e.t + ' ' : '') ]);
+				var catSpan = E('span', { 'style': 'color:' + entryColor(e.level, e.cat) + ';opacity:.7;' },
+				                [ '[' + catLabel(e.cat) + '] ' ]);
+
+				if (parts) {
+					/*
+					 * 命中「具体域名/IP」（策略里填了 dst_domain / dst_ip）时**整条日志**
+					 * 用醒目色 + 左侧竖线，方便一眼挑出来；运营商/GEO 类命中保持普通色。
+					 */
+					var byDomain = (parts.what.indexOf('运营商:') !== 0);
+
+					var rowStyle = 'white-space:pre-wrap;padding:1px 0;';
+
+					if (byDomain) {
+						rowStyle += 'color:' + HIT_DOMAIN_ROW + ';font-weight:600;'
+						          + 'border-left:3px solid ' + HIT_DOMAIN_ROW + ';'
+						          + 'padding-left:6px;margin-left:-9px;';
+					}
+					else {
+						rowStyle += 'color:#ffffff;';
+					}
+
+					var body = [
+						E('span', { 'style': byDomain ? 'color:' + HIT_DOMAIN_ROW + ';opacity:.7;font-weight:400;'
+						                             : 'color:#6e7681;font-weight:400;' }, [ (e.t ? e.t + ' ' : '') ]),
+						E('span', { 'style': (byDomain ? 'color:' + HIT_DOMAIN_ROW + ';opacity:.8;'
+						                             : 'color:' + entryColor(e.level, e.cat) + ';opacity:.7;')
+						             + 'font-weight:400;' }, [ '[' + catLabel(e.cat) + '] ' ]),
+						E('span', {}, [ '策略命中：' ]),
+						E('span', { 'style': 'font-weight:700;' }, [ parts.what ])
+					];
+
+					if (parts.family)
+						body.push(E('span', {}, [ ' ' + parts.family ]));
+
+					if (parts.proto)
+						body.push(E('span', {}, [ ' ' + parts.proto ]));
+
+					if (parts.extra)
+						body.push(E('span', {}, [ parts.extra ]));
+
+					body.push(E('span', {}, [ parts.tail ]));
+
+					rows.push(E('div', { 'style': rowStyle }, body));
+				}
+				else {
+					rows.push(E('div', { 'style': 'white-space:pre-wrap;padding:1px 0;color:'
+						+ entryColor(e.level, e.cat) + ';' }, [
+						timeSpan,
+						catSpan,
+						E('span', {}, [ msg ])
+					]));
+				}
 			}
 
 			replaceChildren(this.logNode, rows);

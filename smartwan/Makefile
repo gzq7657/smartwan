@@ -37,7 +37,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=smartwan
-PKG_VERSION:=1.0.7
+PKG_VERSION:=1.0.8
 PKG_RELEASE:=1
 
 PKG_LICENSE:=GPL-2.0
@@ -56,7 +56,7 @@ define Package/smartwan
   SUBMENU:=Routing and Redirection
   TITLE:=Multi-WAN load balancing and policy routing (nftables)
   URL:=https://github.com/smartwan/smartwan
-  DEPENDS:=+ip +nftables \
+  DEPENDS:=+ip +nftables +conntrack \
 	+ucode +ucode-mod-fs +ucode-mod-uci +ucode-mod-ubus \
 	+ucode-mod-uloop +ucode-mod-log \
 	+libubox +jshn +procd
@@ -117,6 +117,9 @@ define Package/smartwan/install
 	# ---- procd 服务 ----
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./files/etc/init.d/smartwan $(1)/etc/init.d/smartwan
+	# 配套服务：把 Open-Box 内核的「自动绑定出口网卡」关掉，
+	# 否则它的 SO_BINDTODEVICE 会绕过本插件的 ip rule（策略路由对代理出站失效）
+	$(INSTALL_BIN) ./files/etc/init.d/openbox-detach-iface $(1)/etc/init.d/openbox-detach-iface
 
 	# ---- hotplug：ifup/ifdown -> ubus notify（不动规则）----
 	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface
@@ -135,6 +138,7 @@ define Package/smartwan/install
 	$(INSTALL_BIN) ./files/usr/sbin/smartwan-geo $(1)/usr/sbin/smartwan-geo
 	$(INSTALL_BIN) ./files/usr/sbin/smartwan-update $(1)/usr/sbin/smartwan-update
 	$(INSTALL_BIN) ./files/usr/sbin/smartwan-deps $(1)/usr/sbin/smartwan-deps
+	$(INSTALL_BIN) ./files/usr/sbin/openbox-detach-iface $(1)/usr/sbin/openbox-detach-iface
 
 	# ---- 版本号（ubus version / 快照 meta.json 读取，格式 1.0.6-r1）----
 	$(INSTALL_DIR) $(1)/usr/share/smartwan

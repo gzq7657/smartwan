@@ -1,0 +1,150 @@
+#!/bin/sh
+# Open-Box 内核「出口绑定」自动矫正（配套 smartwan 的策略路由）
+#
+# 为什么需要它：
+#   Open-Box 的两个内核都会启用「自动检测出口网卡」并用 SO_BINDTODEVICE 把出站
+#   socket 绑死到该网卡，这个绑定**优先于所有 ip rule**，于是 smartwan 的
+#   「按域名/目标 IP 选线路」对代理出站完全失效。
+#     * sing-box : route.auto_detect_interface  (config.json)
+#     * mihomo   : tun.auto-detect-interface    (mihomo.yaml)
+#
+# 但 Open-Box 更新频繁、每次更新/保存/面板重启都会重新生成配置，把这个开关
+# 写回 true。所以这里做两件事：
+#   1) **盯进程**：发现内核 PID 变化（启动/重启/被更新拉起）就重新计时，
+#      等它 SETTLE 秒稳定后才动配置 —— 避免在更新或启动过程中把内核再重启一次，
+#      那会和面板的更新流程打架。
+#   2) **自愈**：稳定后发现开关又被写回 true，就改回 false 并重启内核。
+#
+# 状态写到 /var/run/openbox-detach-iface.state（JSON），供 UI/诊断读取：
+#   { kernel, pid, phase, settle_left, uptime, fixed, at }
+#   phase: no-kernel | settling | ok | fixing
+#
+# 开关：uci get smartwan.settings.openbox_detach_iface   （0 = 停用本服务）
+
+OB_CONFIG=/opt/open-box/etc/config.json
+OB_YAML=/opt/open-box/etc/mihomo.yaml
+STATE=/var/run/openbox-detach-iface.state
+DETACH_INTERVAL=15
+SETTLE=30
+
+last_pid=""
+last_pid_at=0
+fixed_total=0
+
+log() {
+	logger -t openbox-detach-iface "$@"
+}
+
+enabled() {
+	[ "$(uci -q get smartwan.settings.openbox_detach_iface)" = "0" ] && return 1
+	return 0
+}
+
+write_state() {
+	# $1=kernel $2=pid $3=phase
+	local now uptime left
+	now=$(date +%s)
+	uptime=0
+	left=0
+
+	if [ -n "$2" ] && [ "$last_pid_at" -gt 0 ]; then
+		uptime=$((now - last_pid_at))
+		left=$((SETTLE - uptime))
+		[ "$left" -lt 0 ] && left=0
+	fi
+
+	printf '{"kernel":"%s","pid":"%s","phase":"%s","uptime":%d,"settle_left":%d,"fixed":%d,"at":%d}\n' \
+		"$1" "$2" "$3" "$uptime" "$left" "$fixed_total" "$now" > "$STATE" 2>/dev/null
+}
+
+# 把一个文件里的开关改回 false；返回 0=改动了 1=没改动
+fix_one() {
+	local file="$1" key="$2"
+
+	[ -f "$file" ] || return 1
+
+	grep -qE "\"$key\"[[:space:]]*:[[:space:]]*true" "$file" 2>/dev/null || return 1
+
+	sed -i -E "s/(\"$key\"[[:space:]]*:[[:space:]]*)true/\1false/g" "$file" 2>/dev/null || return 1
+
+	grep -qE "\"$key\"[[:space:]]*:[[:space:]]*false" "$file" 2>/dev/null || return 1
+
+	return 0
+}
+
+running_kernel() {
+	if pidof sing-box >/dev/null 2>&1; then
+		echo "sing-box"
+	elif pidof mihomo >/dev/null 2>&1; then
+		echo "mihomo"
+	fi
+}
+
+running_pid() {
+	local p
+	p=$(pidof sing-box 2>/dev/null)
+	[ -n "$p" ] && { echo "$p"; return; }
+	p=$(pidof mihomo 2>/dev/null)
+	[ -n "$p" ] && echo "$p"
+}
+
+# 主循环
+while true; do
+	sleep "$DETACH_INTERVAL"
+
+	enabled || { write_state "" "" "disabled"; last_pid=""; continue; }
+
+	kernel=$(running_kernel)
+	pid=$(running_pid)
+
+	# 内核没在跑（面板更新中/未启动/已卸载）—— 只记状态，什么都不做
+	if [ -z "$pid" ]; then
+		if [ -n "$last_pid" ]; then
+			log "内核已停止（面板在更新或重启中？），等它重新起来"
+			last_pid=""
+			last_pid_at=0
+		fi
+		write_state "" "" "no-kernel"
+		continue
+	fi
+
+	# PID 变了 = 内核刚启动/重启/被更新拉起 —— 重新计时，等稳定
+	if [ "$pid" != "$last_pid" ]; then
+		last_pid="$pid"
+		last_pid_at=$(date +%s)
+		log "检测到 $kernel 启动或重启（PID $pid），等 $SETTLE 秒稳定后再检查配置"
+		write_state "$kernel" "$pid" "settling"
+		continue
+	fi
+
+	# 还在稳定期内 —— 不动手
+	now=$(date +%s)
+	if [ $((now - last_pid_at)) -lt "$SETTLE" ]; then
+		write_state "$kernel" "$pid" "settling"
+		continue
+	fi
+
+	# 稳定了，检查两个内核的配置
+	changed=""
+
+	if fix_one "$OB_CONFIG" "auto_detect_interface"; then
+		changed="$changed config.json:route.auto_detect_interface"
+	fi
+
+	if fix_one "$OB_YAML" "auto-detect-interface"; then
+		changed="$changed mihomo.yaml:tun.auto-detect-interface"
+	fi
+
+	if [ -n "$changed" ]; then
+		fixed_total=$((fixed_total + 1))
+		log "检测到 $kernel 的出口绑定被面板写回 true（$changed），已关闭并重启内核（累计第 $fixed_total 次）"
+		write_state "$kernel" "$pid" "fixing"
+		/etc/init.d/openbox restart >/dev/null 2>&1
+		# 重启后 PID 一定会变，下一轮会重新进入 settling
+		last_pid=""
+		last_pid_at=0
+		continue
+	fi
+
+	write_state "$kernel" "$pid" "ok"
+done

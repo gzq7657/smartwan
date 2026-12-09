@@ -10,6 +10,18 @@
 		}
 	},
 
+	"admin/network/smartwan/overview": {
+		"title": "概览",
+		"order": -1,
+		"action": {
+			"type": "view",
+			"path": "smartwan/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-smartwan" ]
+		}
+	},
+
 	"admin/network/smartwan/settings": {
 		"title": "全局设置",
 		"order": 0,
@@ -72,7 +84,7 @@
 
 	"admin/network/smartwan/log": {
 		"title": "运行日志",
-		"order": 5,
+		"order": 90,
 		"action": {
 			"type": "view",
 			"path": "smartwan/log"
@@ -107,7 +119,7 @@
 	},
 
 	"admin/network/smartwan/proxy": {
-		"title": "代理兼容",
+		"title": "兼容提醒",
 		"order": 8,
 		"action": {
 			"type": "view",

@@ -29,6 +29,23 @@ config settings 'settings'
 	option rule_priority '100'
 	# target=proxy 时给包打的 mark；0x0 = 不打 mark，交给代理插件自己的规则匹配
 	option proxy_mark '0x0'
+	# 代理内核的出站连接固定走哪条线路（线路逻辑名；留空 = 不干预，走主路由表）。
+	# 不改写代理的 reserved_marks，只额外加一条优先级更高的 ip rule，
+	# 让「代理服务器连接」也能用多线（否则它永远压在默认线路上）。
+	option proxy_line ''
+	# 代理出站 IPv6 固定走哪条线路（IPv6 线路名；留空 = 不干预）。
+	# v4/v6 常常挂在不同逻辑线路上（如 wan=移动V4、wan6=移动V6），所以分开指定。
+	option proxy_line6 ''
+	# 代理出站「按目标 IP 跟随策略路由」：为每条「目标地址明确、无源条件」的策略
+	# 生成 ip rule to <CIDR> lookup <线路表>，让多个代理服务器（节点）各走各的线路。
+	# 不改写 mark，优先级高于 proxy_line 与代理内核自己的规则。
+	option proxy_follow_policy '0'
+	# 自动矫正 Open-Box 内核的「出口网卡绑定」（1=启用，默认）。
+	#   sing-box: route.auto_detect_interface   mihomo: tun.auto-detect-interface
+	# 这两个开关会让代理出站用 SO_BINDTODEVICE 绑死网卡，优先于本插件的 ip rule，
+	# 使「按域名/目标 IP 选线路」对代理出站失效。服务每 15 秒检查一次，
+	# 被面板写回 true 时自动关掉并重启内核。没有装 Open-Box 时它什么都不做。
+	option openbox_detach_iface '1'
 	# 应用后 60 秒内若「原本至少一条在线，结果全部掉线」则自动回滚到上一个快照
 	option auto_rollback '1'
 	# 这些 mark 值是「别人的」（代理内核的），本插件绝不改写（见 design-v2 第 9 节）：
@@ -73,9 +90,9 @@ config interface 'wan1'
 	option family 'both'
 	option weight '1'
 	option standby '0'
-	list track '1.1.1.1'
-	list track '223.5.5.5'
-	option track_method 'icmp'
+	list track 'baidu.com'
+	list track '163.com'
+	option track_method 'tcp'
 	option track_port '443'
 	option interval '10'
 	option failure_interval '3'
@@ -101,9 +118,9 @@ config interface 'wan2'
 	option family 'both'
 	option weight '1'
 	option standby '0'
-	list track '1.1.1.1'
-	list track '223.5.5.5'
-	option track_method 'icmp'
+	list track 'baidu.com'
+	list track '163.com'
+	option track_method 'tcp'
 	option track_port '443'
 	option interval '10'
 	option failure_interval '3'

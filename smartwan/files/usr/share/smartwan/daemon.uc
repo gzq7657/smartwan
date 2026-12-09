@@ -101,6 +101,9 @@ let D = {
 	dns_timer: null,
 	last_dns_at: 0,
 	last_status_at: 0,
+	last_counters_at: 0,
+	proxy_route_seen: {},   // 按目标 IP 的代理出站规则：是否已记录过「开始有流量」
+	last_proxy_routes_at: 0,   // 按目标 IP 的代理出站规则：是否已记录过「开始有流量」
 	last_txn: null,        // 最近一次事务结果摘要（供 status/diag 参考）
 	watch: null,           // { timer, snapshot_id, pre_online, at }
 	rb_guard: false,       // 正在自动回滚（防止递归触发）
@@ -473,60 +476,653 @@ function d_policy_target_text(p) {
  * 「域名分流到底生效没有、实际走了哪条线」以前只能靠计数器数字猜，
  * 这里让它直接出现在 smartwan 日志里。
  */
-function d_counters_log_hits(out) {
-	let pols = [];
+/*
+ * 从连接跟踪回查「这条规则命中的实际会话」用的协议与端口。
+ *
+ * 规则本身可能没限制协议/端口（策略没填 → nft 里就是 any），这时只能看真实连接。
+ * 设备上不一定装了 conntrack-tools（真机就没有），所以直接读内核接口
+ * /proc/net/nf_conntrack，格式：
+ *   ipv4 2 tcp 6 431998 ESTABLISHED src=10.99.99.2 dst=154.26.212.127
+ *        sport=54321 dport=80 packets=2 bytes=120 src=... dst=... mark=65536 zone=0 use=2
+ *
+ * 第一个 dst=/dport= 就是原始方向的「目标地址/目标端口」。
+ * 有集合名时只认 dst 落在该集合里的会话，避免同一条线路上别的流量串进来。
+ * 任何异常都返回 null（只是少一行信息，不影响日志本身）。
+ */
+function d_ct_proto_port(mark, setname) {
+	if (type(mark) != 'int' || mark <= 0)
+		return null;
 
-	/*
-	 * 必须用「nft 实际渲染用的那份策略表」（含 geo_cn / geo_not_cn 这些内置兜底规则），
-	 * 否则内置兜底规则的命中永远不会被记录 —— 它的名字只出现在 nft 注释里，
-	 * 而 m.policies 只有用户策略，两边根本对不上。
-	 */
-	if (type(sw__nft_ctx_last) == 'object' && type(sw__nft_ctx_last["policies"]) == "array")
-		pols = sw__nft_ctx_last["policies"];
-	else {
-		let m = D.model;
+	let out = null;
 
-		if (m != null && type(m.policies) == "array")
-			pols = m.policies;
+	try { out = sw_run("cat /proc/net/nf_conntrack 2>/dev/null", 5); } catch (e) { return null; }
+
+	if (type(out) != 'object' || type(out["out"]) != 'string')
+		return null;
+
+	let want = "mark=" + mark;
+
+	/* 集合内地址（归一化后比较：内核里 IPv6 是补零写法，集合里是压缩写法） */
+	let addrs = {};
+	let want_filter = false;
+
+	if (type(setname) == 'string' && length(setname) > 0 && type(sw__nft_set_elements) == 'function') {
+		let el = [];
+
+		try { el = sw__nft_set_elements(setname); } catch (e) { el = []; }
+
+		if (type(el) == 'array' && length(el) > 0) {
+			want_filter = true;
+
+			for (let i = 0; i < length(el); i++) {
+				let nrm = null;
+
+				try { nrm = sw__norm_v6(el[i]); } catch (e) { nrm = null; }
+
+				addrs[(nrm != null) ? nrm : el[i]] = true;
+			}
+		}
 	}
+
+	let lines = split(out["out"], "\n");
+
+	for (let i = 0; i < length(lines); i++) {
+		let ln = sw__trim(lines[i]);
+
+		if (length(ln) == 0 || index(ln, want) < 0)
+			continue;
+
+		let toks = sw__split_ws(ln);
+
+		if (length(toks) < 4)
+			continue;
+
+		let proto = toks[2];
+
+		if (proto != "tcp" && proto != "udp" && proto != "icmp" && proto != "icmpv6")
+			continue;
+
+		let dst = null;
+		let dport = null;
+
+		for (let k = 0; k < length(toks); k++) {
+			let tk = toks[k];
+
+			if (substr(tk, 0, 4) == "dst=" && dst == null)
+				dst = substr(tk, 4);
+
+			if (substr(tk, 0, 6) == "dport=" && dport == null)
+				dport = substr(tk, 6);
+		}
+
+		if (want_filter) {
+			if (dst == null)
+				continue;
+
+			let nrm = null;
+
+			try { nrm = sw__norm_v6(dst); } catch (e) { nrm = null; }
+
+			if (addrs[(nrm != null) ? nrm : dst] != true)
+				continue;
+		}
+
+		if (proto == "icmp" || proto == "icmpv6")
+			return proto;
+
+		if (dport != null && length(dport) > 0)
+			return proto + ":" + dport;
+
+		return proto;
+	}
+
+	return null;
+}
+
+/* 输出一条命中日志（d_counters_tick / d_counters_log_hits 共用） */
+function d_counters_emit(d, delta) {
+	let p = null;
+
+	if (type(sw__nft_ctx_last) == 'object' && type(sw__nft_ctx_last["policies"]) == "array") {
+		let pols = sw__nft_ctx_last["policies"];
+
+		for (let i = 0; i < length(pols); i++)
+			if (type(pols[i]) == 'object' && pols[i]["name"] == d.name) {
+				p = pols[i];
+				break;
+			}
+	}
+
+	if (p == null && type(D.model) == 'object' && type(D.model.policies) == "array") {
+		let pols = D.model.policies;
+
+		for (let i = 0; i < length(pols); i++)
+			if (type(pols[i]) == 'object' && pols[i]["name"] == d.name) {
+				p = pols[i];
+				break;
+			}
+	}
+
+	let label = (type(p) == 'object' && type(p.label) == 'string' && length(p.label) > 0)
+	            ? p.label : d.name;
+	let target = (type(p) == 'object') ? d_policy_target_text(p) : '?';
+
+	/* 匹配目标：优先用逐域名规则里的具体域名 */
+	let what = d.match;
+
+	if (type(d.domain) == 'string' && length(d.domain) > 0)
+		what = d.domain;
+	else if (length(what) > 0 && substr(what, 0, 1) == '@' && type(p) == 'object') {
+		if (type(p.domain) == 'array' && length(p.domain) > 0)
+			what = join(',', p.domain);
+		else if (type(p.dst4) == 'array' && length(p.dst4) > 0)
+			what = join(',', p.dst4);
+		else if (type(p.dst6) == 'array' && length(p.dst6) > 0)
+			what = join(',', p.dst6);
+		else if (type(p.match_geo) == 'string' && length(p.match_geo) > 0)
+			what = '运营商:' + p.match_geo;
+	}
+
+	if (length(what) == 0)
+		what = '所有流量';
+
+	let pp = '';
+
+	if (length(d.proto) > 0) {
+		pp = d.proto;
+
+		if (length(d.dport) > 0)
+			pp = pp + ':' + d.dport;
+	}
+	else if (length(d.dport) > 0) {
+		pp = 'port:' + d.dport;
+	}
+
+	/* 规则没限制协议/端口时（策略里没填 → nft 里就是 any），
+	   从 conntrack 里取这条规则实际命中的会话的协议与端口 */
+	if (length(pp) == 0) {
+		let ct = null;
+
+		try { ct = d_ct_proto_port(d.mark, d.setname); } catch (e) { ct = null; }
+
+		if (type(ct) == 'string' && length(ct) > 0)
+			pp = ct;
+	}
+
+	if (length(pp) == 0)
+		pp = 'any';
+
+	let fam_tag = (length(d.family) > 0) ? ' ' + d.family : '';
+
+	d_logc("policy", 'info', sprintf('策略命中：%s%s %s → %s [%s] → %s，+%d 包，累计 %d',
+	                      what, fam_tag, pp, label, d.name, target, delta, d.packets));
+}
+
+/*
+ * Open-Box 内核进程与「出口绑定」自愈服务的状态（供「兼容提醒」页显示）。
+ *
+ * Open-Box 更新频繁，每次更新都会重启内核并重新生成配置（把 auto_detect_interface
+ * 写回 true）。自愈服务 openbox-detach-iface 会盯 PID、等稳定、再修正，
+ * 这里把它的状态暴露出来，让用户能一眼看到「现在是谁在跑、稳不稳、修过几次」。
+ */
+function d_openbox_proc() {
+	let out = {
+		kernel: null, pid: null, phase: null,
+		uptime: null, settle_left: null, fixed: null, at: null,
+		service: false, enabled: true
+	};
+
+	/* 自愈服务写的状态文件 */
+	let st = null;
+
+	try { st = sw_read_json("/var/run/openbox-detach-iface.state"); } catch (e) { st = null; }
+
+	if (type(st) == "object") {
+		if (type(st["kernel"]) == "string" && length(st["kernel"]) > 0)
+			out["kernel"] = st["kernel"];
+
+		if (type(st["pid"]) == "string" && length(st["pid"]) > 0)
+			out["pid"] = st["pid"];
+
+		if (type(st["phase"]) == "string")
+			out["phase"] = st["phase"];
+
+		out["uptime"] = (type(st["uptime"]) == "int") ? st["uptime"] : null;
+		out["settle_left"] = (type(st["settle_left"]) == "int") ? st["settle_left"] : null;
+		out["fixed"] = (type(st["fixed"]) == "int") ? st["fixed"] : null;
+		out["at"] = (type(st["at"]) == "int") ? st["at"] : null;
+	}
+
+	/* 服务本身是否在跑（procd 管理的实例） */
+	let r = null;
+
+	try { r = sw_run("/bin/sh -c 'pidof openbox-detach-iface >/dev/null 2>&1 && echo yes'", 5); } catch (e) { r = null; }
+
+	out["service"] = (type(r) == "object" && type(r["out"]) == "string" && index(r["out"], "yes") >= 0);
+
+	if (type(D.model) == "object" && type(D.model.settings) == "object")
+		out["enabled"] = (D.model.settings["openbox_detach_iface"] != false);
+
+	return out;
+}
+
+/*
+ * 代理出站选路明细（用 conntrack 拿「实际」走了哪条线）。
+ *
+ * 为什么需要它：本插件只生成 ip rule，而内核路由层没有计数器 —— 从 nft/ip 侧
+ * 看不到「这条规则到底有没有被用」。但装了 conntrack-tools 之后，可以反过来看：
+ * 抓 reserved_marks 的那些会话，按目标地址聚合，**源地址就说明实际从哪条线出去的**
+ * （PPPoE 每条线路有独立源地址），再和配置上「应该走哪条」对照：
+ *
+ *   * 一致  → 策略生效
+ *   * 不一致 → 被 SO_BINDTODEVICE（内核出口网卡绑定）之类绕过了，需要处理
+ *
+ * 返回 [ {
+ *   dst, fam, proto, dport,
+ *   sessions,                       // 该目标的活跃会话数
+ *   actual: [ { src, line, label, dev, sessions, protos } ],
+ *   planned: { table, line, label, dev, prio } | null,
+ *   match: true | false | null      // null = 该目标没有对应策略（走 proxy_line 兜底）
+ * } ]
+ */
+function d_proxy_routes() {
+	let out = [];
+	let st = null;
+
+	try { st = sw_read_json(sw_state_dir() + "/applied.json"); } catch (e) { st = null; }
+
+	if (type(st) != "object")
+		return out;
+
+	/* ---- ① 源地址 → 线路映射（PPPoE 每线一个源地址，可据此反推出口） ---- */
+	let bysrc = {};
+	let tablemap = {};
+
+	if (type(st["ifaces"]) == "object") {
+		for (let nm in st["ifaces"]) {
+			let r = st["ifaces"][nm];
+
+			if (type(r) != "object")
+				continue;
+
+			let t = int(r["table"]);
+			let mdl = (type(D.model) == "object" && type(D.model.byName) == "object")
+			          ? D.model.byName[nm] : null;
+			let label = (type(mdl) == "object" && type(mdl.label) == "string" && length(mdl.label) > 0)
+			            ? mdl.label : nm;
+			let dev = null;
+			let src4 = null;
+			let src6 = null;
+
+			if (type(r["v4"]) == "object") {
+				dev = r["v4"]["dev"];
+				src4 = r["v4"]["src"];
+			}
+
+			if (type(r["v6"]) == "object") {
+				if (dev == null)
+					dev = r["v6"]["dev"];
+				src6 = r["v6"]["src"];
+			}
+
+			let rec = { line: nm, label: label, dev: dev, table: t };
+
+			if (type(src4) == "string" && length(src4) > 0)
+				bysrc[src4] = rec;
+
+			if (type(src6) == "string" && length(src6) > 0)
+				bysrc[src6] = rec;
+
+			if (t > 0)
+				tablemap["" + t] = rec;
+		}
+	}
+
+	/* ---- ② 抓 reserved_marks 的会话（conntrack-tools 没装就退化为「只显示配置」） ---- */
+	let rmarks = [];
+
+	if (type(D.model) == "object" && type(D.model.settings) == "object"
+	    && type(D.model.settings.reserved_marks) == "array")
+		rmarks = D.model.settings.reserved_marks;
+
+	let have_ct = false;
+	let bydst = {};
+	let ct_bins = [ "/usr/sbin/conntrack", "/sbin/conntrack", "/usr/bin/conntrack", "conntrack" ];
+
+	for (let mi = 0; mi < length(rmarks); mi++) {
+		let mk = sw_hexstr(sw_hex(rmarks[mi]));
+		let r = null;
+
+		/*
+		 * 必须用绝对路径：smartwand 由 procd 拉起，PATH 不一定含 /usr/sbin，
+		 * 用裸命令名会 code=127（真机踩过：明细一直「无流量」）。
+		 * 依次尝试常见安装位置，第一个能跑通的就用它。
+		 */
+		for (let bi = 0; bi < length(ct_bins) && r == null; bi++) {
+			let one = null;
+
+			try { one = sw_run(ct_bins[bi] + " -L -m " + mk, 8); } catch (e) { one = null; }
+
+			if (type(one) == "object" && type(one["code"]) == "int" && one["code"] == 0
+			    && type(one["out"]) == "string")
+				r = one;
+		}
+
+		if (type(r) != "object" || type(r["out"]) != "string")
+			continue;
+
+		have_ct = true;
+
+		let lines = split(r["out"], "\n");
+
+		for (let i = 0; i < length(lines); i++) {
+			let ln = sw__trim(lines[i]);
+
+			if (length(ln) == 0)
+				continue;
+
+			let toks = sw__split_ws(ln);
+
+			if (length(toks) < 4)
+				continue;
+
+			let proto = toks[0];
+
+			if (proto != "tcp" && proto != "udp")
+				continue;
+
+			let src = null;
+			let dst = null;
+			let dport = null;
+
+			for (let k = 0; k < length(toks); k++) {
+				let tk = toks[k];
+
+				if (substr(tk, 0, 4) == "src=" && src == null)
+					src = substr(tk, 4);
+				else if (substr(tk, 0, 4) == "dst=" && dst == null)
+					dst = substr(tk, 4);
+				else if (substr(tk, 0, 6) == "dport=" && dport == null)
+					dport = substr(tk, 6);
+			}
+
+			if (dst == null)
+				continue;
+
+			/*
+			 * 只要公网目标：代理内核连代理服务器才有意义。
+			 * 它处理 LAN 互访 / 本机回环 / 组播 / ULA 时也会打同样的 mark，
+			 * 那些不是「代理出站」，混进来会把明细刷得没法看。
+			 */
+			let pub = false;
+
+			try { pub = (sw__is_public_ip(dst) == true); } catch (e) { pub = false; }
+
+			if (pub != true)
+				continue;
+
+			let nrm = null;
+
+			try { nrm = sw__norm_v6(dst); } catch (e) { nrm = null; }
+
+			let key = (nrm != null) ? nrm : dst;
+			let e = bydst[key];
+
+			if (type(e) != "object") {
+				/* 判定地址族：含冒号就是 IPv6 */
+				let fam = (index(dst, ":") >= 0) ? "IPv6" : "IPv4";
+
+				e = { dst: dst, fam: fam, protos: {}, actual: {}, sessions: 0, dport: null };
+				bydst[key] = e;
+			}
+
+			e["sessions"] = int(e["sessions"]) + 1;
+
+			let pp = proto + ((dport != null && length(dport) > 0) ? ":" + dport : "");
+
+			e["protos"][pp] = ((type(e["protos"][pp]) == "int") ? e["protos"][pp] : 0) + 1;
+
+			if (dport != null && length(dport) > 0 && e["dport"] == null)
+				e["dport"] = dport;
+
+			/* 源地址 → 哪条线 */
+			let skey = (type(src) == "string") ? src : "";
+
+			e["actual"][skey] = ((type(e["actual"][skey]) == "int") ? e["actual"][skey] : 0) + 1;
+		}
+	}
+
+	/* ---- ③ 配置期望：policy_rules（按目标 IP）与 proxy_rules（按 mark 兜底） ---- */
+	let planner = {};
+	let rules = (type(st["policy_rules"]) == "array") ? st["policy_rules"] : [];
+
+	for (let i = 0; i < length(rules); i++) {
+		let r = rules[i];
+
+		if (type(r) != "object" || type(r["dst"]) != "string")
+			continue;
+
+		let pnrm = null;
+
+		try { pnrm = sw__parse_cidr(r["dst"]); } catch (e) { pnrm = null; }
+
+		let t = int(r["table"]);
+		let inf = tablemap["" + t];
+
+		planner[r["dst"]] = {
+			table: t,
+			line: (type(inf) == "object") ? inf["line"] : null,
+			label: (type(inf) == "object") ? inf["label"] : null,
+			dev: (type(inf) == "object") ? inf["dev"] : null,
+			prio: int(r["prio"])
+		};
+
+		/* 用 CIDR 里的地址也建一份索引，方便按会话里的裸 IP 命中 */
+		if (type(pnrm) == "object" && type(pnrm["addr"]) == "string")
+			planner[pnrm["addr"]] = planner[r["dst"]];
+	}
+
+	/* ---- ④ 组装明细 ---- */
+	for (let key in bydst) {
+		let e = bydst[key];
+		let planned = null;
+
+		/* 先按裸地址找，再按 /32、/128 形式找 */
+		planned = planner[e["dst"]];
+
+		if (type(planned) != "object")
+			planned = planner[e["dst"] + ((e["fam"] == "IPv6") ? "/128" : "/32")];
+
+		let act = [];
+		let match = null;
+		let n_ok = 0;
+		let n_bad = 0;
+
+		for (let src in e["actual"]) {
+			let inf = bysrc[src];
+			let n = int(e["actual"][src]);
+
+			sw__push(act, {
+				src: src,
+				line: (type(inf) == "object") ? inf["line"] : null,
+				label: (type(inf) == "object") ? inf["label"] : null,
+				dev: (type(inf) == "object") ? inf["dev"] : null,
+				sessions: n
+			});
+
+			if (type(planned) == "object") {
+				if (type(inf) == "object" && inf["line"] == planned["line"])
+					n_ok = n_ok + n;
+				else
+					n_bad = n_bad + n;
+			}
+		}
+
+		if (type(planned) == "object")
+			match = (n_bad == 0 && n_ok > 0);
+
+		sw__push(out, {
+			dst: e["dst"],
+			fam: e["fam"],
+			protos: e["protos"],
+			sessions: int(e["sessions"]),
+			actual: act,
+			planned: planned,
+			match: match,
+			live: have_ct
+		});
+	}
+
+	/* ---- ⑤ 配置里有、但当前没有会话的目标也列出来（方便确认规则已就位） ---- */
+	for (let dst in planner) {
+		let found = false;
+
+		for (let i = 0; i < length(out); i++)
+			if (out[i]["dst"] == dst || out[i]["dst"] + ((out[i]["fam"] == "IPv6") ? "/128" : "/32") == dst)
+				found = true;
+
+		if (found)
+			continue;
+
+		/* 只列 CIDR 形式的（裸地址索引是别名，避免重复） */
+		if (index(dst, "/") < 0)
+			continue;
+
+		let pnrm = null;
+
+		try { pnrm = sw__parse_cidr(dst); } catch (e) { pnrm = null; }
+
+		sw__push(out, {
+			dst: dst,
+			fam: (type(pnrm) == "object" && pnrm["family"] == "v6") ? "IPv6" : "IPv4",
+			protos: {},
+			sessions: 0,
+			actual: [],
+			planned: planner[dst],
+			match: null,
+			live: have_ct
+		});
+	}
+
+	return out;
+}
+
+/*
+ * 代理出站「按目标 IP 选路」的生效提示。
+ *
+ * ip rule 在内核路由层执行，没有计数器 —— 看不到类似 nft 那样的「命中 N 个包」。
+ * 这里退一步：从 conntrack 统计每个目标地址的活跃会话数，**每个目标第一次出现流量时**
+ * 记一条 notice，之后只在数量从 0 变正时再记（不刷屏）。
+ */
+function d_proxy_routes_tick() {
+	let list = [];
+
+	try { list = d_proxy_routes(); } catch (e) { list = []; }
+
+	if (length(list) == 0)
+		return;
 
 	let now = time();
 
-	for (let i = 0; i < length(pols); i++) {
-		let p = pols[i];
+	for (let i = 0; i < length(list); i++) {
+		let r = list[i];
+		let n = int(r.sessions);
 
-		if (type(p) != 'object' || type(p.name) != 'string') continue;
+		if (n <= 0)
+			continue;
 
-		let cur = out[p.name];
+		let key = r.dst;
+		let prev = (type(D.proxy_route_seen[key]) == "int") ? D.proxy_route_seen[key] : 0;
 
-		if (type(cur) != 'int' && type(cur) != 'double') continue;
+		D.proxy_route_seen[key] = n;
 
-		let old = D.counter_prev[p.name];
+		/* 实际走出接口（源地址反推） */
+		let act = [];
+		let ok_n = 0;
+		let bad_n = 0;
+
+		for (let j = 0; j < length(r.actual); j++) {
+			let a = r.actual[j];
+			let nm = (type(a.label) == "string" && length(a.label) > 0) ? a.label
+			         : ((type(a.line) == "string") ? a.line : a.src);
+
+			sw__push(act, nm + " ×" + int(a.sessions));
+
+			if (type(r.planned) == "object") {
+				if (type(a.line) == "string" && a.line == r.planned.line)
+					ok_n = ok_n + int(a.sessions);
+				else
+					bad_n = bad_n + int(a.sessions);
+			}
+		}
+
+		let plan_txt = "兜底（proxy_line / 主路由）";
+
+		if (type(r.planned) == "object") {
+			plan_txt = ((type(r.planned.label) == "string" && length(r.planned.label) > 0)
+			            ? r.planned.label : ("" + r.planned.line))
+			           + "（table " + r.planned.table + "，priority " + r.planned.prio + "）";
+		}
+
+		/*
+		 * 首次有流量 → 记一条。只记「有对应策略」或「会话数 ≥ 2」的目标：
+		 * 代理内核会临时连很多一次性地址（测速/订阅/探活），全记会刷屏。
+		 */
+		if (prev == 0 && (type(r.planned) == "object" || n >= 2)) {
+			d_logc("policy", 'notice', sprintf('代理出站选路：%s 开始有流量，实际走 %s；策略指定 %s，%d 条活跃会话',
+			                      r.dst, join(" + ", act), plan_txt, n));
+		}
+
+		/* 实际与策略不一致 → 报警（同目标 60 秒最多一条） */
+		if (type(r.planned) == "object" && bad_n > 0) {
+			let lk = "mismatch|" + r.dst;
+			let last = D.counter_logged[lk];
+
+			if (type(last) != "int" || (now - last) >= 60) {
+				D.counter_logged[lk] = now;
+
+				d_logc("policy", 'warn', sprintf('代理出站与策略不一致：%s 实际走 %s，但策略要求 %s —— 通常是代理内核的出口网卡绑定（SO_BINDTODEVICE）绕过了 ip rule；可开启「关闭内核的出口网卡绑定」',
+				                      r.dst, join(" + ", act), plan_txt));
+			}
+		}
+	}
+}
+
+/*
+ * 心跳专用：读 nft 计数器并记命中日志。
+ * 与 d_counters() 解耦 —— 后者有 2 秒缓存早退（供 ubus status 高频调用），
+ * 若共用会导致心跳 tick 被早退掉、日志时有时无。
+ */
+function d_counters_tick() {
+	let detail = [];
+
+	try { detail = sw_nft_counters_detail(); } catch (e) { detail = []; }
+
+	let now = time();
+
+	for (let i = 0; i < length(detail); i++) {
+		let d = detail[i];
+		let key = d.name + '|' + ((type(d.domain) == 'string') ? d.domain : '')
+		          + '|' + d.family + '|' + d.proto + '|' + d.dport + '|' + d.match;
+		let old = D.counter_prev[key];
 
 		if (type(old) != 'int' && type(old) != 'double') old = 0;
 
-		let delta = cur - old;
+		let delta = d.packets - old;
 
-		if (delta <= 0) continue;
+		D.counter_prev[key] = d.packets;
 
-		let last = D.counter_logged[p.name];
+		if (delta <= 0)
+			continue;
 
-		if (type(last) == 'int' && (now - last) < 60) continue;
+		let last = D.counter_logged[key];
 
-		D.counter_logged[p.name] = now;
+		if (type(last) == 'int' && (now - last) < 10)
+			continue;
 
-		let extra = '';
+		D.counter_logged[key] = now;
 
-		if (type(p.domain) == 'array' && length(p.domain) > 0) {
-			let sn = sw__nft_setbase(p.name);
-			let el = sw__nft_set_elements(sn + '_v4');
-			let el6 = sw__nft_set_elements(sn + '_v6');
-			extra = sprintf('（域名策略，集合内 v4=%d/v6=%d 个地址）',
-			                length(el), length(el6));
-		}
-
-		d_logc("policy", 'info', sprintf('策略 %s 命中 %d 个包 → %s%s，累计 %d',
-		                      p.name, delta, d_policy_target_text(p), extra, cur));
+		d_counters_emit(d, delta);
 	}
 }
 
@@ -535,7 +1131,7 @@ function d_counters_log_hits(out) {
 // 聚合出一份线路级合计；与策略名同名的键不覆盖（策略名优先）。
 function d_counters() {
 	let now = sw_mono();
-	if (D.counters != null && (now - D.counters_at) < 3) return D.counters;
+	if (D.counters != null && (now - D.counters_at) < 2000) return D.counters;
 
 	let raw = {};
 	try {
@@ -577,9 +1173,6 @@ function d_counters() {
 
 	D.counters = out;
 	D.counters_at = now;
-
-	d_counters_log_hits(out);
-	D.counter_prev = out;
 
 	return out;
 }
@@ -1623,6 +2216,14 @@ function swd_method_status(req, msg) {
 		ifaces: ifaces,
 		balance: d_balance_info(m, snap, scheduled),
 		counters: d_counters(),
+		/* 代理出站选路明细：目标地址 → 线路/接口/活跃会话（ip rule 无计数器，用 conntrack 旁证） */
+		/* Open-Box 内核进程 + 出口绑定自愈服务状态 */
+		openbox_proc: (function() {
+			try { return d_openbox_proc(); } catch (e) { return null; }
+		})(),
+		proxy_routes: (function() {
+			try { return d_proxy_routes(); } catch (e) { return []; }
+		})(),
 		conns: {
 			total: (type(snap) == 'object' && snap.conns_total != null) ? snap.conns_total : null,
 			available: (type(snap) == 'object' && snap.conns_available == true)
@@ -2047,6 +2648,14 @@ const D_DEPS = [
 	{ name: 'ucode-mod-ubus',  kind: 'mod', mod: 'ubus',  pkgs: [ 'ucode-mod-ubus' ] },
 	{ name: 'ucode-mod-uloop', kind: 'mod', mod: 'uloop', pkgs: [ 'ucode-mod-uloop' ] },
 	{ name: 'ucode-mod-log',   kind: 'mod', mod: 'log',   pkgs: [ 'ucode-mod-log' ] },
+	/*
+	 * conntrack（命令包）：按 mark 清会话，以及「代理出站选路明细」里
+	 * 用会话的源地址反查实际走了哪条线路，都要它。
+	 * 25.12 与 Kwrt 的包名是 conntrack；早期固件叫 conntrack-tools，两个都列进候选。
+	 * 缺它不影响数据面，相关功能会自动降级。
+	 */
+	{ name: 'conntrack',       kind: 'bin', cmd: 'conntrack',
+	  pkgs: [ 'conntrack', 'conntrack-tools' ] },
 	/* wget 的实际包名在多数固件上是 wget-ssl / wget-nossl，裸 wget 只是 provides */
 	{ name: '下载工具',         kind: 'any', cmds: [ 'curl', 'wget' ],
 	  pkgs: [ 'curl', 'wget-ssl', 'wget-nossl', 'wget' ] }
@@ -2640,9 +3249,22 @@ function d_heartbeat() {
 	let now = sw_mono();
 
 	/* 自建解析：每 30 秒探一次，是否真的解析由 settings.dns.refresh 决定 */
-	if ((now - D.last_dns_at) >= 30000) {
+	/* 注意 sw_mono() 返回的是**秒**（clock(true)[0]），不是毫秒 */
+	if ((now - D.last_dns_at) >= 30) {
 		D.last_dns_at = now;
 		d_try2(d_dns_tick, null, false, 'dns-tick');
+	}
+
+	/* 代理出站按目标 IP 选路：每 30 秒扫一次 conntrack，首次有流量时记一条 */
+	if ((now - D.last_proxy_routes_at) >= 30) {
+		D.last_proxy_routes_at = now;
+		d_try2(d_proxy_routes_tick, null, null, 'proxy-routes-tick');
+	}
+
+	/* 策略命中：每 3 秒读一次 nft 计数器并记日志（实时性） */
+	if ((now - D.last_counters_at) >= 3) {
+		D.last_counters_at = now;
+		d_try2(d_counters_tick, null, null, 'counters-tick');
 	}
 
 	if (D.dirty || (now - D.last_status_at) >= D_STATUS_EVERY) {

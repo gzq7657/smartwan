@@ -10,15 +10,36 @@
  * 提交 smartwan 配置。
  *
  * 不用 uci.apply()：它内部调 callApply(timeout, true)（rollback=true），
- * rpcd 在 savedir 状态不一致时会返回 ubus code 6 (PERMISSION_DENIED)，
- * 表现为「调整顺序失败 / 保存或应用失败：没有权限」。
- * 改用 uci.commit('smartwan')：只写 /etc/config/smartwan，不触发 rollback
- * 快照机制，也不需要 confirm；后续由 callReconfigure() 让守护进程重新下发。
+ * rpcd 在 savedir 状态不一致时会返回 ubus code 6 (PERMISSION_DENIED)。
+ * 也不用 uci.commit()：LuCI 的 uci.js 没有暴露这个方法。
+ * 改用 rpc.declare 直接调 ubus uci.commit，只写 /etc/config/smartwan，
+ * 不触发 rollback 快照机制；后续由 callReconfigure() 让守护进程重新下发。
  */
+var callCommit = rpc.declare({
+	object: 'uci',
+	method: 'commit',
+	params: [ 'config' ]
+});
+
 function safeApply() {
 	return uci.changes().then(function(changes) {
 		var dirty = changes && changes.smartwan && changes.smartwan.length;
-		return dirty ? uci.commit('smartwan') : true;
+
+		if (!dirty)
+			return true;
+
+		return callCommit('smartwan').then(function() {
+			/* commit 只写了服务端 /etc/config/smartwan，
+			 * 客户端 uci.js 的内存状态还留着旧 changes → 右上角一直显示「N 个未保存」。
+			 * unload + load 让客户端重新从服务端拉取已提交的干净状态。 */
+			uci.unload('smartwan');
+			return uci.load('smartwan');
+		}).then(function() {
+			/* LuCI 的 ui.changes 单例通过 'uci-applied' 事件清零指示器。
+			 * 正常流程里 uci.apply() → confirm 成功后会 dispatch 此事件；
+			 * 我们绕过了 apply/confirm，必须手动触发。 */
+			document.dispatchEvent(new CustomEvent('uci-applied'));
+		});
 	});
 }
 
@@ -381,6 +402,9 @@ return view.extend({
 				uci.add('smartwan', 'interface', name);
 				uci.set('smartwan', name, 'enabled', '1');
 				uci.set('smartwan', name, 'network', network);
+				uci.set('smartwan', name, 'track_method', 'tcp');
+				uci.set('smartwan', name, 'track_port', '443');
+				uci.set('smartwan', name, 'track', ['baidu.com', '163.com']);
 
 				ui.hideModal();
 
@@ -550,15 +574,15 @@ return view.extend({
 
 		o = s.option(form.DynamicList, 'track', _('探测目标'));
 		o.modalonly = true;
-		o.placeholder = '1.1.1.1';
-		o.description = _('可填 IP 或域名，留空表示不探测（视为常在线）');
+		o.placeholder = 'baidu.com';
+		o.description = _('可填 IP 或域名，留空表示不探测（视为常在线）。域名探测目标会自动加入自建解析列表');
 
 		o = s.option(form.ListValue, 'track_method', _('探测方式'));
 		o.modalonly = true;
+		o.value('tcp', _('TCP 连接（推荐）'));
 		o.value('icmp', _('ICMP（ping）'));
-		o.value('tcp', _('TCP 连接'));
 		o.value('dns', _('DNS 查询'));
-		o.default = 'icmp';
+		o.default = 'tcp';
 		o.rmempty = false;
 
 		o = s.option(form.Value, 'track_port', _('探测端口'));
@@ -862,6 +886,9 @@ return view.extend({
 				uci.set('smartwan', name, 'family', 'both');
 				uci.set('smartwan', name, 'weight', '1');
 				uci.set('smartwan', name, 'operator', 'auto');
+				uci.set('smartwan', name, 'track_method', 'tcp');
+				uci.set('smartwan', name, 'track_port', '443');
+				uci.set('smartwan', name, 'track', ['baidu.com', '163.com']);
 
 				if (iface.label)
 					uci.set('smartwan', name, 'label', iface.label);

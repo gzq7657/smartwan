@@ -1376,8 +1376,8 @@ msgid "重新审计"
 msgstr "重新审计"
 
 #: htdocs/luci-static/resources/view/smartwan/proxy.js:183
-msgid "代理兼容"
-msgstr "代理兼容"
+msgid "兼容提醒"
+msgstr "兼容提醒"
 
 #: htdocs/luci-static/resources/view/smartwan/proxy.js:206
 msgid "共存设置"
@@ -1820,8 +1820,8 @@ msgid "来源"
 msgstr "来源"
 
 #: htdocs/luci-static/resources/view/smartwan/proxy.js:234
-msgid "smartwan 与 OpenClash / OpenBox / sing-box / PassWall 共存时，必须避免改动对方已经打过 mark 的流量。这里显示审计结果，并提供几个影响共存的关键开关（含下发失败自动回滚）。"
-msgstr "smartwan 与 OpenClash / OpenBox / sing-box / PassWall 共存时，必须避免改动对方已经打过 mark 的流量。这里显示审计结果，并提供几个影响共存的关键开关（含下发失败自动回滚）。"
+msgid "smartwan 与 OpenClash / OpenBox / sing-box / PassWall 共存时，必须避免改动对方已经打过 mark 的流量。本页只做只读审计与 Open-Box 专项检测；影响共存的关键开关（尊重外部 mark、工作模式、代理 mark、保留 mark、FakeIP、代理出站选路等）已移到「策略路由」页的「代理兼容设置」里。"
+msgstr "smartwan 与 OpenClash / OpenBox / sing-box / PassWall 共存时，必须避免改动对方已经打过 mark 的流量。本页只做只读审计与 Open-Box 专项检测；影响共存的关键开关（尊重外部 mark、工作模式、代理 mark、保留 mark、FakeIP、代理出站选路等）已移到「策略路由」页的「代理兼容设置」里。"
 
 #: htdocs/luci-static/resources/view/smartwan/geo.js:369
 msgid "GEO 数据正在后台更新（完成后自动重新下发），下面的条数会在完成后刷新。"
@@ -1844,8 +1844,8 @@ msgid "未知原因"
 msgstr "未知原因"
 
 #: htdocs/luci-static/resources/view/smartwan/split.js:319
-msgid "注意：当「代理兼容」页把 settings.mode 设为 failover（只做故障切换）时，operator 模式不生效。"
-msgstr "注意：当「代理兼容」页把 settings.mode 设为 failover（只做故障切换）时，operator 模式不生效。"
+msgid "注意：当「策略路由」页的「代理兼容设置」把 settings.mode 设为 failover（只做故障切换）时，operator 模式不生效。"
+msgstr "注意：当「策略路由」页的「代理兼容设置」把 settings.mode 设为 failover（只做故障切换）时，operator 模式不生效。"
 
 #: htdocs/luci-static/resources/view/smartwan/proxy.js:314
 msgid "保留 mark（绝不改写）"
@@ -2443,4 +2443,240 @@ msgstr "IPv4 线路走本线路实测 myip.ipip.net，IPv6 线路查 GEO 库；�
 #: htdocs/luci-static/resources/view/smartwan/interfaces.js
 msgid "（实测出口）"
 msgstr "（实测出口）"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "目的运营商"
+msgstr "目的运营商"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "国内（中国）"
+msgstr "国内（中国）"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "非国内"
+msgstr "非国内"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "按 GEO 库匹配目的地址所属运营商；需要 GEO 数据已就绪。选「电信」则目的地址属于电信 CIDR 时命中本规则"
+msgstr "按 GEO 库匹配目的地址所属运营商；需要 GEO 数据已就绪。选「电信」则目的地址属于电信 CIDR 时命中本规则"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "国内"
+msgstr "国内"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "IPv4 + IPv6"
+msgstr "IPv4 + IPv6"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "限制本规则只匹配指定地址族的流量；默认双栈都匹配"
+msgstr "限制本规则只匹配指定地址族的流量；默认双栈都匹配"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "规则按优先级升序匹配，命中即停止。数值越小越先匹配；修改优先级后点「保存并应用」即可生效。页面下方的「代理兼容设置」是原「代理兼容」页的共存开关（尊重外部 mark、工作模式、保留 mark、代理出站选路等）。"
+msgstr "规则按优先级升序匹配，命中即停止。数值越小越先匹配；修改优先级后点「保存并应用」即可生效。页面下方的「代理兼容设置」是原「代理兼容」页的共存开关（尊重外部 mark、工作模式、保留 mark、代理出站选路等）。"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "点击「More…」编辑该策略的全部匹配条件。表格已按优先级自动排序。"
+msgstr "点击「More…」编辑该策略的全部匹配条件。表格已按优先级自动排序。"
+
+#: htdocs/luci-static/resources/view/smartwan/interfaces.js
+msgid "可填 IP 或域名，留空表示不探测（视为常在线）。域名探测目标会自动加入自建解析列表"
+msgstr "可填 IP 或域名，留空表示不探测（视为常在线）。域名探测目标会自动加入自建解析列表"
+
+#: htdocs/luci-static/resources/view/smartwan/interfaces.js
+msgid "TCP 连接（推荐）"
+msgstr "TCP 连接（推荐）"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "代理出站固定走线路"
+msgstr "代理出站固定走线路"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "代理内核（Open-Box / mihomo）的出站连接默认只走主路由表 —— 多线环境下代理服务器的连接会一直压在那条默认线路上。选一条线路可以让它们固定从该线路出去；不改变代理的保留 mark，只额外加一条优先级更高的 ip rule，代理自身的路由与回环保护逻辑不受影响。"
+msgstr "代理内核（Open-Box / mihomo）的出站连接默认只走主路由表 —— 多线环境下代理服务器的连接会一直压在那条默认线路上。选一条线路可以让它们固定从该线路出去；不改变代理的保留 mark，只额外加一条优先级更高的 ip rule，代理自身的路由与回环保护逻辑不受影响。"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "不干预（走主路由表）"
+msgstr "不干预（走主路由表）"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "代理出站固定走线路（IPv6）"
+msgstr "代理出站固定走线路（IPv6）"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "代理内核的 IPv6 出站连接固定走哪条 IPv6 线路。PPPoE 双栈的 v4/v6 常常挂在不同逻辑线路上（例如 wan=移动V4、wan6=移动V6），所以与上一项分开指定；同样只加 ip -6 rule，不改写代理的 mark。"
+msgstr "代理内核的 IPv6 出站连接固定走哪条 IPv6 线路。PPPoE 双栈的 v4/v6 常常挂在不同逻辑线路上（例如 wan=移动V4、wan6=移动V6），所以与上一项分开指定；同样只加 ip -6 rule，不改写代理的 mark。"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "代理出站跟随策略路由（按目标 IP 选线）"
+msgstr "代理出站跟随策略路由（按目标 IP 选线）"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "多个代理服务器（节点）需要各走各的线路时开启：本插件会为每条「目的地址明确、且没有源地址/MAC/源接口条件」的策略生成一条 ip rule，把访问该目标的流量（包括代理内核的出站）导向策略指定的线路。不改写代理的保留 mark，只按目标地址选路由表。上方的「代理出站固定走线路」作为兜底，本项优先级更高。"
+msgstr "多个代理服务器（节点）需要各走各的线路时开启：本插件会为每条「目的地址明确、且没有源地址/MAC/源接口条件」的策略生成一条 ip rule，把访问该目标的流量（包括代理内核的出站）导向策略指定的线路。不改写代理的保留 mark，只按目标地址选路由表。上方的「代理出站固定走线路」作为兜底，本项优先级更高。"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "关闭内核的「出口网卡绑定」"
+msgstr "关闭内核的「出口网卡绑定」"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "Open-Box 的 sing-box / mihomo 默认会「自动检测出口网卡」并用 SO_BINDTODEVICE 把出站连接绑死到某个网卡。这个绑定**优先于所有 ip rule**，所以「代理出站固定走线路」「跟随策略路由」对代理完全不起作用。开启本项后配套服务每 15 秒检查一次，被面板写回 true 时自动关掉并重启内核（会短暂断代理）。没装 Open-Box 时它不做任何事。"
+msgstr "Open-Box 的 sing-box / mihomo 默认会「自动检测出口网卡」并用 SO_BINDTODEVICE 把出站连接绑死到某个网卡。这个绑定**优先于所有 ip rule**，所以「代理出站固定走线路」「跟随策略路由」对代理完全不起作用。开启本项后配套服务每 15 秒检查一次，被面板写回 true 时自动关掉并重启内核（会短暂断代理）。没装 Open-Box 时它不做任何事。"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "版本与在线更新在最上面，其次才是运行依赖与线路状态。数据来自 ubus 对象 smartwan，每 3 秒自动刷新。"
+msgstr "版本与在线更新在最上面，其次才是运行依赖与线路状态。数据来自 ubus 对象 smartwan，每 3 秒自动刷新。"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "，有新版本可用"
+msgstr "，有新版本可用"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "尚未检查更新，正在自动检查最新版本…"
+msgstr "尚未检查更新，正在自动检查最新版本…"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "概览"
+msgstr "概览"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "代理出站选路明细"
+msgstr "代理出站选路明细"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "代理内核（Open-Box / sing-box / mihomo）连到每个代理服务器时，实际从哪条线路出去。「实际」来自连接跟踪里会话的源地址（PPPoE 每条线路有独立源地址），「策略要求」是本插件为该目标生成的 ip rule。两者不一致说明内核用 SO_BINDTODEVICE 绕过了路由策略，可开启代理兼容页的「关闭内核的「出口网卡绑定」」。"
+msgstr "代理内核（Open-Box / sing-box / mihomo）连到每个代理服务器时，实际从哪条线路出去。「实际」来自连接跟踪里会话的源地址（PPPoE 每条线路有独立源地址），「策略要求」是本插件为该目标生成的 ip rule。两者不一致说明内核用 SO_BINDTODEVICE 绕过了路由策略，可开启代理兼容页的「关闭内核的「出口网卡绑定」」。"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "暂无数据：可能没有代理内核在跑，或还没有到代理服务器的连接。"
+msgstr "暂无数据：可能没有代理内核在跑，或还没有到代理服务器的连接。"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "策略要求"
+msgstr "策略要求"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "实际走的线路"
+msgstr "实际走的线路"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "协议:端口"
+msgstr "协议:端口"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "兜底（proxy_line）"
+msgstr "兜底（proxy_line）"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "一致"
+msgstr "一致"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "被绕过"
+msgstr "被绕过"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "全局参数（总开关、IPv6、fwmark 基址、切换模式）在"
+msgstr "全局参数（总开关、IPv6、fwmark 基址、切换模式）在"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "「全局设置」"
+msgstr "「全局设置」"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "页修改，本页不再重复这些表单。"
+msgstr "页修改，本页不再重复这些表单。"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "运行日志见"
+msgstr "运行日志见"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "「运行日志」"
+msgstr "「运行日志」"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "页；全局参数（总开关、IPv6、fwmark 基址、切换模式）在"
+msgstr "页；全局参数（总开关、IPv6、fwmark 基址、切换模式）在"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "页修改。"
+msgstr "页修改。"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "代理兼容设置"
+msgstr "代理兼容设置"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "已套用最稳组合（mode=failover、respect_foreign_mark=1、cn_direct=0）并重新下发；这些开关现在在「策略路由」页的「代理兼容设置」里"
+msgstr "已套用最稳组合（mode=failover、respect_foreign_mark=1、cn_direct=0）并重新下发；这些开关现在在「策略路由」页的「代理兼容设置」里"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "策略与代理兼容设置已保存，点击「保存并应用」后重新下发"
+msgstr "策略与代理兼容设置已保存，点击「保存并应用」后重新下发"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "策略与代理兼容设置已保存，但重新下发失败："
+msgstr "策略与代理兼容设置已保存，但重新下发失败："
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "策略与代理兼容设置已保存并重新下发"
+msgstr "策略与代理兼容设置已保存并重新下发"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "内核未运行（面板正在更新/重启，或未启用代理）"
+msgstr "内核未运行（面板正在更新/重启，或未启用代理）"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "内核刚启动/重启，等待稳定"
+msgstr "内核刚启动/重启，等待稳定"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "正在修正出口绑定并重启内核…"
+msgstr "正在修正出口绑定并重启内核…"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "出口绑定已关闭（策略路由对代理出站生效）"
+msgstr "出口绑定已关闭（策略路由对代理出站生效）"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "自愈服务已停用"
+msgstr "自愈服务已停用"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "当前内核"
+msgstr "当前内核"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "进程 PID"
+msgstr "进程 PID"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "已运行"
+msgstr "已运行"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "自愈服务"
+msgstr "自愈服务"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "已启用但进程不在（检查 /etc/init.d/openbox-detach-iface）"
+msgstr "已启用但进程不在（检查 /etc/init.d/openbox-detach-iface）"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "已停用（开关在「策略路由」页的「代理兼容设置」）"
+msgstr "已停用（开关在「策略路由」页的「代理兼容设置」）"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "累计修正次数"
+msgstr "累计修正次数"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "Open-Box 内核进程"
+msgstr "Open-Box 内核进程"
+
+#: htdocs/luci-static/resources/view/smartwan/proxy.js
+msgid "分"
+msgstr "分"
 

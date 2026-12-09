@@ -10,15 +10,36 @@
  * 提交 smartwan 配置。
  *
  * 不用 uci.apply()：它内部调 callApply(timeout, true)（rollback=true），
- * rpcd 在 savedir 状态不一致时会返回 ubus code 6 (PERMISSION_DENIED)，
- * 表现为「调整顺序失败 / 保存或应用失败：没有权限」。
- * 改用 uci.commit('smartwan')：只写 /etc/config/smartwan，不触发 rollback
- * 快照机制，也不需要 confirm；后续由 callReconfigure() 让守护进程重新下发。
+ * rpcd 在 savedir 状态不一致时会返回 ubus code 6 (PERMISSION_DENIED)。
+ * 也不用 uci.commit()：LuCI 的 uci.js 没有暴露这个方法。
+ * 改用 rpc.declare 直接调 ubus uci.commit，只写 /etc/config/smartwan，
+ * 不触发 rollback 快照机制；后续由 callReconfigure() 让守护进程重新下发。
  */
+var callCommit = rpc.declare({
+	object: 'uci',
+	method: 'commit',
+	params: [ 'config' ]
+});
+
 function safeApply() {
 	return uci.changes().then(function(changes) {
 		var dirty = changes && changes.smartwan && changes.smartwan.length;
-		return dirty ? uci.commit('smartwan') : true;
+
+		if (!dirty)
+			return true;
+
+		return callCommit('smartwan').then(function() {
+			/* commit 只写了服务端 /etc/config/smartwan，
+			 * 客户端 uci.js 的内存状态还留着旧 changes → 右上角一直显示「N 个未保存」。
+			 * unload + load 让客户端重新从服务端拉取已提交的干净状态。 */
+			uci.unload('smartwan');
+			return uci.load('smartwan');
+		}).then(function() {
+			/* LuCI 的 ui.changes 单例通过 'uci-applied' 事件清零指示器。
+			 * 正常流程里 uci.apply() → confirm 成功后会 dispatch 此事件；
+			 * 我们绕过了 apply/confirm，必须手动触发。 */
+			document.dispatchEvent(new CustomEvent('uci-applied'));
+		});
 	});
 }
 
@@ -334,7 +355,7 @@ return view.extend({
 		o = s.option(form.ListValue, 'mode', _('调度模式'),
 			_('operator 模式下，目的地址属于某运营商时优先走该运营商的线路；都不命中时回落到 weighted 权重调度。') +
 			' ' +
-			_('注意：当「代理兼容」页把 settings.mode 设为 failover（只做故障切换）时，operator 模式不生效。'));
+			_('注意：当「策略路由」页的「代理兼容设置」把 settings.mode 设为 failover（只做故障切换）时，operator 模式不生效。'));
 		o.value('weighted', _('weighted（按权重随机）'));
 		o.value('failover', _('failover（只用最优线路）'));
 		o.value('hash', _('hash（按五元组粘滞）'));

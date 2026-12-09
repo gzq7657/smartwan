@@ -400,6 +400,27 @@ def check_toplevel_decl_order(uc_files):
                     break
 
 
+def _is_ucode_script(path):
+    """按 shebang 判断一个无扩展名的可执行文件是不是 ucode/JS。
+
+    /usr/sbin 里既有 ucode 守护进程（smartwand）也有 POSIX sh 脚本，
+    只用文件名区分不了，所以读第一行。
+    """
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            head = f.readline(200).lower()
+    except OSError:
+        return False
+
+    if "ucode" in head:
+        return True
+
+    if "node" in head and "env" in head:
+        return True
+
+    return False
+
+
 def main():
     verbose = "-v" in sys.argv
     if not os.path.isdir(ROOT):
@@ -416,6 +437,10 @@ def main():
     ) if os.path.isdir(CORE_DIR) else []
     main_files = sorted(
         os.path.join(BIN_DIR, f) for f in os.listdir(BIN_DIR)
+        # /usr/sbin 下混有 POSIX sh 脚本（smartwan-geo / smartwan-update /
+        # openbox-detach-iface…），它们不是 ucode，不该按 ucode 规则检查
+        # （否则 shell 的 `local x=` 会被误判成「Lua 的 local 声明」）
+        if _is_ucode_script(os.path.join(BIN_DIR, f))
     ) if os.path.isdir(BIN_DIR) else []
 
     if not uc_files:

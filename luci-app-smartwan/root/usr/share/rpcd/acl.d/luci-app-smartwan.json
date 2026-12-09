@@ -55,6 +55,9 @@
 					"deps_install",
 					"dns_resolve"
 				],
+				"uci": [
+					"commit"
+				],
 				"service": [
 					"restart"
 				]

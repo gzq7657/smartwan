@@ -17,3 +17,5 @@ dist/
 deliverables/
 # 本机临时脚本（用完即删，可能含令牌）
 watch8.py
+# 构建 / 检查临时目录（任意位置）
+.syntax-tmp*/

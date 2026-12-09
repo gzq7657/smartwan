@@ -11,15 +11,36 @@
  * 提交 smartwan 配置。
  *
  * 不用 uci.apply()：它内部调 callApply(timeout, true)（rollback=true），
- * rpcd 在 savedir 状态不一致时会返回 ubus code 6 (PERMISSION_DENIED)，
- * 表现为「调整顺序失败 / 保存或应用失败：没有权限」。
- * 改用 uci.commit('smartwan')：只写 /etc/config/smartwan，不触发 rollback
- * 快照机制，也不需要 confirm；后续由 callReconfigure() 让守护进程重新下发。
+ * rpcd 在 savedir 状态不一致时会返回 ubus code 6 (PERMISSION_DENIED)。
+ * 也不用 uci.commit()：LuCI 的 uci.js 没有暴露这个方法。
+ * 改用 rpc.declare 直接调 ubus uci.commit，只写 /etc/config/smartwan，
+ * 不触发 rollback 快照机制；后续由 callReconfigure() 让守护进程重新下发。
  */
+var callCommit = rpc.declare({
+	object: 'uci',
+	method: 'commit',
+	params: [ 'config' ]
+});
+
 function safeApply() {
 	return uci.changes().then(function(changes) {
 		var dirty = changes && changes.smartwan && changes.smartwan.length;
-		return dirty ? uci.commit('smartwan') : true;
+
+		if (!dirty)
+			return true;
+
+		return callCommit('smartwan').then(function() {
+			/* commit 只写了服务端 /etc/config/smartwan，
+			 * 客户端 uci.js 的内存状态还留着旧 changes → 右上角一直显示「N 个未保存」。
+			 * unload + load 让客户端重新从服务端拉取已提交的干净状态。 */
+			uci.unload('smartwan');
+			return uci.load('smartwan');
+		}).then(function() {
+			/* LuCI 的 ui.changes 单例通过 'uci-applied' 事件清零指示器。
+			 * 正常流程里 uci.apply() → confirm 成功后会 dispatch 此事件；
+			 * 我们绕过了 apply/confirm，必须手动触发。 */
+			document.dispatchEvent(new CustomEvent('uci-applied'));
+		});
 	});
 }
 
@@ -72,13 +93,6 @@ var callProbe = rpc.declare({
 	object: 'smartwan',
 	method: 'probe',
 	params: [ 'interface' ],
-	reject: true
-});
-
-var callLog = rpc.declare({
-	object: 'smartwan',
-	method: 'log',
-	params: [ 'lines' ],
 	reject: true
 });
 
@@ -329,116 +343,64 @@ return view.extend({
 		this.ver = (data && data[2]) || null;
 		this.deps = (data && data[3]) || null;
 		this.samples = {};
-		this.logLines = [];
 
 		this.summaryNode = E('div', { 'class': 'sw-summary' }, []);
 		this.versionNode = E('div', { 'class': 'sw-version' }, []);
 		this.depsNode = E('div', { 'class': 'sw-deps' }, []);
 		this.cardsNode = E('div', { 'class': 'sw-cards' }, []);
-		this.logNode = E('pre', { 'class': 'sw-log' }, [ _('加载中…') ]);
+		this.proxyRoutesNode = E('div', { 'class': 'sw-proxy-routes' }, []);
 
 		this.updateSummary();
 		this.updateVersionView();
 		this.updateDepsView();
 		this.updateCards();
+		this.updateProxyRoutes();
+
+		/* 标题旁的版本徽章：进页面第一眼就能看到当前跑的是哪个版本 */
+		this.titleBadge = E('span', { 'class': 'sw-ver-badge' }, []);
 
 		var page = E('div', {}, [
 			E('div', { 'class': 'cbi-map' }, [
-				E('h2', {}, [ _('多线负载概览') ]),
+				E('h2', {}, [ _('多线负载概览'), ' ', this.titleBadge ]),
 				E('div', { 'class': 'cbi-map-descr' }, [
-					_('线路状态、实时速率、探测质量与一键切换。数据来自 ubus 对象 smartwan，每 3 秒自动刷新。')
+					_('版本与在线更新在最上面，其次才是运行依赖与线路状态。数据来自 ubus 对象 smartwan，每 3 秒自动刷新。')
 				]),
-				this.summaryNode,
 				E('h3', {}, [ _('插件版本与在线更新') ]),
 				this.versionNode,
+				this.summaryNode,
 				E('h3', {}, [ _('运行依赖') ]),
 				this.depsNode,
 				E('h3', {}, [ _('线路状态') ]),
-				this.cardsNode
+				this.cardsNode,
+				E('h3', {}, [ _('代理出站选路明细') ]),
+				E('div', { 'class': 'cbi-section-descr' }, [
+					_('代理内核（Open-Box / sing-box / mihomo）连到每个代理服务器时，实际从哪条线路出去。'
+					  + '「实际」来自连接跟踪里会话的源地址（PPPoE 每条线路有独立源地址），'
+					  + '「策略要求」是本插件为该目标生成的 ip rule。两者不一致说明内核用 SO_BINDTODEVICE 绕过了路由策略，'
+					  + '可开启「策略路由」页「代理兼容设置」里的「关闭内核的「出口网卡绑定」」。')
+				]),
+				this.proxyRoutesNode
 			]),
 			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, [ _('最近事件') ]),
-				this.logNode
+				E('div', { 'class': 'cbi-section-descr' }, [
+					_('运行日志见'),
+					' ',
+					E('a', { 'href': L.url('admin/network/smartwan/log') }, [ _('「运行日志」') ]),
+					' ',
+					_('页；全局参数（总开关、IPv6、fwmark 基址、切换模式）在'),
+					' ',
+					E('a', { 'href': L.url('admin/network/smartwan/settings') }, [ _('「全局设置」') ]),
+					' ',
+					_('页修改。')
+				])
 			])
 		]);
 
-		return this.renderSettings().then(function(formNode) {
-			page.appendChild(formNode);
+		poll.add(function() { return self.refreshStatus(); }, 3);
 
-			poll.add(function() { return self.refreshStatus(); }, 3);
-			poll.add(function() { return self.refreshLog(); }, 10);
-
-			return self.refreshLog().then(function() {
-				return page;
-			});
-		});
+		return Promise.resolve(page);
 	},
 
-	/* -------------------------------------------------------------- */
-	/* 全局设置（uci smartwan settings）                               */
-	/* -------------------------------------------------------------- */
-
-	renderSettings: function() {
-		var m, s, o;
-
-		m = new form.Map('smartwan', _('全局设置'),
-			_('总开关、地址族、fwmark 基址与切换模式。修改后需要点击「保存并应用」才会重新下发数据面。'));
-
-		s = m.section(form.TypedSection, 'settings', _('基础参数'));
-		s.anonymous = true;
-
-		o = s.option(form.Flag, 'enabled', _('启用多线负载'),
-			_('关闭后不再生成 nftables 规则与路由规则，流量全部走主路由表。'));
-		o.default = o.enabled;
-		o.rmempty = false;
-
-		o = s.option(form.Flag, 'ipv6', _('下发 IPv6 路由规则'),
-			_('关闭后只处理 IPv4 流量。'));
-		o.default = o.enabled;
-
-		o = s.option(form.ListValue, 'switch_mode', _('切换线路时的会话处理'),
-			_('secured 保留已建立会话直到自然结束（推荐）；fast 立即清理旧会话，会断开正在进行的连接。'));
-		o.value('secured', _('secured（保留旧会话，推荐）'));
-		o.value('fast', _('fast（立即清理旧会话）'));
-		o.default = 'secured';
-		o.rmempty = false;
-
-		o = s.option(form.ListValue, 'default_target', _('未命中策略时的动作'),
-			_('balance 参与多线负载均衡；main 直接走主路由表。'));
-		o.value('balance', _('参与多线负载均衡'));
-		o.value('main', _('走主路由表'));
-		o.default = 'balance';
-		o.rmempty = false;
-
-		o = s.option(form.Value, 'mark', _('fwmark 基址'),
-			_('十六进制字符串，例如 0x10000。第 i 条线路的 mark = 基址 + i * 0x1000。'));
-		o.default = '0x10000';
-		o.placeholder = '0x10000';
-
-		o = s.option(form.Value, 'mark_mask', _('fwmark 掩码'),
-			_('十六进制字符串，必须覆盖「基址 + i*0x1000」的全部变化位；默认 0x1f000 覆盖 16 条线路。写成无法区分线路的值会被插件自动纠正。'));
-		o.default = '0x1f000';
-		o.placeholder = '0x1f000';
-
-		o = s.option(form.Value, 'table_start', _('路由表号基址'),
-			_('第 i 条线路使用 table_start + i 作为路由表号，同时作为 ip rule 的优先级。'));
-		o.datatype = 'uinteger';
-		o.default = '100';
-		o.placeholder = '100';
-
-		o = s.option(form.Value, 'sticky', _('会话保持时间（秒）'),
-			_('用于 UDP 类会话的保持时间提示，0 表示使用默认值。'));
-		o.datatype = 'uinteger';
-		o.default = '600';
-		o.placeholder = '600';
-
-		this.map = m;
-
-		return m.render();
-	},
-
-	/* -------------------------------------------------------------- */
-	/* 运行概况                                                        */
 	/* -------------------------------------------------------------- */
 
 	updateSummary: function() {
@@ -494,8 +456,8 @@ return view.extend({
 		replaceChildren(this.summaryNode, nodes);
 	},
 
-	/* -------------------------------------------------------------- */
-	/* 线路卡片                                                        */
+	
+
 	/* -------------------------------------------------------------- */
 
 	updateCards: function() {
@@ -522,6 +484,8 @@ return view.extend({
 		replaceChildren(this.cardsNode, nodes);
 	},
 
+	
+
 	computeRates: function(name, info) {
 		if (!info)
 			return null;
@@ -547,6 +511,8 @@ return view.extend({
 
 		return rates;
 	},
+
+	
 
 	renderCard: function(name, section, info) {
 		var self = this;
@@ -628,22 +594,8 @@ return view.extend({
 		]);
 	},
 
-	/* -------------------------------------------------------------- */
-	/* 日志                                                            */
-	/* -------------------------------------------------------------- */
+	
 
-	updateLog: function() {
-		if (!this.logNode)
-			return;
-
-		var text = this.logLines.length ? this.logLines.join('\n') : _('暂无事件日志');
-
-		replaceChildren(this.logNode, [ document.createTextNode(text) ]);
-		this.logNode.scrollTop = this.logNode.scrollHeight;
-	},
-
-	/* -------------------------------------------------------------- */
-	/* 数据刷新                                                        */
 	/* -------------------------------------------------------------- */
 
 	refreshStatus: function() {
@@ -653,8 +605,12 @@ return view.extend({
 			self.state = res;
 			self.updateSummary();
 			self.updateCards();
+			/* 明细表的「实际走的线路」来自 conntrack，需要随轮询一起刷新 */
+			self.updateProxyRoutes();
 		});
 	},
+
+	
 
 	/* -------------------------------------------------------------- */
 	/* 版本与在线更新                                                  */
@@ -721,6 +677,23 @@ return view.extend({
 				_('已是最新版本。')
 			]));
 		}
+		else if (!st) {
+			/*
+			 * 从没检查过（update == null）时，界面上只有两个灰按钮，
+			 * 用户根本看不出「到底有没有新版本」。这里说明一句并自动查一次。
+			 */
+			nodes.push(E('div', { 'class': 'alert-message info' }, [
+				_('尚未检查更新，正在自动检查最新版本…')
+			]));
+
+			if (!this.autoChecked) {
+				this.autoChecked = true;
+
+				window.setTimeout(function() {
+					self.handleCheckUpdate(null);
+				}, 600);
+			}
+		}
 
 		this.checkBtn = E('button', {
 			'type': 'button',
@@ -758,11 +731,132 @@ return view.extend({
 
 		replaceChildren(this.versionNode, nodes);
 
+		/* 把版本号同步到标题徽章（有新版时标成橙色提示） */
+		if (this.titleBadge) {
+			var badgeText = 'v' + (version !== '—' ? version : '?');
+			var badgeTitle = _('当前版本') + ' ' + version;
+
+			if (available) {
+				badgeText += ' ↑ ' + latest;
+				badgeTitle += _('，有新版本可用') + '：' + latest;
+			}
+
+			replaceChildren(this.titleBadge, [
+				E('span', {
+					'class': 'sw-ver-badge-inner' + (available ? ' sw-ver-badge-new' : ''),
+					'style': 'display:inline-block;font-size:70%;font-weight:600;padding:1px 8px;border-radius:10px;'
+						+ 'vertical-align:middle;letter-spacing:0;'
+						+ (available
+							? 'background:#ff9800;color:#1a1a1a;'
+							: 'background:rgba(128,128,128,.22);color:inherit;opacity:.85;border:1px solid rgba(128,128,128,.35);'),
+					'title': badgeTitle
+				}, [ badgeText ])
+			]);
+		}
+
 		/* 更新进行中就轮询 update_status，直到 busy=false */
 		if (busy)
 			this.startUpdatePoll();
 		else
 			this.stopUpdatePoll();
+	},
+
+	/* -------------------------------------------------------------- */
+	/* 代理出站选路明细（数据来自 status.proxy_routes，conntrack 反查实际线路） */
+	/* -------------------------------------------------------------- */
+
+	updateProxyRoutes: function() {
+		if (!this.proxyRoutesNode)
+			return;
+
+		var list = (this.state && Array.isArray(this.state.proxy_routes)) ? this.state.proxy_routes : [];
+		var nodes = [];
+
+		if (!list.length) {
+			nodes.push(E('div', { 'class': 'cbi-value-description' }, [
+				_('暂无数据：可能没有代理内核在跑，或还没有到代理服务器的连接。')
+			]));
+
+			replaceChildren(this.proxyRoutesNode, nodes);
+			return;
+		}
+
+		/* 有会话的排前面，其次是有策略的 */
+		var rows = list.slice().sort(function(a, b) {
+			var sa = (a && a.sessions) || 0, sb = (b && b.sessions) || 0;
+
+			if (sa != sb)
+				return sb - sa;
+
+			return (a.planned ? 0 : 1) - (b.planned ? 0 : 1);
+		});
+
+		var thead = E('tr', { 'class': 'tr table-titles' }, [
+			E('th', { 'class': 'th' }, [ _('目标') ]),
+			E('th', { 'class': 'th' }, [ _('地址族') ]),
+			E('th', { 'class': 'th' }, [ _('策略要求') ]),
+			E('th', { 'class': 'th' }, [ _('实际走的线路') ]),
+			E('th', { 'class': 'th' }, [ _('协议:端口') ]),
+			E('th', { 'class': 'th' }, [ _('会话数') ]),
+			E('th', { 'class': 'th' }, [ _('状态') ])
+		]);
+
+		var body = [];
+
+		for (var i = 0; i < rows.length; i++) {
+			var r = rows[i] || {};
+			var planned = r.planned || null;
+
+			/* 策略要求 */
+			var planTxt = _('兜底（proxy_line）');
+
+			if (planned)
+				planTxt = (planned.label || planned.line || '?') + ' (table ' + planned.table + ')';
+
+			/* 实际线路 */
+			var actParts = [];
+
+			for (var j = 0; j < (r.actual || []).length; j++) {
+				var a = r.actual[j];
+				actParts.push((a.label || a.line || a.src) + ' ×' + a.sessions);
+			}
+
+			var actTxt = actParts.length ? actParts.join(' + ') : '—';
+
+			/* 协议:端口 */
+			var protoParts = [];
+
+			for (var pp in (r.protos || {}))
+				protoParts.push(pp + ' ×' + r.protos[pp]);
+
+			var protoTxt = protoParts.length ? protoParts.join(', ') : '—';
+
+			/* 状态标记 */
+			var statusEl;
+
+			if (r.match === true)
+				statusEl = E('span', { 'style': 'color:#2e7d32;font-weight:600;' }, [ '✓ ' + _('一致') ]);
+			else if (r.match === false)
+				statusEl = E('span', { 'style': 'color:#c62828;font-weight:600;' }, [ '⚠ ' + _('被绕过') ]);
+			else
+				statusEl = E('span', { 'style': 'opacity:.6;' }, [ '—' ]);
+
+			var rowStyle = (r.match === false) ? 'background:rgba(198,40,40,.10);' : '';
+
+			body.push(E('tr', { 'class': 'tr', 'style': rowStyle }, [
+				E('td', { 'class': 'td' }, [ E('code', {}, [ String(r.dst || '?') ]) ]),
+				E('td', { 'class': 'td' }, [ String(r.fam || '') ]),
+				E('td', { 'class': 'td' }, [ planTxt ]),
+				E('td', { 'class': 'td' }, [ actTxt ]),
+				E('td', { 'class': 'td' }, [ protoTxt ]),
+				E('td', { 'class': 'td' }, [ String(r.sessions || 0) ]),
+				E('td', { 'class': 'td' }, [ statusEl ])
+			]));
+		}
+
+		nodes.push(E('table', { 'class': 'table' }, [ thead ].concat(body)));
+
+		replaceChildren(this.proxyRoutesNode, nodes);
 	},
 
 	startUpdatePoll: function() {
@@ -1019,17 +1113,6 @@ return view.extend({
 			return null;
 		}).catch(function(err) {
 			self.notify(_('安装失败：') + errText(err), 'danger');
-		});
-	},
-
-	refreshLog: function() {
-		var self = this;
-
-		return safe(callLog(50), null).then(function(res) {
-			var lines = (res && res.lines) || [];
-
-			self.logLines = lines;
-			self.updateLog();
 		});
 	},
 

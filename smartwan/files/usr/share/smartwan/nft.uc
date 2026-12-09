@@ -165,6 +165,29 @@ function sw__nft_file_exists(path) {
 	return true;
 }
 
+/* 域名 -> 集合名后缀（非字母数字下划线替换为 _，截断到 30 字符） */
+function sw__nft_domain_suffix(domain) {
+	let s = (type(domain) == "string") ? domain : "x";
+	let out = "";
+
+	for (let i = 0; i < length(s); i++) {
+		let c = substr(s, i, 1);
+
+		if ((c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c == "_")
+			out = out + c;
+		else
+			out = out + "_";
+	}
+
+	if (length(out) > 30)
+		out = substr(out, 0, 30);
+
+	if (length(out) == 0)
+		out = "x";
+
+	return out;
+}
+
 /* 策略名 -> 域名集合名（与 dns.uc 的 sdf_set_base 完全同一规则：
  * 非 [A-Za-z0-9_] 字符替换为 "_"，截断到 40 字符，空名用 "p"） */
 function sw__nft_setbase(name) {
@@ -588,8 +611,16 @@ function sw__nft_sets(ctx) {
 
 		let base = sw__nft_setbase(p["name"]);
 
+		/* 聚合集合（兼容旧逻辑 / dnsmasq nftset 通道） */
 		sw__push(out, { name: base + "_v4", type: "ipv4_addr" });
 		sw__push(out, { name: base + "_v6", type: "ipv6_addr" });
+
+		/* 每个域名独立集合（供逐域名计数器） */
+		for (let di = 0; di < length(dom); di++) {
+			let dsuf = sw__nft_domain_suffix(dom[di]);
+			sw__push(out, { name: base + "_" + dsuf + "_v4", type: "ipv4_addr" });
+			sw__push(out, { name: base + "_" + dsuf + "_v6", type: "ipv6_addr" });
+		}
 	}
 
 	return out;
@@ -1028,6 +1059,14 @@ function sw__nft_policy_lines(ctx, p, chain) {
 	let v4_ok = true;
 	let v6_ok = true;
 
+	/* design-v2：策略级 family 字段（both/ipv4/ipv6）显式限制地址族 */
+	let pfam = (type(p["family"]) == "string") ? p["family"] : "both";
+
+	if (pfam == "ipv4")
+		v6_ok = false;
+	else if (pfam == "ipv6")
+		v4_ok = false;
+
 	if (length(src4) == 0 && length(src6) > 0)
 		v4_ok = false;
 
@@ -1173,10 +1212,51 @@ function sw__nft_policy_lines(ctx, p, chain) {
 				if (dv == "ip")
 					sw__push(conds, ((f == "v4") ? "ip daddr " : "ip6 daddr ") + sw__nft_addrset(dstF));
 
-				if (dv == "domain")
-					sw__push(conds, sprintf("%s daddr @%s_%s",
-					                        (f == "v4") ? "ip" : "ip6",
-					                        sw__nft_setbase(p["name"]), f));
+				if (dv == "domain") {
+					/* 每个域名独立一条规则（各自带计数器），日志可逐域名输出 */
+					for (let dmi = 0; dmi < length(domains); dmi++) {
+						let dconds = [];
+
+						for (let ci = 0; ci < length(conds); ci++)
+							sw__push(dconds, conds[ci]);
+
+						let dsuf = sw__nft_domain_suffix(domains[dmi]);
+						sw__push(dconds, sprintf("%s daddr @%s_%s_%s",
+						                        (f == "v4") ? "ip" : "ip6",
+						                        sw__nft_setbase(p["name"]), dsuf, f));
+
+						if (geocond != null)
+							sw__push(dconds, geocond);
+
+						if (length(macs) > 0)
+							sw__push(dconds, "ether saddr " + sw__nft_addrset(macs));
+
+						if (pr == "tcp" || pr == "udp") {
+							if (sport != null)
+								sw__push(dconds, pr + " sport " + sport);
+							if (dport != null)
+								sw__push(dconds, pr + " dport " + dport);
+							if (sport == null && dport == null)
+								sw__push(dconds, "meta l4proto " + pr);
+						}
+						else if (pr == "icmp") {
+							sw__push(dconds, "meta l4proto 1");
+						}
+						else if (pr == "icmpv6") {
+							sw__push(dconds, "meta l4proto 58");
+						}
+
+						let dstmts = [];
+						if (sw_bool(p["counter"]))
+							sw__push(dstmts, "counter");
+						let dact = sw__nft_target_stmts(ctx, p, f, markstr);
+						for (let k = 0; k < length(dact); k++)
+							sw__push(dstmts, dact[k]);
+						sw__push(dstmts, "comment " + sw__nft_comment(p["name"] + ":" + domains[dmi]));
+						sw__push(out, sw__join(dconds, " ") + " " + sw__join(dstmts, " "));
+					}
+					continue;
+				}
 
 				if (geocond != null)
 					sw__push(conds, geocond);
@@ -2367,12 +2447,168 @@ function sw_nft_counters() {
 		if (!found)
 			continue;
 
-		let cur = res[name];
+		/* 注释可能是 "policy5:domain" 格式，归并到策略名 */
+		let pname = name;
+		let colon = index(name, ":");
+
+		if (colon > 0)
+			pname = substr(name, 0, colon);
+
+		let cur = res[pname];
 
 		if (type(cur) != "int")
 			cur = 0;
 
-		res[name] = cur + pkts;
+		res[pname] = cur + pkts;
+	}
+
+	return res;
+}
+
+/*
+ * sw_nft_counters_detail()
+ *   返回 [ { name, family, proto, dport, sport, match, packets } ]
+ *   每条 nft 规则一行（不合并），供命中日志输出具体协议/端口/匹配目标。
+ */
+function sw_nft_counters_detail() {
+	let res = [];
+	let r = sw_run("nft -j list table inet smartwan", 20);
+
+	if (r["code"] != 0)
+		return res;
+
+	let data = null;
+
+	try { data = json(r["out"]); } catch (e) { data = null; }
+
+	if (type(data) != "object")
+		return res;
+
+	let items = data["nftables"];
+
+	if (type(items) != "array")
+		return res;
+
+	for (let i = 0; i < length(items); i++) {
+		let it = items[i];
+
+		if (type(it) != "object")
+			continue;
+
+		let rule = it["rule"];
+
+		if (type(rule) != "object")
+			continue;
+
+		let name = sw__nft_policy_from_comment(rule["comment"]);
+
+		if (name == null)
+			continue;
+
+		/* 注释可能是 "policy5:us.203050.dpdns.org"（逐域名规则），拆成策略名与域名 */
+		let pname = name;
+		let dname = "";
+		let colon = index(name, ":");
+
+		if (colon > 0) {
+			pname = substr(name, 0, colon);
+			dname = substr(name, colon + 1);
+		}
+
+		let exprs = rule["expr"];
+
+		if (type(exprs) != "array")
+			continue;
+
+		let pkts = 0;
+		let found = false;
+		let family = (rule["family"] == "ip") ? "IPv4" : (rule["family"] == "ip6") ? "IPv6" : "";
+		let proto = "";
+		let dport = "";
+		let sport = "";
+		let match = "";
+		let mark = null;
+
+		for (let j = 0; j < length(exprs); j++) {
+			let e = exprs[j];
+
+			if (type(e) != "object")
+				continue;
+
+			if (type(e["counter"]) == "object") {
+				found = true;
+				let c = e["counter"];
+				pkts += (type(c["packets"]) == "int") ? c["packets"] : int(c["packets"] || 0);
+			}
+
+			/* meta nfproto / l4proto */
+			/* 规则打的 fwmark（用于回查 conntrack 实际协议/端口） */
+			if (type(e["mangle"]) == "object") {
+				let mg = e["mangle"];
+
+				if (type(mg["key"]) == "object" && type(mg["key"]["meta"]) == "object"
+				    && mg["key"]["meta"]["key"] == "mark"
+				    && (type(mg["value"]) == "int" || type(mg["value"]) == "double"))
+					mark = int(mg["value"]);
+			}
+
+			if (type(e["match"]) == "object") {
+				let m = e["match"];
+				let left = m["left"];
+				let right = m["right"];
+
+				if (type(left) == "object" && type(left["meta"]) == "object") {
+					if (left["meta"]["key"] == "nfproto")
+						family = (right == "ipv4") ? "IPv4" : (right == "ipv6") ? "IPv6" : "";
+
+					if (left["meta"]["key"] == "l4proto")
+						proto = "" + right;
+				}
+
+				if (type(left) == "object" && type(left["payload"]) == "object") {
+					let pl = left["payload"];
+
+					/* 从 payload protocol 推断地址族（inet 表的 rule.family 恒为 inet） */
+					if (pl["protocol"] == "ip" && length(family) == 0)
+						family = "IPv4";
+					else if (pl["protocol"] == "ip6" && length(family) == 0)
+						family = "IPv6";
+
+					if (pl["field"] == "daddr") {
+						if (type(right) == "string")
+							match = right;
+						else if (type(right) == "object" && type(right["prefix"]) == "object")
+							match = right["prefix"]["addr"] + "/" + right["prefix"]["len"];
+						else if (type(right) == "object" && type(right["set"]) != null)
+							match = "@" + right["set"];
+					}
+
+					if (pl["field"] == "dport") {
+						dport = "" + right;
+
+						if (length(proto) == 0)
+							proto = pl["protocol"];
+					}
+
+					if (pl["field"] == "sport") {
+						sport = "" + right;
+
+						if (length(proto) == 0)
+							proto = pl["protocol"];
+					}
+				}
+			}
+		}
+
+		if (!found)
+			continue;
+
+		sw__push(res, {
+			name: pname, domain: dname, family: family, proto: proto,
+			dport: dport, sport: sport, match: match, packets: pkts,
+			mark: mark,
+			setname: (length(match) > 0 && substr(match, 0, 1) == "@") ? substr(match, 1) : ""
+		});
 	}
 
 	return res;

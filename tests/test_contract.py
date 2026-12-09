@@ -744,7 +744,7 @@ class TestOperatorIpip(unittest.TestCase):
 
 
 class TestSafeApplyCommit(unittest.TestCase):
-    """LuCI 视图用 uci.commit 替代 uci.apply(rollback=true)"""
+    """LuCI 视图用 rpc uci.commit 替代 uci.apply(rollback=true)"""
 
     def test_no_uci_apply_in_views(self):
         import glob as g
@@ -762,7 +762,9 @@ class TestSafeApplyCommit(unittest.TestCase):
             if "function safeApply" in s:
                 idx = s.index("function safeApply")
                 body = s[idx:idx+500]
-                self.assertIn("uci.commit('smartwan')", body, f"{p} 的 safeApply 未使用 commit")
+                self.assertIn("callCommit('smartwan')", body, f"{p} 的 safeApply 未使用 callCommit")
+                # callCommit 必须声明为 rpc.declare object:'uci' method:'commit'
+                self.assertIn("method: 'commit'", s, f"{p} 缺少 callCommit 声明")
 
 
 if __name__ == "__main__":

@@ -48,6 +48,10 @@
 | `dns_ttl` | int | `600` | 解析结果缓存有效期（秒，展示用；实际刷新以 `dns_refresh` 为准） |
 | `dns_line` | string | `auto` | 解析请求从哪条线路出去：`auto`=第一条可调度线路；`none`=不打标（走主路由）；也可填线路名。作用是绕过代理的 DNS 劫持 |
 | `dns_max_ips` | int | `16` | 单个域名最多写入集合的地址数 |
+| `proxy_line` | string | 空 | 代理内核的**出站连接**固定走哪条线路（空 = 不干预，走主路由表）。不改写代理的 `reserved_marks`，只额外加一条优先级更高的 `ip rule fwmark <mark>/0xffffffff lookup <线路表>`；多线环境下让「代理服务器连接」也能指定出口 || `proxy_line` | string | 空 | 代理内核的**出站连接**固定走哪条线路（空 = 不干预，走主路由表）。不改写代理的 `reserved_marks`，只额外加一条优先级更高的 `ip rule fwmark <mark>/0xffffffff lookup <线路表>`；多线环境下让「代理服务器连接」也能指定出口 |
+| `proxy_line6` | string | 空 | 代理内核出站** IPv6** 固定走哪条线路（留空 = 不干预）。PPPoE 双栈的 v4/v6 常挂在不同逻辑线路上（如 `wan`=移动V4、`wan6`=移动V6），所以与 `proxy_line` 分开指定；同理只加 `ip -6 rule`，不改写 mark || `proxy_line6` | string | 空 | 代理内核出站** IPv6** 固定走哪条线路（留空 = 不干预）。PPPoE 双栈的 v4/v6 常挂在不同逻辑线路上（如 `wan`=移动V4、`wan6`=移动V6），所以与 `proxy_line` 分开指定；同理只加 `ip -6 rule`，不改写 mark |
+| `proxy_follow_policy` | bool | `0` | 代理出站**按目标 IP 跟随策略路由**：为每条「`dst_ip` 明确、无源条件」的策略生成 `ip rule to <CIDR> lookup <线路表>`（优先级 `rule_base-10` 起）。多代理服务器（节点）可各走各的线路；不改写 mark || `proxy_follow_policy` | bool | `0` | 代理出站**按目标 IP 跟随策略路由**：为每条「`dst_ip` 明确、无源条件」的策略生成 `ip rule to <CIDR> lookup <线路表>`（优先级 `rule_base-10` 起）。多代理服务器（节点）可各走各的线路；不改写 mark |
+| `openbox_detach_iface` | bool | `1` | 自动矫正 Open-Box 内核的「出口网卡绑定」：`sing-box` 的 `route.auto_detect_interface`、`mihomo` 的 `tun.auto-detect-interface`。这两个开关会让代理出站用 `SO_BINDTODEVICE` 绑死网卡，**优先于所有 `ip rule`**，使按域名/目标 IP 选线路对代理出站失效。配套服务 `openbox-detach-iface` 每 15 秒检查一次，被面板写回 `true` 时自动关掉并重启内核；未安装 Open-Box 时空转 |
 
 ### 2.2 `config interface` 追加
 

@@ -500,6 +500,26 @@ function shf_run_probe(rec) {
 
 	let agg = shf_aggregate(all, rec);
 
+	/* 详细探测日志：每个目标的成功/失败、延时、失败原因 */
+	for (let i = 0; i < length(agg.results); i++) {
+		let r = agg.results[i];
+
+		if (r.ok == true) {
+			sw_logx("balance", 'info', sprintf('线路 %s 探测 %s（%s:%d）成功，延时 %.1f ms，丢包 %d%%',
+			                       rec.name, r.target, rec.method, rec.port,
+			                       (type(r.rtt) == 'double' || type(r.rtt) == 'int') ? r.rtt : 0,
+			                       shf_int(r.loss, 0)));
+		}
+		else {
+			let reason = (shf_int(r.sent, 0) <= 0) ? '无法发送（接口无路由或绑定失败）'
+			           : (shf_int(r.recv, 0) <= 0) ? '超时未响应（目标不可达或被防火墙丢弃）'
+			           : sprintf('丢包 %d%%', shf_int(r.loss, 100));
+
+			sw_logx("balance", 'warn', sprintf('线路 %s 探测 %s（%s:%d）失败：%s',
+			                       rec.name, r.target, rec.method, rec.port, reason));
+		}
+	}
+
 	return agg;
 }
 

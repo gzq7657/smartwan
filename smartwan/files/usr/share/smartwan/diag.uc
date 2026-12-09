@@ -307,6 +307,128 @@ function sw__diag_rules(out) {
 
 	sw__push(out, "  IPv6 ip -6 rule：");
 	sw__diag_append(out, "ip -6 rule show", sw__diag_max_rules, 20);
+
+	/* 代理出站选路：解释这些规则从哪来、当前有没有流量 */
+	let ap = sw_read_json(sw_state_dir() + "/applied.json");
+
+	if (type(ap) != "object")
+		return;
+
+	let pr = (type(ap["proxy_rules"]) == "array") ? ap["proxy_rules"] : [];
+	let por = (type(ap["policy_rules"]) == "array") ? ap["policy_rules"] : [];
+
+	if (length(pr) == 0 && length(por) == 0)
+		return;
+
+	sw__push(out, "");
+	sw__push(out, "  代理出站选路（不改写代理的 mark，只按 ip rule 选路由表；ip rule 无计数器，");
+	sw__push(out, "  因此「命中次数」看不到，这里用 conntrack 的活跃会话数作旁证）：");
+
+	/* 统计每个目标地址的活跃会话数（按原始方向的 dst） */
+	let act = {};
+	let ct = sw_run("cat /proc/net/nf_conntrack 2>/dev/null", 5);
+
+	if (type(ct) == "object" && type(ct["out"]) == "string") {
+		let lines = split(ct["out"], "\n");
+
+		for (let i = 0; i < length(lines); i++) {
+			let ln = sw__trim(lines[i]);
+
+			if (length(ln) == 0)
+				continue;
+
+			let toks = sw__split_ws(ln);
+			let dst = null;
+
+			for (let k = 0; k < length(toks); k++) {
+				if (substr(toks[k], 0, 4) == "dst=") {
+					dst = substr(toks[k], 4);
+					break;
+				}
+			}
+
+			if (dst == null)
+				continue;
+
+			let nrm = null;
+
+			try { nrm = sw__norm_v6(dst); } catch (e) { nrm = null; }
+
+			let key = (nrm != null) ? nrm : dst;
+
+			act[key] = ((type(act[key]) == "int") ? act[key] : 0) + 1;
+		}
+	}
+
+	for (let i = 0; i < length(pr); i++) {
+		let r = pr[i];
+
+		if (type(r) != "object")
+			continue;
+
+		sw__push(out, sprintf("    固定：mark %s（%s）→ table %d，priority %d",
+		                      r["mark"], (r["fam"] == "v6") ? "IPv6" : "IPv4",
+		                      int(r["table"]), int(r["prio"])));
+	}
+
+	/* 用 conntrack 回查「实际」走了哪条线，并与配置对照 */
+	let detail = [];
+
+	if (type(d_proxy_routes) == "function") {
+		try { detail = d_proxy_routes(); } catch (e) { detail = []; }
+	}
+
+	if (length(detail) == 0) {
+		for (let i = 0; i < length(pr); i++) {
+			let r = pr[i];
+
+			if (type(r) != "object")
+				continue;
+
+			sw__push(out, sprintf("    固定：mark %s（%s）→ table %d，priority %d",
+			                      r["mark"], (r["fam"] == "v6") ? "IPv6" : "IPv4",
+			                      int(r["table"]), int(r["prio"])));
+		}
+
+		return;
+	}
+
+	for (let i = 0; i < length(detail); i++) {
+		let r = detail[i];
+
+		if (type(r) != "object")
+			continue;
+
+		let act = [];
+
+		for (let j = 0; j < length(r["actual"]); j++) {
+			let a = r["actual"][j];
+			let nm = (type(a["label"]) == "string" && length(a["label"]) > 0) ? a["label"]
+			         : ((type(a["line"]) == "string") ? a["line"] : a["src"]);
+
+			sw__push(act, nm + "×" + int(a["sessions"]));
+		}
+
+		let plan_txt = "兜底";
+
+		if (type(r["planned"]) == "object") {
+			plan_txt = ((type(r["planned"]["label"]) == "string" && length(r["planned"]["label"]) > 0)
+			            ? r["planned"]["label"] : ("" + r["planned"]["line"]))
+			           + sprintf("（table %d，priority %d）", r["planned"]["table"], r["planned"]["prio"]);
+		}
+
+		let flag = "";
+
+		if (r["match"] == true)
+			flag = "  ✓ 一致";
+		else if (r["match"] == false)
+			flag = "  ⚠ 不一致（策略被绕过）";
+
+		sw__push(out, sprintf("    %s（%s）配置 %s / 实际 %s，%d 条会话%s",
+		                      r["dst"], r["fam"], plan_txt,
+		                      (length(act) > 0) ? join(" + ", act) : "（无流量）",
+		                      int(r["sessions"]), flag));
+	}
 }
 
 /* [5] 本插件的路由表 */

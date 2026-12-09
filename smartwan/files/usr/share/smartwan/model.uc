@@ -589,6 +589,38 @@ function sw__model_settings(m, cursor) {
 	st["reserved_marks"] = rmarks;
 
 	/*
+	 * settings.proxy_line：代理内核的**出站连接**固定走哪条线路（空 = 不干预，走主路由）。
+	 *
+	 * 代理内核（Open-Box/mihomo）给自己的出站套接字打 reserved_marks，
+	 * nft 的 pre/out 链对它们直接 return（绝不改写 mark），于是这些连接只走主路由表 ——
+	 * 多线环境下意味着「代理服务器连接」永远只压在那一条默认线路上。
+	 *
+	 * 这里不改 mark，只在 route.uc 里为这些 mark 额外加一条**优先级更高**的
+	 * `ip rule fwmark <mark>/0xffffffff lookup <线路表>`，让它们直接进 smartwan 的路由表。
+	 * 代理自己的 mark 与路由逻辑完全不受影响。
+	 */
+	let pline = sw__trim(sw__uci_str(s, "proxy_line", ""));
+
+	st["proxy_line"] = (length(pline) > 0) ? pline : "";
+
+	/* IPv6 单独指定：PPPoE 双栈的 v4/v6 常常挂在不同的逻辑线路上
+	   （例如 wan=移动V4、wan6=移动V6），所以不能共用一个字段。 */
+	let pline6 = sw__trim(sw__uci_str(s, "proxy_line6", ""));
+
+	st["proxy_line6"] = (length(pline6) > 0) ? pline6 : "";
+
+	/*
+	 * settings.proxy_follow_policy：让代理内核的出站连接**按目标 IP 分别选线**。
+	 *
+	 * proxy_line 只能把全部代理流量固定到一条线上，但多个代理服务器（节点）
+	 * 往往希望各走各的线路。开启本项后，route.uc 会为每条
+	 * 「目标地址明确、且没有源条件」的策略生成一条 ip rule：
+	 *     ip rule add to <目标 CIDR> lookup <该策略目标线路的表> priority <rule_base - 10 + i>
+	 * 优先级高于 proxy_line 与 Open-Box 自己的 9000，且**不改写 mark**。
+	 */
+	st["proxy_follow_policy"] = sw__uci_bool(s, "proxy_follow_policy", false);
+
+	/*
 	 * design-v2 9.2-4：fakeip_cidr —— FakeIP 网段（默认 198.19.0.0/16），其目标一律让
 	 * 内核/代理接管，本插件不打 mark。支持空格/逗号/分号分隔多个网段（v4 与 v6 可同时给）；
 	 * 任一项非法则丢弃并 warn；全部为空 => null（不生成排除规则）。
@@ -755,11 +787,11 @@ function sw__model_ifaces(m, cursor) {
 			fam = "both";
 		}
 
-		let method = sw__lc(sw__trim(sw__uci_str(o, "track_method", "icmp")));
+		let method = sw__lc(sw__trim(sw__uci_str(o, "track_method", "tcp")));
 
 		if (method != "icmp" && method != "tcp" && method != "dns") {
-			sw_logx("balance", "warn", sprintf("线路 %s 的 track_method '%s' 非法，回退 icmp", name, method));
-			method = "icmp";
+			sw_logx("balance", "warn", sprintf("线路 %s 的 track_method '%s' 非法，回退 tcp", name, method));
+			method = "tcp";
 		}
 
 		/*
@@ -768,7 +800,7 @@ function sw__model_ifaces(m, cursor) {
 		 * 以前这里只认 IP，写域名的线路会被全部丢弃 -> track=[] -> 健康检测认为
 		 * 「没有探测目标 = 常在线」，表现为线路永远在线、没有延迟/丢包、探测不工作。
 		 */
-		let track_raw = sw__uci_list(o, "track", ["1.1.1.1", "223.5.5.5"]);
+		let track_raw = sw__uci_list(o, "track", ["baidu.com", "163.com"]);
 		let track = [];
 		let hosts = [];
 
@@ -1665,6 +1697,7 @@ function sw__model_policies(m, cursor) {
 			enabled: sw__uci_bool(o, "enabled", true),
 			priority: sw__uci_int(o, "priority", 100, 1, 9999),
 			label: sw__uci_str(o, "label", ""),
+			family: sw__lc(sw__trim(sw__uci_str(o, "family", "both"))),
 			src_ip: sw__uci_list(o, "src_ip", []),
 			src_mac: sw__uci_list(o, "src_mac", []),
 			src_port: sw__uci_str(o, "src_port", ""),
@@ -2149,6 +2182,7 @@ function sw_model_policy_targets(m) {
 			priority: int(p["priority"]),
 			seq: int(p["seq"]),
 			label: (type(p["label"]) == "string") ? p["label"] : "",
+			family: (type(p["family"]) == "string") ? p["family"] : "both",
 			target: target,
 			kind: kind,
 			iface: iface,

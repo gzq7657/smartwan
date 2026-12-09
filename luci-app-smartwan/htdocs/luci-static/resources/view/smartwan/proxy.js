@@ -4,21 +4,43 @@
 'require uci';
 'require rpc';
 'require ui';
+'require poll';
 
 
 /*
  * 提交 smartwan 配置。
  *
  * 不用 uci.apply()：它内部调 callApply(timeout, true)（rollback=true），
- * rpcd 在 savedir 状态不一致时会返回 ubus code 6 (PERMISSION_DENIED)，
- * 表现为「调整顺序失败 / 保存或应用失败：没有权限」。
- * 改用 uci.commit('smartwan')：只写 /etc/config/smartwan，不触发 rollback
- * 快照机制，也不需要 confirm；后续由 callReconfigure() 让守护进程重新下发。
+ * rpcd 在 savedir 状态不一致时会返回 ubus code 6 (PERMISSION_DENIED)。
+ * 也不用 uci.commit()：LuCI 的 uci.js 没有暴露这个方法。
+ * 改用 rpc.declare 直接调 ubus uci.commit，只写 /etc/config/smartwan，
+ * 不触发 rollback 快照机制；后续由 callReconfigure() 让守护进程重新下发。
  */
+var callCommit = rpc.declare({
+	object: 'uci',
+	method: 'commit',
+	params: [ 'config' ]
+});
+
 function safeApply() {
 	return uci.changes().then(function(changes) {
 		var dirty = changes && changes.smartwan && changes.smartwan.length;
-		return dirty ? uci.commit('smartwan') : true;
+
+		if (!dirty)
+			return true;
+
+		return callCommit('smartwan').then(function() {
+			/* commit 只写了服务端 /etc/config/smartwan，
+			 * 客户端 uci.js 的内存状态还留着旧 changes → 右上角一直显示「N 个未保存」。
+			 * unload + load 让客户端重新从服务端拉取已提交的干净状态。 */
+			uci.unload('smartwan');
+			return uci.load('smartwan');
+		}).then(function() {
+			/* LuCI 的 ui.changes 单例通过 'uci-applied' 事件清零指示器。
+			 * 正常流程里 uci.apply() → confirm 成功后会 dispatch 此事件；
+			 * 我们绕过了 apply/confirm，必须手动触发。 */
+			document.dispatchEvent(new CustomEvent('uci-applied'));
+		});
 	});
 }
 
@@ -41,6 +63,12 @@ function safeApply() {
  * summary.openbox=true 时页首额外给出「最稳组合」提示与一键套用按钮；
  * summary.openbox_dns_mode='hijack' 时提示域名分流不可靠。
  */
+
+var callStatus = rpc.declare({
+	object: 'smartwan',
+	method: 'status',
+	reject: true
+});
 
 var callAudit = rpc.declare({
 	object: 'smartwan',
@@ -104,6 +132,26 @@ function safe(promise, fallback) {
 	});
 }
 
+/* 秒 → 「1 天 2 小时 3 分」 */
+function fmtDuration(sec) {
+	sec = Number(sec) || 0;
+
+	if (sec < 60)
+		return sec + ' ' + _('秒');
+
+	var m = Math.floor(sec / 60);
+	var h = Math.floor(m / 60);
+	var d = Math.floor(h / 24);
+
+	if (d > 0)
+		return d + ' ' + _('天') + ' ' + (h % 24) + ' ' + _('小时');
+
+	if (h > 0)
+		return h + ' ' + _('小时') + ' ' + (m % 60) + ' ' + _('分');
+
+	return m + ' ' + _('分');
+}
+
 function toArray(v) {
 	if (v == null || v === '')
 		return [];
@@ -131,10 +179,6 @@ function truthy(v, dflt) {
 }
 
 /* 保留 mark 的合法性检查：空值跳过，其余必须形如 0x2024 */
-function validMark(v) {
-	return /^0x[0-9a-fA-F]+$/.test(String(v));
-}
-
 /*
  * 审计条目可能是字符串，也可能是对象，这里统一成「标题 + 明细」两列。
  * 与 proxy.uc 的 sw_proxy_audit() 返回值对齐：
@@ -243,7 +287,8 @@ return view.extend({
 
 		return Promise.all([
 			uci.load('smartwan'),
-			safe(callAudit(), null)
+			safe(callAudit(), null),
+			safe(callStatus(), null)
 		]);
 	},
 
@@ -251,9 +296,10 @@ return view.extend({
 		var self = this;
 
 		this.audit = (data && data[1]) || null;
+		this.state = (data && data[2]) || null;
 		this.auditNode = E('div', {}, []);
 		this.openboxNode = E('div', {}, []);
-		this.formNode = E('div', {}, []);
+		this.procNode = E('div', {}, []);
 
 		this.refreshBtn = E('button', {
 			'type': 'button',
@@ -265,92 +311,39 @@ return view.extend({
 
 		this.updateAuditView();
 		this.updateOpenboxView();
+		this.updateProcView();
 
 		var page = E('div', {}, [
 			E('div', { 'class': 'cbi-map' }, [
-				E('h2', {}, [ _('代理兼容') ]),
+				E('h2', {}, [ _('兼容提醒') ]),
 				E('div', { 'class': 'cbi-map-descr' }, [
-					_('smartwan 与 OpenClash / OpenBox / sing-box / PassWall 共存时，必须避免改动对方已经打过 mark 的流量。这里显示审计结果，并提供几个影响共存的关键开关（含下发失败自动回滚）。')
+					_('smartwan 与 OpenClash / OpenBox / sing-box / PassWall 共存时，必须避免改动对方已经打过 mark 的流量。本页只做只读审计与 Open-Box 专项检测；'
+					  + '影响共存的关键开关（尊重外部 mark、工作模式、代理 mark、保留 mark、FakeIP、代理出站选路等）已移到「策略路由」页的「代理兼容设置」里。')
 				]),
+				this.procNode,
 				this.openboxNode,
 				E('div', { 'class': 'sw-actions' }, [ this.refreshBtn ]),
 				this.auditNode
-			]),
-			this.formNode
+			])
 		]);
 
-		return Promise.resolve(this.renderSettings()).then(function(formNode) {
-			replaceChildren(self.formNode, [ formNode ]);
-			return page;
-		});
+		/* 进程状态变化很快（更新/重启），5 秒刷一次 */
+		poll.add(function() {
+			return safe(callStatus(), null).then(function(res) {
+				if (res) {
+					self.state = res;
+					self.updateProcView();
+				}
+			});
+		}, 5);
+
+		return Promise.resolve(page);
 	},
 
 	/* -------------------------------------------------------------- */
 	/* uci 表单：config settings                                       */
 	/* -------------------------------------------------------------- */
 
-	renderSettings: function() {
-		var m, s, o;
-
-		m = new form.Map('smartwan', _('共存设置'),
-			_('保存后会立即重新下发数据面。改动 mode 会重建整个 nft 规则集，正在使用的连接由「切换模式」决定是否保留。'));
-
-		s = m.section(form.TypedSection, 'settings', _('代理共存'));
-		s.anonymous = true;
-		s.addremove = false;
-
-		o = s.option(form.Flag, 'respect_foreign_mark', _('尊重外部 mark'),
-			_('开启后，包上已经存在不是本插件设置的 mark 时一律 return，交给代理插件自己的规则处理。接入代理插件时建议保持开启。'));
-		o.default = o.enabled;
-		o.rmempty = false;
-
-		o = s.option(form.Flag, 'auto_rollback', _('自动回滚'),
-			_('下发后如果原本至少有一条线路在线、而在 1 分钟内全部掉线，自动回滚到上一个快照。'));
-		o.default = o.enabled;
-
-		o = s.option(form.ListValue, 'mode', _('工作模式'),
-			_('router 做调度与分流；failover 只做多线故障切换（不生成 GEO 分流与运营商调度），代理环境下最安全。'));
-		o.value('router', _('router（调度 + 分流）'));
-		o.value('failover', _('failover（只做故障切换）'));
-		o.default = 'router';
-		o.rmempty = false;
-
-		o = s.option(form.Value, 'proxy_mark', _('代理 mark'),
-			_('target=proxy 时给流量打的 mark，十六进制，例如 0x200000。填 0x0 表示不打 mark，完全交给代理插件匹配自己的规则。'));
-		o.default = '0x0';
-		o.placeholder = '0x0';
-		o.validate = function(section_id, value) {
-			if (value == null || value === '')
-				return true;
-
-			if (!validMark(value))
-				return _('请填写十六进制 mark，例如 0x0 或 0x200000');
-
-			return true;
-		};
-
-		o = s.option(form.DynamicList, 'reserved_marks', _('保留 mark（绝不改写）'),
-			_('代理内核（sing-box / mihomo）给自身出站打的 mark，默认 0x2024；改写它会使得代理出站被重新劫持'));
-		o.placeholder = '0x2024';
-		o.validate = function(section_id, value) {
-			if (value == null || value === '')
-				return true;
-
-			if (!validMark(value))
-				return _('保留 mark 必须是十六进制，例如 0x2024');
-
-			return true;
-		};
-
-		o = s.option(form.Value, 'fakeip_cidr', _('FakeIP 网段'),
-			_('该网段内的目标一律交给代理内核，本插件不打 mark；不用 FakeIP 时可留空'));
-		o.datatype = 'cidr4';
-		o.placeholder = '198.19.0.0/16';
-
-		this.map = m;
-
-		return m.render();
-	},
 
 	/* -------------------------------------------------------------- */
 	/* 审计结果                                                        */
@@ -488,6 +481,107 @@ return view.extend({
 		};
 	},
 
+	/* -------------------------------------------------------------- */
+	/* Open-Box 内核进程 / 出口绑定自愈服务状态                        */
+	/* -------------------------------------------------------------- */
+
+	updateProcView: function() {
+		if (!this.procNode)
+			return;
+
+		var st = this.state || {};
+		var p = st.openbox_proc || null;
+		var nodes = [];
+
+		if (!p) {
+			replaceChildren(this.procNode, []);
+			return;
+		}
+
+		var kernel = p.kernel ? String(p.kernel) : '';
+		var phase = p.phase ? String(p.phase) : '';
+		var pid = p.pid ? String(p.pid) : '';
+		var uptime = (p.uptime != null) ? Number(p.uptime) : null;
+		var left = (p.settle_left != null) ? Number(p.settle_left) : null;
+		var fixed = (p.fixed != null) ? Number(p.fixed) : 0;
+		var svc = (p.service === true);
+		var en = (p.enabled !== false);
+
+		/* 阶段 → 中文 + 颜色 */
+		var phaseText = _('未知'), phaseColor = 'inherit';
+
+		if (!kernel) {
+			phaseText = _('内核未运行（面板正在更新/重启，或未启用代理）');
+			phaseColor = '#9e9e9e';
+		}
+		else if (phase === 'settling') {
+			phaseText = _('内核刚启动/重启，等待稳定') + ((left != null && left > 0) ? '（还需 ' + left + ' 秒）' : '');
+			phaseColor = '#ff9800';
+		}
+		else if (phase === 'fixing') {
+			phaseText = _('正在修正出口绑定并重启内核…');
+			phaseColor = '#2196f3';
+		}
+		else if (phase === 'ok') {
+			phaseText = _('出口绑定已关闭（策略路由对代理出站生效）');
+			phaseColor = '#2e7d32';
+		}
+		else if (phase === 'disabled') {
+			phaseText = _('自愈服务已停用');
+			phaseColor = '#9e9e9e';
+		}
+
+		var rows = [];
+
+		rows.push(E('tr', { 'class': 'tr' }, [
+			E('td', { 'class': 'td' }, [ _('当前内核') ]),
+			E('td', { 'class': 'td' }, [ E('code', {}, [ kernel || '—' ]) ])
+		]));
+
+		rows.push(E('tr', { 'class': 'tr' }, [
+			E('td', { 'class': 'td' }, [ _('进程 PID') ]),
+			E('td', { 'class': 'td' }, [ E('code', {}, [ pid || '—' ]) ])
+		]));
+
+		rows.push(E('tr', { 'class': 'tr' }, [
+			E('td', { 'class': 'td' }, [ _('已运行') ]),
+			E('td', { 'class': 'td' }, [ (uptime != null && uptime > 0) ? fmtDuration(uptime) : '—' ])
+		]));
+
+		rows.push(E('tr', { 'class': 'tr' }, [
+			E('td', { 'class': 'td' }, [ _('状态') ]),
+			E('td', { 'class': 'td' }, [
+				E('span', { 'style': 'color:' + phaseColor + ';font-weight:600;' }, [ phaseText ])
+			])
+		]));
+
+		rows.push(E('tr', { 'class': 'tr' }, [
+			E('td', { 'class': 'td' }, [ _('自愈服务') ]),
+			E('td', { 'class': 'td' }, [
+				en
+					? (svc
+						? E('span', { 'style': 'color:#2e7d32;' }, [ _('运行中') ])
+						: E('span', { 'style': 'color:#c62828;' }, [ _('已启用但进程不在（检查 /etc/init.d/openbox-detach-iface）') ]))
+					: E('span', { 'style': 'opacity:.6;' }, [ _('已停用（开关在「策略路由」页的「代理兼容设置」）') ])
+			])
+		]));
+
+		rows.push(E('tr', { 'class': 'tr' }, [
+			E('td', { 'class': 'td' }, [ _('累计修正次数') ]),
+			E('td', { 'class': 'td' }, [ String(fixed) ])
+		]));
+
+		nodes.push(E('h3', {}, [ _('Open-Box 内核进程') ]));
+		nodes.push(E('div', { 'class': 'cbi-section-descr' }, [
+			_('Open-Box 更新频繁，每次更新/保存都会重新生成配置并把「自动检测出口网卡」写回开启，'
+			  + '这会让本插件的策略路由对代理出站失效。自愈服务会盯住内核 PID，等它稳定后再修正，'
+			  + '不会在更新过程中打断面板。这里可以看到它当前在做什么。')
+		]));
+		nodes.push(E('table', { 'class': 'table' }, rows));
+
+		replaceChildren(this.procNode, nodes);
+	},
+
 	updateOpenboxView: function() {
 		var self = this;
 		var a = this.audit;
@@ -548,8 +642,7 @@ return view.extend({
 			}).then(function() {
 				return safe(callReconfigure(), null);
 			}).then(function() {
-				self.notify(_('已套用最稳组合（mode=failover、respect_foreign_mark=1、cn_direct=0）并重新下发'), 'info');
-				return self.refreshForm();
+				self.notify(_('已套用最稳组合（mode=failover、respect_foreign_mark=1、cn_direct=0）并重新下发；这些开关现在在「策略路由」页的「代理兼容设置」里'), 'info');
 			}).then(function() {
 				self.updateOpenboxView();
 
@@ -605,41 +698,6 @@ return view.extend({
 	},
 
 	/* 套用后让表单项显示新值（重新渲染本页的 form，不动状态区/审计区） */
-	refreshForm: function() {
-		var self = this;
-
-		if (!this.map)
-			return Promise.resolve();
-
-		try {
-			return Promise.resolve(this.map.render()).then(function(node) {
-				if (self.formNode)
-					replaceChildren(self.formNode, [ node ]);
-			});
-		}
-		catch (e) {
-			return Promise.resolve();
-		}
-	},
-
-	/* 保留 mark 里的非法项（保存前兜底校验，DynamicList 的逐项 validate 因版本而异） */
-	reservedMarkIssues: function() {
-		var list = toArray(uci.get('smartwan', 'settings', 'reserved_marks'));
-		var bad = [];
-
-		for (var i = 0; i < list.length; i++) {
-			var v = String(list[i]).replace(/^\s+|\s+$/g, '');
-
-			if (v === '')
-				continue;
-
-			if (!validMark(v))
-				bad.push(v);
-		}
-
-		return bad;
-	},
-
 	handleRefresh: function(ev) {
 		var self = this;
 
@@ -669,68 +727,7 @@ return view.extend({
 		ui.addNotification(null, E('p', {}, [ msg ]), type || 'info');
 	},
 
-	handleSave: function(ev) {
-		var self = this;
-
-		if (!this.map)
-			return Promise.resolve();
-
-		return Promise.resolve(this.map.save()).then(function() {
-			var bad = self.reservedMarkIssues();
-
-			if (bad.length) {
-				self.notify(_('保留 mark 必须是十六进制，例如 0x2024') + '：' + bad.join(', ') + '；' + _('本次未保存'), 'danger');
-				return false;
-			}
-
-			return uci.save().then(function() { return true; });
-		}).then(function(ok) {
-			if (ok)
-				self.notify(_('共存设置已保存，点击「保存并应用」后重新下发'), 'info');
-		}).catch(function(err) {
-			self.notify(_('保存失败：') + errText(err), 'danger');
-		});
-	},
-
-	handleSaveApply: function(ev, mode) {
-		var self = this;
-
-		if (!this.map)
-			return Promise.resolve();
-
-		return Promise.resolve(this.map.save()).then(function() {
-			var bad = self.reservedMarkIssues();
-
-			if (bad.length) {
-				self.notify(_('保留 mark 必须是十六进制，例如 0x2024') + '：' + bad.join(', ') + '；' + _('本次未应用'), 'danger');
-				return false;
-			}
-
-			return uci.save().then(function() {
-				return safeApply();
-			}).then(function() {
-				return safe(callReconfigure(), null);
-			}).then(function() {
-				self.notify(_('共存设置已保存并重新下发'), 'info');
-
-				/* 模式或 mark 变化后审计结论可能不同，顺手刷新一次 */
-				return safe(callAudit(), null).then(function(res) {
-					self.audit = res;
-					self.updateAuditView();
-					self.updateOpenboxView();
-				});
-			}).then(function() {
-				return true;
-			});
-		}).catch(function(err) {
-			self.notify(_('保存或应用失败：') + errText(err), 'danger');
-		});
-	},
-
-	handleReset: function(ev) {
-		if (this.map)
-			return this.map.reset();
-
-		return Promise.resolve();
-	}
+	handleSave: null,
+	handleSaveApply: null,
+	handleReset: null
 });
