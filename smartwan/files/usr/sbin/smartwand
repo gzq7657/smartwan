@@ -16659,6 +16659,18 @@ d_proxy_routes = function() {
 				continue;
 
 			/*
+			 * 只要「从本机 WAN 发出」的会话：源地址必须是本插件已知的线路地址。
+			 *
+			 * 同一个 mark 下既有「代理内核 → 代理服务器」（src 是 WAN 的地址），
+			 * 也有「TUN 内客户端 → 各种网站」（src 是 10.x 内网地址）。
+			 * 后者是代理内核在处理别人的流量，不是「代理出站」，混进来会列出一百多个目标。
+			 */
+			let sk = (type(src) == "string") ? src : "";
+
+			if (type(bysrc[sk]) != "object")
+				continue;
+
+			/*
 			 * 只要公网目标：代理内核连代理服务器才有意义。
 			 * 它处理 LAN 互访 / 本机回环 / 组播 / ULA 时也会打同样的 mark，
 			 * 那些不是「代理出站」，混进来会把明细刷得没法看。
@@ -16695,9 +16707,7 @@ d_proxy_routes = function() {
 				e["dport"] = dport;
 
 			/* 源地址 → 哪条线 */
-			let skey = (type(src) == "string") ? src : "";
-
-			e["actual"][skey] = ((type(e["actual"][skey]) == "int") ? e["actual"][skey] : 0) + 1;
+			e["actual"][sk] = ((type(e["actual"][sk]) == "int") ? e["actual"][sk] : 0) + 1;
 		}
 	}
 

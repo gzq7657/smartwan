@@ -72,6 +72,62 @@ fix_one() {
 	return 0
 }
 
+# 把代理内核实际使用的「出口 mark」同步进 smartwan.settings.reserved_marks。
+#
+# 为什么必须自动跟：
+#   Open-Box 每次更新都可能改这个值（实测从 0x2024 变成 0x2000024），
+#   而 smartwan 全靠 reserved_marks 生成「绝不改写」的 return 规则 + proxy_line 的 ip rule。
+#   一旦 mark 变了而配置没跟：保护失效、代理出站选路失效、明细里也抓不到会话。
+#
+# mihomo:    "auto-redirect-output-mark": 33554468      （十进制）
+# sing-box:  route 段里的 "default_mark" / "mark"      （十进制，有就用）
+mark_changed=0
+
+try_add_mark() {
+	local mk="$1"
+	[ -n "$mk" ] || return 0
+	[ "$mk" = "0x0" ] && return 0
+	[ "$mk" = "0x" ] && return 0
+
+	local cur
+	cur=$(uci -q get smartwan.settings.reserved_marks 2>/dev/null | tr '\n' ' ')
+
+	case " $cur " in
+		*" $mk "*) return 0 ;;
+	esac
+
+	uci add_list smartwan.settings.reserved_marks="$mk" 2>/dev/null || return 1
+	uci commit smartwan 2>/dev/null || return 1
+
+	log "代理内核的出口 mark 变为 $mk（原保留列表：${cur:-空}），已加入 reserved_marks 并重下发"
+	mark_changed=1
+	return 0
+}
+
+sync_marks() {
+	local dec hx
+
+	# mihomo（mihomo.yaml）
+	dec=$(tr ',' '\n' < "$OB_YAML" 2>/dev/null \
+		| grep -o '"auto-redirect-output-mark"[[:space:]]*:[[:space:]]*[0-9]*' \
+		| head -1 | sed 's/.*:[[:space:]]*//')
+
+	if [ -n "$dec" ]; then
+		hx=$(printf '0x%x' "$dec" 2>/dev/null)
+		try_add_mark "$hx"
+	fi
+
+	# sing-box（config.json）
+	dec=$(tr ',' '\n' < "$OB_CONFIG" 2>/dev/null \
+		| grep -oE '"(default_mark|mark)"[[:space:]]*:[[:space:]]*[0-9]+' \
+		| head -1 | sed 's/.*:[[:space:]]*//')
+
+	if [ -n "$dec" ]; then
+		hx=$(printf '0x%x' "$dec" 2>/dev/null)
+		try_add_mark "$hx"
+	fi
+}
+
 running_kernel() {
 	if pidof sing-box >/dev/null 2>&1; then
 		echo "sing-box"
@@ -124,7 +180,16 @@ while true; do
 		continue
 	fi
 
-	# 稳定了，检查两个内核的配置
+	# 稳定了，先同步代理内核的出口 mark（Open-Box 更新可能改这个值）
+	mark_changed=0
+	sync_marks
+
+	if [ "$mark_changed" = "1" ]; then
+		# 只重下发数据面，不用重启内核
+		ubus call smartwan reconfigure >/dev/null 2>&1
+	fi
+
+	# 再检查两个内核的「自动检测出口网卡」开关
 	changed=""
 
 	if fix_one "$OB_CONFIG" "auto_detect_interface"; then
