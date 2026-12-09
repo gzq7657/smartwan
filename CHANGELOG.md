@@ -182,6 +182,23 @@
   smartwan 开头），smoke 注入侧同样修正。契约测试改成用 `fnmatch` 拿**真实包名**
   （连字符 + 下划线各两种）去验 glob，防止再写窄。
 
+**修复 14：guest 没网 —— 官方镜像把 eth0 桥进 br-lan，没有 WAN**
+
+- 串口日志（第一次能完整看到 guest 侧输出）：
+  ```
+  网络等待结束（轮次 90）                                  ← 90 轮跑满，没网
+  WARNING: updating and opening …/packages.adb: unexpected end of file   ×8
+  WARN: 安装 /root/ci/smartwan-1.0.4-r1.apk 失败
+  === SMARTWAN_SMOKE_RESULT=1 ===
+  ```
+- 根因：官方 x86 镜像默认 `eth0` 被桥进 `br-lan`（静态 192.168.1.1），**没有 WAN 口**；
+  而 QEMU 的 `-nic user`（slirp）网卡就接在 eth0 上 —— guest 因此没有上行路由，
+  `apk` 拉依赖全部被截断。
+- 改法：guest 里把网络配置整体换成「`eth0` 作 `wan` + DHCP」（slirp 会发 10.0.2.15/24），
+  `network restart` 后打印 `ip -4 addr` / `ip route` 并做连通性自检。
+  `scripts/smoke.sh` 不依赖 `br-lan`，所以这样改是安全的。
+- 顺带把网络等待从「90 轮 ×2s 空等」改成 60 轮并打印自检结果，失败时一眼看出是不是网络问题。
+
 **修复 13：结果通道改用串口控制台（不再依赖 guest 写盘）**
 
 - 现象：注入成功、QEMU 正常启动并在 403s 自行 `reboot: Power down`（说明 guest 跑完了），

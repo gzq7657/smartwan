@@ -388,15 +388,39 @@ jobs:
           echo "=== SMARTWAN_CI_SMOKE_BEGIN $(date) ==="
           cat /etc/openwrt_release 2>/dev/null || true
 
-          # 1) 等网络：qemu -nic user（slirp）内部网关固定 10.0.2.2
+          # 1) 网络：QEMU 用 -nic user（slirp），网关固定 10.0.2.2。
+          #    ★ 官方 x86 镜像默认把 eth0 桥进 br-lan（静态 192.168.1.1），**没有 WAN**，
+          #      而 slirp 网卡就接在 eth0 上 —— 于是 guest 实际没有上行路由。
+          #      实测症状：网络等待跑满 90 轮（~3 分钟），随后 apk update 全部报
+          #      `packages.adb: unexpected end of file`（下载被截断），装包失败。
+          #      这里直接把 eth0 改成 WAN + DHCP（slirp 会发 10.0.2.15/24）。
+          #      smoke.sh 不依赖 br-lan，所以可以这样改。
+          cat >/etc/config/network <<'EON'
+          config interface 'loopback'
+          	option device 'lo'
+          	option proto 'static'
+          	option ipaddr '127.0.0.1'
+          	option netmask '255.0.0.0'
+
+          config interface 'wan'
+          	option device 'eth0'
+          	option proto 'dhcp'
+          EON
+          /etc/init.d/network restart || true
+          sleep 3
+          echo "--- ip -4 addr ---"; ip -4 addr show || true
+          echo "--- ip route ---"; ip route show || true
+
           i=0
-          while [ "$i" -lt 90 ]; do
+          while [ "$i" -lt 60 ]; do
             ping -c1 -W1 10.0.2.2 >/dev/null 2>&1 && break
             i=$((i + 1))
             sleep 2
           done
           echo "网络等待结束（轮次 $i）"
-          sleep 5
+          echo "--- 连通性自检 ---"
+          ping -c1 -W2 10.0.2.2 >/dev/null 2>&1 && echo "网关 10.0.2.2: OK" || echo "网关 10.0.2.2: 不通"
+          sleep 2
 
           # 2) 装包：25.12 起是 apk（*.apk），24.10 及更早是 opkg（*.ipk）。
           #    依赖由在线源提供，所以只注入 smartwan 自己的两个包。
