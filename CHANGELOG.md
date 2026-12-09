@@ -170,6 +170,26 @@
   —— 永远带 `-rN`，于是正式版会被标成预发布。
 - 改为只认明确标记：`-rc` / `-beta` / `-alpha` / `-pre`。
 
+**修复 9：apk 包名是连字符、ipk 是下划线 —— 只写 `smartwan_*` 会漏掉 apk**
+
+- 现象：一轮 run 里 3 个 ipk job 全绿、3 个 apk job 全红，失败步骤都是 `上传产物 artifact`：
+  `##[error]No files were found with the provided path: sdk/bin/packages/**/smartwan_*.apk`。
+- 根因：两种包命名约定并不一致（实测日志）：
+  * apk：`smartwan-1.0.4-r1.apk` —— **连字符**（`apk mkpkg --info name/version` 拼的）
+  * ipk：`smartwan_1.0.4-r1_x86_64.ipk` —— **下划线**（`ipkg-build` 拼的）
+  上一版为了不收依赖包把 glob 写成 `smartwan_*`，正好只匹配 ipk。
+- 现在统一用 `smartwan*` / `luci-app-smartwan*`（不会命中任何依赖包，因为依赖包名不以
+  smartwan 开头），smoke 注入侧同样修正。契约测试改成用 `fnmatch` 拿**真实包名**
+  （连字符 + 下划线各两种）去验 glob，防止再写窄。
+
+**修复 10：25.12 镜像里没有 `/etc/rc.local`**
+
+- smoke 注入步骤报 `/tmp/…/etc/rc.local: No such file or directory (os error 2)`。
+  原逻辑先用 `sed -i` 改这个文件，而 25.12 的 ext4-combined 镜像根本不含它
+  （`/etc/init.d/done` 里是 `[ -f /etc/rc.local ] && sh /etc/rc.local`，可选）。
+- 改为「先 `rm -f` 再整份重写」：顺带覆盖掉「存在但指向不存在目标」的符号链接情形，
+  不再用 `sed` 去改一个可能不存在的文件。
+
 ## v1.0.4-r1（2026-12-09）
 
 首个**在 GitHub Actions 上真实构建成功**的版本（x86_64 产出 `apk`，`cidr-unit` 全绿）。

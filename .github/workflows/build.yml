@@ -109,11 +109,15 @@ jobs:
           #        （cp: No space left on device）；
           #     ② Release 里会混进一堆依赖包，资产清单失去意义。
           #   依赖由 guest 里的 apk/opkg 从在线源安装。
+          #   ★ 通配符必须写成 `smartwan*`（不是 `smartwan_*`）：
+          #     apk 包名是连字符 `smartwan-1.0.4-r1.apk`，ipk 包名是下划线
+          #     `smartwan_1.0.4-r1_x86_64.ipk` —— 写 `smartwan_*` 会漏掉 apk，
+          #     实测把 3 个 apk job 全打成「No files were found」。
           path: |
-            sdk/bin/packages/**/smartwan_*.apk
-            sdk/bin/packages/**/smartwan_*.ipk
-            sdk/bin/packages/**/luci-app-smartwan_*.apk
-            sdk/bin/packages/**/luci-app-smartwan_*.ipk
+            sdk/bin/packages/**/smartwan*.apk
+            sdk/bin/packages/**/smartwan*.ipk
+            sdk/bin/packages/**/luci-app-smartwan*.apk
+            sdk/bin/packages/**/luci-app-smartwan*.ipk
           if-no-files-found: error
           retention-days: 7
 
@@ -174,11 +178,15 @@ jobs:
           #        （cp: No space left on device）；
           #     ② Release 里会混进一堆依赖包，资产清单失去意义。
           #   依赖由 guest 里的 apk/opkg 从在线源安装。
+          #   ★ 通配符必须写成 `smartwan*`（不是 `smartwan_*`）：
+          #     apk 包名是连字符 `smartwan-1.0.4-r1.apk`，ipk 包名是下划线
+          #     `smartwan_1.0.4-r1_x86_64.ipk` —— 写 `smartwan_*` 会漏掉 apk，
+          #     实测把 3 个 apk job 全打成「No files were found」。
           path: |
-            sdk/bin/packages/**/smartwan_*.apk
-            sdk/bin/packages/**/smartwan_*.ipk
-            sdk/bin/packages/**/luci-app-smartwan_*.apk
-            sdk/bin/packages/**/luci-app-smartwan_*.ipk
+            sdk/bin/packages/**/smartwan*.apk
+            sdk/bin/packages/**/smartwan*.ipk
+            sdk/bin/packages/**/luci-app-smartwan*.apk
+            sdk/bin/packages/**/luci-app-smartwan*.ipk
           if-no-files-found: error
           retention-days: 7
 
@@ -308,8 +316,9 @@ jobs:
           # 只拷 smartwan 自己的包：依赖（libc/nftables/ucode/…）由 guest 里的
           # apk/opkg 从在线源装。全拷会把镜像分区塞爆（实测 No space left on device）。
           cnt=0
-          for f in $(find ipk -type f \( -name 'smartwan_*.ipk' -o -name 'smartwan_*.apk' \
-                        -o -name 'luci-app-smartwan_*.ipk' -o -name 'luci-app-smartwan_*.apk' \) | sort); do
+          # 通配符用 `smartwan*`：apk 包名是连字符、ipk 是下划线，两种都要命中
+          for f in $(find ipk -type f \( -name 'smartwan*.ipk' -o -name 'smartwan*.apk' \
+                        -o -name 'luci-app-smartwan*.ipk' -o -name 'luci-app-smartwan*.apk' \) | sort); do
             sudo cp "$f" "$MP/root/ci/"
             cnt=$((cnt + 1))
           done
@@ -408,14 +417,14 @@ jobs:
           GUEST
           sudo chmod +x "$MP/root/ci/run.sh"
 
-          # rc.local：在 boot 末尾（网络已起）执行，前台跑，脚本内自己关机
-          if [ -f "$MP/etc/rc.local" ]; then
-            sudo sed -i '/smartwan-ci-run/d' "$MP/etc/rc.local"
-          else
-            printf '#!/bin/sh\nexit 0\n' | sudo tee "$MP/etc/rc.local" >/dev/null
-            sudo chmod +x "$MP/etc/rc.local"
-          fi
-          sudo sed -i '1i sh /root/ci/run.sh # smartwan-ci-run' "$MP/etc/rc.local"
+          # rc.local：OpenWrt 的 /etc/init.d/done 在 boot 末尾（网络已起）执行它。
+          # ★ 25.12 的镜像里**没有** /etc/rc.local（实测报
+          #   `/etc/rc.local: No such file or directory (os error 2)`），
+          #   所以先 rm -f 再整个重写（顺带覆盖「存在但指向不存在目标」的符号链接），
+          #   不要用 sed 改一个可能不存在的文件。
+          sudo rm -f "$MP/etc/rc.local"
+          sudo sh -c "printf '#!/bin/sh\nsh /root/ci/run.sh # smartwan-ci-run\nexit 0\n' > '$MP/etc/rc.local'"
+          sudo chmod +x "$MP/etc/rc.local"
           head -n 5 "$MP/etc/rc.local"
 
           sudo umount "$MP"

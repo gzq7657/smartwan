@@ -9,6 +9,7 @@
 运行：python -m unittest discover -s tests -v
 """
 
+import fnmatch
 import os
 import re
 import unittest
@@ -46,14 +47,25 @@ class TestWorkflow(unittest.TestCase):
         self.assertEqual(sorted(self.jobs),
                          ["build-primary", "build-rest", "cidr-unit", "release", "smoke"])
 
-    def test_artifacts_carry_only_smartwan_packages(self):
-        """artifact 只能收 smartwan 自己的包，**不能**通配全部包。
+    # 两种包名约定并存（实测）：
+    #   apk：smartwan-1.0.4-r1.apk / luci-app-smartwan-1.0.4-r1.apk        ← 连字符
+    #   ipk：smartwan_1.0.4-r1_x86_64.ipk / luci-app-smartwan_1.0.4-r1_all.ipk ← 下划线
+    PKG_NAMES = [
+        "smartwan-1.0.4-r1.apk",
+        "smartwan_1.0.4-r1_x86_64.ipk",
+        "luci-app-smartwan-1.0.4-r1.apk",
+        "luci-app-smartwan_1.0.4-r1_all.ipk",
+    ]
 
-        实测两次踩这个坑（路径曾写成 `sdk/bin/packages/**/*.apk`）：
-          ① smoke 把这些依赖包（libc / nftables / ucode / libncurses …）全拷进
-             QEMU 镜像的 /root/ci，把 ext4 分区塞爆：`cp: No space left on device`；
-          ② Release 里混进一堆依赖包，资产清单失去意义。
-        依赖应由 guest 里的 apk/opkg 从在线源安装。
+    def test_artifact_globs_match_both_naming_conventions(self):
+        """artifact 的 glob 必须同时命中 apk（连字符）与 ipk（下划线）。
+
+        踩过两次：
+          ① 通配 `sdk/bin/packages/**/*.apk` → 把全部依赖包（libc/nftables/ucode/
+             libncurses…）也收进来，smoke 拷进 QEMU 镜像把 ext4 撑爆
+             （`cp: No space left on device`），Release 也会混进依赖包；
+          ② 改成 `smartwan_*.apk` → **漏掉 apk**（包名是 `smartwan-1.0.4-r1.apk`），
+             3 个 apk job 全在 upload-artifact 步骤报 `No files were found`。
         """
         for name in ("build-primary", "build-rest"):
             steps = self.jobs[name]["steps"]
@@ -61,9 +73,15 @@ class TestWorkflow(unittest.TestCase):
                        if str(s.get("uses", "")).startswith("actions/upload-artifact")]
             self.assertTrue(uploads, f"{name} 缺少 upload-artifact")
             path = str(uploads[0].get("with", {}).get("path", ""))
-            self.assertIn("smartwan_*", path, f"{name} 的 artifact 路径应按包名过滤")
-            self.assertNotIn("**/*.apk", path, f"{name} 的 artifact 路径不能通配全部 apk")
-            self.assertNotIn("**/*.ipk", path, f"{name} 的 artifact 路径不能通配全部 ipk")
+            globs = [ln.strip().split("/")[-1] for ln in path.splitlines() if ln.strip()]
+            for sample in self.PKG_NAMES:
+                self.assertTrue(
+                    any(fnmatch.fnmatch(sample, g) for g in globs),
+                    f"{name} 的 artifact glob {globs} 匹配不到真实包名 {sample}")
+            # 不能是「通配全部包」——那会把依赖包也收进来
+            for g in globs:
+                self.assertNotEqual(g, "*.apk", f"{name} 的 glob 不能通配全部 apk")
+                self.assertNotEqual(g, "*.ipk", f"{name} 的 glob 不能通配全部 ipk")
 
     def test_release_only_on_tags_and_needs_verified_builds(self):
         """Release 只在推 v* tag 时发，且必须等三个 build/smoke job 全绿。
