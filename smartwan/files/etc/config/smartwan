@@ -7,7 +7,7 @@ config settings 'settings'
 	option ipv6 '1'
 	# fwmark 基址（十六进制，落在 bit16 起，避开 fw4 占用的 mark 位）
 	option mark '0x10000'
-	option mark_mask '0xff0000'
+	option mark_mask '0x1f000'
 	# 每条线路的路由表号基址，第 i 条线路使用 table_start + i
 	option table_start '100'
 	# fast   = 切换线路时立即清理旧会话（会断已建立连接）
@@ -38,6 +38,25 @@ config settings 'settings'
 	# Open-Box / sing-box 的 FakeIP 网段（默认 198.19.0.0/16）：该网段内的目标一律交给代理内核，
 	# 本插件不打 mark（否则会与内核的 TUN 路由打架）；内核不用 FakeIP 时可留空
 	option fakeip_cidr '198.18.0.0/15'
+	# ---- 域名解析（不依赖代理插件 / dnsmasq 的 DNS 视图）----
+	# 域名策略要在「代理之前」选定线路，集合里就必须是真实 IP。代理在场时 dnsmasq
+	# 返回的是 FakeIP（198.18.x.x），靠 nftset 填进去等于没填，所以本插件自己解析：
+	#   off  = 只用 dnsmasq nftset（老行为，不启用自建解析）
+	#   self = 自建解析优先，并且不再让 dnsmasq 为这些域名写 nftset（推荐，代理环境）
+	#   both = 两套并存（dnsmasq nftset 与自建解析都写同一集合）
+	#   own  = self + 顺带解析缓存线路探测目标域名（完全自给自足）
+	option dns_mode 'self'
+	# 上游 DNS：按顺序尝试，第一个能返回地址的就用
+	list dns_servers '223.5.5.5'
+	list dns_servers '119.29.29.29'
+	# 重新解析的周期（秒）
+	option dns_refresh '300'
+	# 解析结果缓存有效期（秒，展示用；实际刷新以 dns_refresh 为准）
+	option dns_ttl '600'
+	# 解析请求从哪条线路出去：auto = 第一条可调度线路；none = 不打标走主路由；也可写线路名
+	option dns_line 'auto'
+	# 单个域名最多写入集合的地址数（防止大 CDN 域名把集合撑爆）
+	option dns_max_ips '16'
 
 # ---------------------------------------------------------------------------
 # 线路（成员接口）

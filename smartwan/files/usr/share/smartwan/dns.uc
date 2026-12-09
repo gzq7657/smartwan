@@ -193,7 +193,7 @@ function sw_dns_nftset_supported() {
 
 	SDF.nftset = supported;
 	if (!supported) {
-		sw_log('warn', 'dnsmasq 不支持 nftset（需要 dnsmasq-full），域名分流策略已禁用');
+		sw_logx("policy", 'warn', 'dnsmasq 不支持 nftset（需要 dnsmasq-full），域名分流策略已禁用');
 	}
 	return supported;
 }
@@ -208,6 +208,14 @@ function sdf_desired(m) {
 	let policies = (m != null && type(m.policies) == 'array') ? m.policies : [];
 	let seen = {};
 
+	/*
+	 * mode=self/own 时本插件自己解析域名并填集合（见文件末尾「自建域名解析」），
+	 * 这时不能再让 dnsmasq 写同一批域名的 nftset —— 代理在场时它填进去的是 FakeIP，
+	 * 会把假地址混进同一个集合。返回空表后 sync 会顺手清掉旧段。
+	 */
+	if (sdf_self_owns_sets(m))
+		return out;
+
 	for (let i = 0; i < length(policies); i++) {
 		let p = policies[i];
 		if (type(p) != 'object') continue;
@@ -219,7 +227,7 @@ function sdf_desired(m) {
 
 		let base = sdf_set_base(p.name);
 		if (seen[base] != null) {
-			sw_log('warn', '策略 ' + p.name + ' 的域名集合名与其他策略冲突（' + base + '），已跳过');
+			sw_logx("policy", 'warn', '策略 ' + p.name + ' 的域名集合名与其他策略冲突（' + base + '），已跳过');
 			continue;
 		}
 
@@ -234,7 +242,7 @@ function sdf_desired(m) {
 			let ok = false;
 			try { ok = sw_validate_domain(d); } catch (e) { ok = false; }
 			if (!ok) {
-				sw_log('warn', '策略 ' + p.name + ' 的域名非法，已忽略: ' + d);
+				sw_logx("policy", 'warn', '策略 ' + p.name + ' 的域名非法，已忽略: ' + d);
 				continue;
 			}
 			dom_seen[d] = true;
@@ -280,12 +288,12 @@ function sdf_run_uci(args) {
 	let r = null;
 	try { r = sw_run(cmd, 10); } catch (e) { r = null; }
 	if (type(r) != 'object') {
-		sw_log('err', '执行失败: uci -q ' + args);
+		sw_logx("run", 'err', '执行失败: uci -q ' + args);
 		return false;
 	}
 	if (sdf_is_num(r.code) && r.code != 0) {
 		let out = (type(r.out) == 'string') ? trim(r.out) : '';
-		sw_log('err', 'uci 返回非零（' + r.code + '）: uci -q ' + args + ' ' + out);
+		sw_logx("run", 'err', 'uci 返回非零（' + r.code + '）: uci -q ' + args + ' ' + out);
 		return false;
 	}
 	return true;
@@ -325,17 +333,17 @@ function sdf_reload_dnsmasq(reason) {
 	let exists = false;
 	try { exists = (require('fs').stat(SDF_DHCP_INIT) != null); } catch (e) { exists = false; }
 	if (!exists) {
-		sw_log('warn', '未找到 ' + SDF_DHCP_INIT + '，跳过 dnsmasq reload');
+		sw_logx("run", 'warn', '未找到 ' + SDF_DHCP_INIT + '，跳过 dnsmasq reload');
 		return false;
 	}
 	let r = null;
 	try { r = sw_run(SDF_DHCP_INIT + ' reload', 30); } catch (e) { r = null; }
 	if (type(r) != 'object') {
-		sw_log('warn', 'dnsmasq reload 执行失败（' + reason + '）');
+		sw_logx("run", 'warn', 'dnsmasq reload 执行失败（' + reason + '）');
 		return false;
 	}
 	if (sdf_is_num(r.code) && r.code != 0) {
-		sw_log('warn', 'dnsmasq reload 返回 ' + r.code + '（' + reason + '）');
+		sw_logx("run", 'warn', 'dnsmasq reload 返回 ' + r.code + '（' + reason + '）');
 		return false;
 	}
 	return true;
@@ -404,7 +412,7 @@ function sw_dns_sync(m) {
 	if (!ok) {
 		out.ok = false;
 		out.errors[length(out.errors)] = '写入 dnsmasq ipset 段失败（uci）';
-		sw_log('err', 'sw_dns_sync: 写入 uci 失败，已回滚为不 reload');
+		sw_logx("run", 'err', 'sw_dns_sync: 写入 uci 失败，已回滚为不 reload');
 		// 尽力把 dhcp 配置提交为"删除旧段"后的状态，避免残留半截配置
 		sdf_commit();
 		return out;
@@ -425,7 +433,7 @@ function sw_dns_sync(m) {
 	}
 
 	let n = length(desired);
-	sw_log('notice', '域名分流已更新：' + n + ' 条策略，nftset 集合 ' + (n * (ipv6 ? 2 : 1)) + ' 个');
+	sw_logx("policy", 'notice', '域名分流已更新：' + n + ' 条策略，nftset 集合 ' + (n * (ipv6 ? 2 : 1)) + ' 个');
 	return out;
 }
 
@@ -454,7 +462,1063 @@ function sw_dns_clear() {
 	}
 
 	out.changed = true;
-	sw_log('notice', '已清除域名分流配置（' + length(ours) + ' 个 ipset 段）');
+	sw_logx("policy", 'notice', '已清除域名分流配置（' + length(ours) + ' 个 ipset 段）');
 	sdf_reload_dnsmasq('清除域名分流配置');
 	return out;
+}
+
+// ===========================================================================
+// 自建域名解析（不依赖代理插件，也不依赖 dnsmasq 的 nftset 视图）
+// ===========================================================================
+//
+// 诉求：策略分流要在「代理之前」按域名选定线路，集合里就必须是**真实 IP**。
+// 代理在场时 dnsmasq 对代理域名返回的是 FakeIP（198.18.0.0/15），nftset 填进去
+// 毫无意义；而探测/分流都拿不到真实地址。所以这里自己查公共 DNS，自己把结果
+// 写进 d_<策略>_v4 / d_<策略>_v6 集合，并按周期刷新。
+//
+// 查询实现用 busybox nslookup（设备必装），出接口由 nft.uc 的 dns guard 规则
+// 打上线路 mark（见 sw__nft_dns_guard），所以查询走指定线路、不被代理的 DNS 劫持带走。
+//
+// 导出：
+//   sw_dns_self_enabled(m)          是否启用自建解析
+//   sw_dns_self_refresh(m, opts)    解析全部策略域名并写入集合（opts.force 忽略周期）
+//   sw_dns_self_status()            读缓存（ubus/UI 用）
+//   sw_dns_self_clear()             清空缓存与计时
+
+let SDS = {
+	at: 0,           // 上次刷新时间
+	busy: false,
+	last: null,      // 上次结果 { at, mode, domains:{ 域名: {v4,v6,server,at,ok,error,stale} }, sets:{}, errors:[] }
+	last_sig: null,
+	bad: { },        // 上游 DNS 连续失败次数：失败多的这轮排后面，免得每轮先等死上游超时
+	bad_at: { },     // 上游最近一次失败的时间（epoch），用于退避
+	line_ok: null,   // 上次解析成功的线路名（下次优先用这条）
+	line_bad: { }    // 线路连续失败次数：{ 线路名: count }
+};
+
+const SDS_CACHE_PATH = "/var/run/smartwan/dns.json";
+const SDS_DEFAULT_SERVERS = [ "223.5.5.5", "119.29.29.29" ];
+
+/* 注意：ucode 没有前向引用，常量必须声明在用到它的函数**之前**，否则函数里是 null
+ * （真机踩过：SDS_NSLOOKUP 漏声明 -> 命令变成 "timeout 10 null" -> code=127）。 */
+const SDS_NSLOOKUP = "nslookup";
+
+/* 单次查询超时（秒）与整轮预算（秒）。
+ * 真机踩过：上游不可达时 nslookup 会一直等到超时，6 个域名 x 2 种记录 x 10 秒 ≈ 2 分钟，
+ * 守护进程是单线程 uloop，这段时间里 ubus（含 LuCI 页面）全部无响应。
+ * 所以单次查询压到 3 秒，整轮超预算就停下、其余域名沿用上次结果。 */
+const SDS_QUERY_TIMEOUT = 2;
+const SDS_ROUND_BUDGET = 8;
+
+/* 上游连续失败 SDS_BAD_LIMIT 次后进入退避：SDS_BAD_COOLDOWN 秒内不再尝试。
+ * 否则上游全死时每轮都要把「域名 × 记录 × 超时」等一遍，守护进程会长时间不响应 ubus。 */
+const SDS_BAD_LIMIT = 2;
+const SDS_BAD_COOLDOWN = 120;
+
+function sds_bad_count(srv) {
+	let c = (type(SDS["bad"]) == "object") ? SDS["bad"][srv] : null;
+
+	return (type(c) == "int") ? c : 0;
+}
+
+function sds_bad_mark(srv, ok) {
+	if (type(SDS["bad"]) != "object")
+		SDS["bad"] = { };
+
+	if (type(SDS["bad_at"]) != "object")
+		SDS["bad_at"] = { };
+
+	if (ok == true) {
+		SDS["bad"][srv] = 0;
+
+		return;
+	}
+
+	SDS["bad"][srv] = sds_bad_count(srv) + 1;
+	SDS["bad_at"][srv] = time();
+}
+
+/* 这个上游是否处于退避期（连续失败且还没到冷却时间） */
+function sds_cooling(srv) {
+	if (sds_bad_count(srv) < SDS_BAD_LIMIT)
+		return false;
+
+	let at = (type(SDS["bad_at"]) == "object") ? SDS["bad_at"][srv] : null;
+
+	if (type(at) != "int")
+		return false;
+
+	return ((time() - at) < SDS_BAD_COOLDOWN);
+}
+
+/* 按「连续失败次数」升序排上游：健康的先试，死掉的最后试（仍保留兜底机会） */
+function sds_servers_ordered(conf) {
+	let src = (type(conf["servers"]) == "array") ? conf["servers"] : [];
+	let out = [];
+
+	for (let i = 0; i < length(src); i++)
+		out[i] = src[i];
+
+	/* 插入排序：上游通常只有 1~4 个 */
+	for (let i = 1; i < length(out); i++) {
+		let cur = out[i];
+		let j = i - 1;
+
+		while (j >= 0 && sds_bad_count(out[j]) > sds_bad_count(cur)) {
+			out[j + 1] = out[j];
+			j = j - 1;
+		}
+
+		out[j + 1] = cur;
+	}
+
+	return out;
+}
+
+/* 取数组前 n 个元素（common.uc 没有 slice 辅助） */
+function sds_head(arr, n) {
+	let out = [];
+
+	for (let i = 0; i < length(arr) && i < n; i++)
+		sw__push(out, arr[i]);
+
+	return out;
+}
+
+function sds_v4_int(a) {
+	let p = split(a, ".");
+
+	if (length(p) != 4)
+		return null;
+
+	let n = 0;
+
+	for (let i = 0; i < 4; i++) {
+		let v = int(p[i], 10);
+
+		if (v == null || v < 0 || v > 255)
+			return null;
+
+		n = n * 256 + v;
+	}
+
+	return n;
+}
+
+function sds_v6_groups(a) {
+	let str = sw__norm_v6(a);
+
+	if (str == null)
+		return null;
+
+	let parts = split(str, "::");
+	let left = (length(parts[0]) > 0) ? split(parts[0], ":") : [];
+	let right = (length(parts) > 1 && length(parts[1]) > 0) ? split(parts[1], ":") : [];
+	let out = [];
+
+	for (let i = 0; i < length(left); i++) {
+		let v = int(left[i], 16);
+
+		if (v == null)
+			return null;
+
+		sw__push(out, v);
+	}
+
+	if (length(parts) > 1) {
+		let fill = 8 - length(left) - length(right);
+
+		for (let i = 0; i < fill; i++)
+			sw__push(out, 0);
+	}
+
+	for (let i = 0; i < length(right); i++) {
+		let v = int(right[i], 16);
+
+		if (v == null)
+			return null;
+
+		sw__push(out, v);
+	}
+
+	while (length(out) < 8)
+		sw__push(out, 0);
+
+	return out;
+}
+
+function sds_in_cidr(cidr_text, ip) {
+	let cidr = null;
+
+	try { cidr = sw__parse_cidr(cidr_text); } catch (e) { cidr = null; }
+
+	if (type(cidr) != "object" || cidr["ok"] != true)
+		return false;
+
+	if (cidr["family"] == "v4") {
+		let net = sds_v4_int(cidr["addr"]);
+		let host = sds_v4_int(ip);
+
+		if (net == null || host == null)
+			return false;
+
+		let div = 1;
+
+		for (let i = 0; i < 32 - cidr["prefix"]; i++)
+			div = div * 2;
+
+		return (int(host / div) == int(net / div));
+	}
+
+	let a = sds_v6_groups(cidr["addr"]);
+	let b = sds_v6_groups(ip);
+
+	if (a == null || b == null)
+		return false;
+
+	let g = int(cidr["prefix"] / 16);
+	let rem = cidr["prefix"] % 16;
+
+	for (let i = 0; i < g && i < 8; i++)
+		if (a[i] != b[i])
+			return false;
+
+	if (rem > 0 && g < 8) {
+		let div = 1;
+
+		for (let i = 0; i < 16 - rem; i++)
+			div = div * 2;
+
+		if (int(a[g] / div) != int(b[g] / div))
+			return false;
+	}
+
+	return true;
+}
+
+/* settings.dns 归一化：任何异常都退化为「关闭」，绝不让解析影响主流程 */
+function sds_conf(m) {
+	let st = (m != null && type(m.settings) == "object") ? m.settings : {};
+	let d = (type(st["dns"]) == "object") ? st["dns"] : {};
+	let mode = (type(d["mode"]) == "string") ? d["mode"] : "off";
+	let servers = (type(d["servers"]) == "array" && length(d["servers"]) > 0)
+	              ? d["servers"] : SDS_DEFAULT_SERVERS;
+
+	return {
+		mode: mode,
+		enabled: (mode == "self" || mode == "both" || mode == "own"),
+		own_sets: (mode == "self" || mode == "own"),
+		resolve_track: (mode == "own"),
+		servers: servers,
+		refresh: sdf_int_or(d["refresh"], 300, 60, 86400),
+		ttl: sdf_int_or(d["ttl"], 600, 60, 86400),
+		max_ips: sdf_int_or(d["max_ips"], 16, 1, 128),
+		line: (type(d["line"]) == "string" && length(d["line"]) > 0) ? d["line"] : "auto"
+	};
+}
+
+function sdf_int_or(v, dflt, min, max) {
+	let n = (type(v) == "int" || type(v) == "double") ? int(v) : dflt;
+
+	if (n < min) n = min;
+	if (n > max) n = max;
+
+	return n;
+}
+
+/* 模型里是否启用自建解析（供 dns.uc 自己的 sdf_desired 判断） */
+function sdf_self_owns_sets(m) {
+	let c = sds_conf(m);
+
+	return (c.enabled == true && c.own_sets == true);
+}
+
+/* 供 diag/UI 读归一化后的解析配置 */
+function sw_dns_self_conf(m) {
+	return sds_conf(m);
+}
+
+function sw_dns_self_enabled(m) {
+	return (sds_conf(m)["enabled"] == true);
+}
+
+/* "1.2.3.4:53" -> "1.2.3.4"；IPv6 地址原样返回（含多个冒号，不是端口后缀） */
+function sds_strip_port(v) {
+	if (type(v) != "string") return "";
+
+	let s = trim(v);
+
+	/* IPv6 地址含多个冒号，绝不能把最后一段当端口截掉。
+	 * 真机踩过：2a12:a301:2002::1089 被截成 2a12:a301:2002: → norm_v6 失败 → 域名解析"没有返回地址"。
+	 * 判断方法：冒号数量 >= 2 就是 IPv6（IPv4:port 只有一个冒号）。 */
+	let colons = 0;
+
+	for (let i = 0; i < length(s); i++)
+		if (substr(s, i, 1) == ":")
+			colons++;
+
+	if (colons >= 2)
+		return s;
+
+	let c = rindex(s, ":");
+
+	if (c <= 0 || (c + 1) >= length(s)) return s;
+
+	let tail = substr(s, c + 1);
+
+	if (length(tail) > 5) return s;
+
+	for (let i = 0; i < length(tail); i++) {
+		let ch = substr(tail, i, 1);
+
+		if (index("0123456789", ch) < 0) return s;
+	}
+
+	return substr(s, 0, c);
+}
+
+/*
+ * 用 nslookup 查一次；返回去重后的合法地址数组（顺序保持服务器返回顺序）。
+ * nslookup 的输出形如：
+ *   Server:		223.5.5.5
+ *   Address:	223.5.5.5:53
+ *
+ *   Non-authoritative answer:
+ *   Name:	taobao.com
+ *   Address: 59.82.43.234
+ * 带端口的那一行是服务器自身地址，必须跳过。
+ */
+function sds_nslookup(domain, server, want6) {
+	let out = [];
+	let cmd = SDS_NSLOOKUP + (want6 ? " -query=aaaa " : " ") + domain + " " + server;
+	let r = null;
+
+	try { r = sw_run(cmd, SDS_QUERY_TIMEOUT); } catch (e) { r = null; }
+
+	if (type(r) != "object" || type(r.out) != "string")
+		return out;
+
+	let lines = split(r.out, "\n");
+	let seen = {};
+
+	for (let i = 0; i < length(lines); i++) {
+		let l = trim(lines[i]);
+
+		if (substr(l, 0, 8) != "Address:")
+			continue;
+
+		let raw = trim(substr(l, 8));
+
+		/* 带端口 = 服务器自身地址（"223.5.5.5:53"），不是应答 */
+		if (sds_strip_port(raw) != raw)
+			continue;
+
+		let ip = null;
+
+		try {
+			ip = want6 ? sw__norm_v6(raw) : sw__norm_v4(raw);
+		} catch (e) { ip = null; }
+
+		if (ip == null || seen[ip] == true)
+			continue;
+
+		seen[ip] = true;
+		out[length(out)] = ip;
+	}
+
+	return out;
+}
+
+/* 解析一个域名：依次尝试上游，A 与 AAAA 都要 */
+function sds_resolve(domain, conf) {
+	let res = { domain: domain, v4: [], v6: [], server: null, at: time(), ok: false, error: null };
+
+	let servers = sds_servers_ordered(conf);
+	let live = [];
+
+	for (let i = 0; i < length(servers); i++) {
+		if (sds_cooling(servers[i]) != true)
+			sw__push(live, servers[i]);
+	}
+
+	if (length(live) == 0) {
+		res["error"] = sprintf("全部上游都在退避中（连续失败 %d 次以上，%d 秒后重试）",
+		                       SDS_BAD_LIMIT, SDS_BAD_COOLDOWN);
+
+		return res;
+	}
+
+	for (let i = 0; i < length(live); i++) {
+		let srv = live[i];
+		let a = sds_nslookup(domain, srv, false);
+		let b = sds_nslookup(domain, srv, true);
+
+		if (length(a) == 0 && length(b) == 0) {
+			sds_bad_mark(srv, false);
+			res["error"] = "上游 " + srv + " 没有返回地址";
+			continue;
+		}
+
+		sds_bad_mark(srv, true);
+
+		res["v4"] = a;
+		res["v6"] = b;
+		res["server"] = srv;
+		res["ok"] = true;
+		res["error"] = null;
+
+		break;
+	}
+
+	if (res["ok"] != true && res["error"] == null)
+		res["error"] = "没有可用的上游 DNS";
+
+	return res;
+}
+
+/* ------------------------------------------------------------------ 故障转移 */
+/*
+ * 当所有上游在当前线路都解析失败时，自动换线路重试。
+ *
+ * 原理：nft guard 规则把发往上游 DNS 的 53 端口报文打上线路 mark，
+ * 所以「换线路」= 把 guard 规则里的 mark 改成另一条线路的 mark。
+ * 这里用 nft 命令直接替换 guard 规则（毫秒级），不需要全量 reconfigure。
+ *
+ * 线路选择顺序：
+ *   ① 上次成功的线路（line_ok）
+ *   ② 其余在线线路（按调度顺序）
+ *   ③ 每条线路最多试一轮所有上游
+ *
+ * 整轮预算仍受 SDS_ROUND_BUDGET 限制；超预算立即停止。
+ */
+
+/* 拿当前在线线路列表（从模型的 eff.list 里取） */
+function sds_online_lines(m) {
+	let out = [];
+
+	if (type(m) != "object")
+		return out;
+
+	let eff = null;
+
+	try { eff = sw_model_effective(m, null); } catch (e) { eff = null; }
+
+	if (type(eff) != "object" || type(eff["list"]) != "array")
+		return out;
+
+	for (let i = 0; i < length(eff["list"]); i++) {
+		let l = eff["list"][i];
+
+		if (type(l) != "object")
+			continue;
+
+		let mark = l["mark"];
+		let name = l["name"];
+
+		if (type(name) != "string" || length(name) == 0)
+			continue;
+
+		if (type(mark) != "int" && type(mark) != "double")
+			continue;
+
+		sw__push(out, { name: name, mark: int(mark), table: l["table"] });
+	}
+
+	return out;
+}
+
+/* 把 nft guard 规则的 mark 换成指定值（直接 nft 命令，不全量 reconfigure） */
+function sds_switch_guard_mark(mark) {
+	let markstr = sw_hexstr(int(mark));
+	let head = "meta mark 0x0 meta l4proto { tcp, udp } th dport 53 ";
+
+	/* 先删旧 guard，再加新 guard（同一事务） */
+	let cmd = "nft delete rule inet smartwan out handle $(nft -a list chain inet smartwan out | grep sw_dns_guard | head -1 | sed 's/.*handle //') 2>/dev/null; ";
+
+	/* 更稳妥的做法：用 nft -f 原子替换 */
+	let conf = sds_conf(null);
+	let servers = (SDS.last != null && type(SDS.last["servers"]) == "array")
+	              ? SDS.last["servers"] : SDS_DEFAULT_SERVERS;
+	let v4 = [], v6 = [];
+
+	for (let i = 0; i < length(servers); i++) {
+		let a = servers[i];
+		let n = null;
+
+		try { n = sw__norm_v4(a); } catch (e) { n = null; }
+
+		if (n != null) { sw__push(v4, n); continue; }
+
+		try { n = sw__norm_v6(a); } catch (e) { n = null; }
+
+		if (n != null) sw__push(v6, n);
+	}
+
+	let lines = [];
+
+	if (length(v4) > 0)
+		sw__push(lines, "ip daddr { " + join(", ", v4) + " } " + head
+		               + "meta mark set " + markstr + " return comment \"sw_dns_guard\"");
+
+	if (length(v6) > 0)
+		sw__push(lines, "ip6 daddr { " + join(", ", v6) + " } " + head
+		               + "meta mark set " + markstr + " return comment \"sw_dns_guard\"");
+
+	if (length(lines) == 0)
+		return false;
+
+	/* 用 flush + insert 的方式：先删所有带 sw_dns_guard 注释的规则，再插新的 */
+	let script = "flush chain inet smartwan out\n";
+
+	/* 不行，flush 会把所有规则都删掉。改用逐条删除 + 插入 */
+	/* 最稳妥：读当前 out 链，找到 guard 规则的 handle，删掉，再在链首插入新规则 */
+	let r = sw_run("nft -a list chain inet smartwan out", 10);
+
+	if (type(r) != "object" || type(r["out"]) != "string")
+		return false;
+
+	let handles = [];
+	let rlines = split(r["out"], "\n");
+
+	for (let i = 0; i < length(rlines); i++) {
+		if (index(rlines[i], "sw_dns_guard") >= 0) {
+			/* 行尾形如 # handle 42 */
+			let hi = index(rlines[i], "# handle ");
+
+			if (hi >= 0) {
+				let h = trim(substr(rlines[i], hi + 9));
+
+				if (length(h) > 0)
+					sw__push(handles, h);
+			}
+		}
+	}
+
+	let del_cmd = "";
+
+	for (let i = 0; i < length(handles); i++)
+		del_cmd = del_cmd + "nft delete rule inet smartwan out handle " + handles[i] + "; ";
+
+	let add_cmd = "";
+
+	for (let i = 0; i < length(lines); i++)
+		add_cmd = add_cmd + "nft insert rule inet smartwan out " + lines[i] + "; ";
+
+	let full = del_cmd + add_cmd;
+	let r2 = sw_run(full, 10);
+
+	return (type(r2) == "object" && r2["code"] == 0);
+}
+
+/*
+ * 带故障转移的解析：先按当前线路试所有上游，全失败则换线路再试。
+ * t0 是整轮开始时间，用于预算控制。
+ */
+function sds_resolve_failover(domain, conf, m, t0) {
+	let res = sds_resolve(domain, conf);
+
+	if (res["ok"] == true)
+		return res;
+
+	/* 预算已用完就不再换线路了 */
+	if ((time() - t0) >= SDS_ROUND_BUDGET)
+		return res;
+
+	let lines = sds_online_lines(m);
+
+	if (length(lines) <= 1)
+		return res;
+
+	/* 构造尝试顺序：上次成功的线路优先，其余按调度顺序 */
+	let order = [];
+	let cur_line = (type(conf["line"]) == "string") ? conf["line"] : "auto";
+
+	/* 找到当前 guard 用的线路 */
+	let cur_name = null;
+
+	if (cur_line != "auto" && cur_line != "none") {
+		cur_name = cur_line;
+	}
+	else if (SDS.line_ok != null) {
+		cur_name = SDS.line_ok;
+	}
+	else if (length(lines) > 0) {
+		cur_name = lines[0]["name"];
+	}
+
+	/* 上次成功的线路排第一 */
+	if (SDS.line_ok != null) {
+		for (let i = 0; i < length(lines); i++) {
+			if (lines[i]["name"] == SDS.line_ok && lines[i]["name"] != cur_name) {
+				sw__push(order, lines[i]);
+				break;
+			}
+		}
+	}
+
+	/* 其余线路（跳过当前线路） */
+	for (let i = 0; i < length(lines); i++) {
+		if (lines[i]["name"] != cur_name) {
+			let dup = false;
+
+			for (let j = 0; j < length(order); j++)
+				if (order[j]["name"] == lines[i]["name"])
+					dup = true;
+
+			if (!dup)
+				sw__push(order, lines[i]);
+		}
+	}
+
+	for (let i = 0; i < length(order); i++) {
+		if ((time() - t0) >= SDS_ROUND_BUDGET)
+			break;
+
+		let ln = order[i];
+
+		sw_logx("dns", "info", sprintf("自建解析故障转移：%s 在当前线路全部失败，尝试线路 %s（mark %s）",
+		                       domain, ln["name"], sw_hexstr(ln["mark"])));
+
+		if (sds_switch_guard_mark(ln["mark"]) != true) {
+			sw_logx("dns", "warn", sprintf("自建解析故障转移：切换 guard 到线路 %s 失败", ln["name"]));
+			continue;
+		}
+
+		/* 换线路后重置上游退避（不同线路可能通不同的上游） */
+		let saved_bad = SDS.bad;
+		let saved_bad_at = SDS.bad_at;
+
+		SDS.bad = {};
+		SDS.bad_at = {};
+
+		let r2 = sds_resolve(domain, conf);
+
+		/* 恢复退避状态（只保留新线路的结果） */
+		if (r2["ok"] == true) {
+			SDS.line_ok = ln["name"];
+			SDS.line_bad[ln["name"]] = 0;
+
+			sw_logx("dns", "notice", sprintf("自建解析故障转移成功：%s → 线路 %s，上游 %s",
+			                       domain, ln["name"], (r2["server"] != null) ? r2["server"] : "?"));
+
+			return r2;
+		}
+
+		/* 这条线路也失败了，恢复原来的退避状态 */
+		SDS.bad = saved_bad;
+		SDS.bad_at = saved_bad_at;
+
+		let bc = (type(SDS.line_bad[ln["name"]]) == "int") ? SDS.line_bad[ln["name"]] : 0;
+
+		SDS.line_bad[ln["name"]] = bc + 1;
+	}
+
+	/* 所有线路都失败了，恢复原来的 guard mark */
+	if (cur_name != null) {
+		for (let i = 0; i < length(lines); i++) {
+			if (lines[i]["name"] == cur_name) {
+				sds_switch_guard_mark(lines[i]["mark"]);
+				break;
+			}
+		}
+	}
+
+	return res;
+}
+
+/*
+ * 过滤掉不能作为分流目标的地址：
+ *   - FakeIP 段（代理伪造的地址）
+ *   - 私网 / 回环 / 链路本地 / 保留段
+ * 只保留公网地址（含 CGNAT，运营商大内网也确实是可路由的真实目标）。
+ */
+function sds_filter_addrs(addrs, want6, m) {
+	let out = [];
+	let fakes = [];
+
+	if (m != null && type(m.settings) == "object" && type(m.settings["fakeip_cidrs"]) == "array")
+		fakes = m.settings["fakeip_cidrs"];
+
+	for (let i = 0; i < length(addrs); i++) {
+		let ip = addrs[i];
+		let skip = false;
+
+		for (let k = 0; k < length(fakes); k++) {
+			if (sds_in_cidr(fakes[k], ip) == true) {
+				skip = true;
+				break;
+			}
+		}
+
+		if (skip)
+			continue;
+
+		let pub = false;
+
+		try { pub = (want6 ? (sw__v6_class(ip) == "public") : sw__is_public_ip(ip)); }
+		catch (e) { pub = false; }
+
+		if (pub == true)
+			sw__push(out, ip);
+	}
+
+	return out;
+}
+
+/* 需要解析的域名：策略 dst_domain；mode=own 时加上线路探测目标里的域名 */
+function sds_targets(m, conf) {
+	let out = [];
+	let seen = {};
+
+	let policies = (m != null && type(m.policies) == "array") ? m.policies : [];
+
+	for (let i = 0; i < length(policies); i++) {
+		let p = policies[i];
+
+		if (type(p) != "object" || !sw_bool(p["enabled"]))
+			continue;
+
+		let raw = p["dst_domain"];
+
+		if (type(raw) == "string")
+			raw = [ raw ];
+
+		if (type(raw) != "array")
+			continue;
+
+		let base = sdf_set_base(p["name"]);
+
+		for (let k = 0; k < length(raw); k++) {
+			let d = (type(raw[k]) == "string") ? trim(lc(raw[k])) : "";
+
+			if (length(d) == 0 || seen[d] != null)
+				continue;
+
+			seen[d] = true;
+			sw__push(out, { domain: d, base: base, policy: p["name"] });
+		}
+	}
+
+	if (conf["resolve_track"] == true) {
+		let ifaces = (m != null && type(m.ifaces) == "array") ? m.ifaces : [];
+
+		for (let i = 0; i < length(ifaces); i++) {
+			let f = ifaces[i];
+
+			if (type(f) != "object")
+				continue;
+
+			let track = f["track"];
+
+			if (type(track) != "array")
+				continue;
+
+			for (let k = 0; k < length(track); k++) {
+				let d = (type(track[k]) == "string") ? trim(lc(track[k])) : "";
+
+				if (length(d) == 0 || seen[d] != null)
+					continue;
+
+				/* 只处理域名探测目标，字面 IP 不需要解析 */
+				if (sdf_is_ip_literal(d))
+					continue;
+
+				seen[d] = true;
+				sw__push(out, { domain: d, base: null, policy: null });
+			}
+		}
+	}
+
+	return out;
+}
+
+function sdf_is_ip_literal(s) {
+	let v = null;
+
+	try { v = sw__norm_v4(s); } catch (e) { v = null; }
+	if (v != null) return true;
+
+	try { v = sw__norm_v6(s); } catch (e) { v = null; }
+
+	return (v != null);
+}
+
+/* 把解析结果写进策略集合（先 flush 再批量加，保证不残留过期地址） */
+function sds_write_sets(m, results, conf) {
+	let out = { sets: 0, elements: 0, errors: [] };
+	let bybase = {};
+
+	for (let i = 0; i < length(results); i++) {
+		let r = results[i];
+
+		if (type(r) != "object" || r["base"] == null)
+			continue;
+
+		let b = bybase[r["base"]];
+
+		if (b == null) {
+			b = { v4: [], v6: [] };
+			bybase[r["base"]] = b;
+		}
+
+		let v4 = sds_filter_addrs(r["v4"], false, m);
+		let v6 = sds_filter_addrs(r["v6"], true, m);
+
+		if (length(v4) > conf["max_ips"]) v4 = sds_head(v4, conf["max_ips"]);
+		if (length(v6) > conf["max_ips"]) v6 = sds_head(v6, conf["max_ips"]);
+
+		for (let k = 0; k < length(v4); k++) sw__push(b["v4"], v4[k]);
+		for (let k = 0; k < length(v6); k++) sw__push(b["v6"], v6[k]);
+
+		r["used_v4"] = v4;
+		r["used_v6"] = v6;
+	}
+
+	for (let base in bybase) {
+		let b = bybase[base];
+		let names = [ [ base + "_v4", b["v4"] ], [ base + "_v6", b["v6"] ] ];
+
+		for (let i = 0; i < length(names); i++) {
+			let setname = names[i][0];
+			let addrs = names[i][1];
+
+			if (type(sw__nft_set_exists) != "function")
+				break;
+
+			if (sw__nft_set_exists(setname) != true)
+				continue;
+
+			let r = sw__nft_set_replace(setname, addrs);
+
+			if (type(r) == "object" && r["ok"] == true) {
+				out["sets"] = out["sets"] + 1;
+				out["elements"] = out["elements"] + length(addrs);
+			}
+			else {
+				sw__push(out["errors"], "写入集合 " + setname + " 失败："
+				                          + ((type(r) == "object") ? r["error"] : "未知错误"));
+			}
+		}
+	}
+
+	return out;
+}
+
+/* 上一次解析成功的记录（用来在本轮失败时沿用地址） */
+function sds_prev_domain(domain) {
+	if (SDS.last == null || type(SDS.last) != "object")
+		return null;
+
+	let d = SDS.last["domains"];
+
+	if (type(d) != "object")
+		return null;
+
+	let e = d[domain];
+
+	return (type(e) == "object") ? e : null;
+}
+
+function sds_cache_write(doc) {
+	try {
+		let dir = "/var/run";
+
+		sw__fs_write(SDS_CACHE_PATH, sprintf("%J", doc));
+	} catch (e) { }
+}
+
+function sw_dns_self_status() {
+	if (SDS.last != null)
+		return SDS.last;
+
+	let doc = null;
+
+	try { doc = sw_read_json(SDS_CACHE_PATH); } catch (e) { doc = null; }
+
+	if (type(doc) == "object") {
+		SDS.last = doc;
+		return doc;
+	}
+
+	return { at: 0, mode: "off", domains: {}, sets: 0, elements: 0, errors: [] };
+}
+
+function sw_dns_self_clear() {
+	SDS.at = 0;
+	SDS.last = null;
+	SDS.last_sig = null;
+}
+
+/*
+ * 主入口：解析全部策略域名并写集合。
+ * opts.force = true 时忽略刷新周期（手动「立即解析」/配置变更时）。
+ */
+function sw_dns_self_refresh(m, opts) {
+	let o = (type(opts) == "object") ? opts : {};
+	let conf = sds_conf(m);
+	let res = { ok: true, skipped: false, reason: null, domains: [], sets: 0, elements: 0, errors: [] };
+
+	if (conf["enabled"] != true) {
+		res["skipped"] = true;
+		res["reason"] = "settings.dns.mode=off，未启用自建解析";
+		return res;
+	}
+
+	/* 第一次刷新前先把上次结果读回内存，否则重启后「沿用上次结果」没有依据 */
+	if (SDS.last == null) {
+		try { sw_dns_self_status(); } catch (e) { }
+	}
+
+	let targets = sds_targets(m, conf);
+
+	if (length(targets) == 0) {
+		res["skipped"] = true;
+		res["reason"] = "没有需要解析的域名";
+		return res;
+	}
+
+	let now = time();
+
+	if (o["force"] != true && SDS.at > 0 && (now - SDS.at) < conf["refresh"]) {
+		res["skipped"] = true;
+		res["reason"] = "未到刷新周期（" + conf["refresh"] + " 秒）";
+		res["sets"] = (SDS.last != null) ? SDS.last["sets"] : 0;
+		return res;
+	}
+
+	let results = [];
+	let v4n = 0, v6n = 0;
+	let t0 = time();
+	let over_budget = false;
+	let stale_n = 0;
+
+	for (let i = 0; i < length(targets); i++) {
+		let t = targets[i];
+		let r = null;
+
+		if (over_budget == true) {
+			r = { domain: t["domain"], v4: [], v6: [], server: null, at: time(), ok: false,
+			      error: "本轮解析预算（" + SDS_ROUND_BUDGET + " 秒）已用完" };
+		}
+		else {
+			r = sds_resolve_failover(t["domain"], conf, m, t0);
+
+			if ((time() - t0) >= SDS_ROUND_BUDGET)
+				over_budget = true;
+		}
+
+		r["base"] = t["base"];
+		r["policy"] = t["policy"];
+
+		/* 本轮失败时不要清空集合：沿用上次解析到的地址，否则上游抖动一下就会
+		   把集合清空、域名策略瞬间失效（线路照旧，但分流目标丢了）。 */
+		if (r["ok"] != true) {
+			let prev = sds_prev_domain(t["domain"]);
+
+			/* 注意：沿用上次结果的条目本身 ok=false（只带 stale=true），
+			   这里必须把 stale 也算作可用，否则上游持续不通时第二轮会把集合清空。 */
+			if (type(prev) == "object" && (prev["ok"] == true || prev["stale"] == true)
+			    && (length(prev["v4"]) + length(prev["v6"])) > 0) {
+				r["v4"] = prev["v4"];
+				r["v6"] = prev["v6"];
+				r["server"] = prev["server"];
+				r["stale"] = true;
+
+				stale_n = stale_n + 1;
+			}
+		}
+
+		if (r["ok"] != true) {
+			if (r["stale"] == true) {
+				sw_logx("dns", "warn", sprintf("自建解析失败，沿用上次结果：%s（上游 %s）%s",
+				                      t["domain"], join(",", conf["servers"]),
+				                      (r["error"] != null) ? "：" + r["error"] : ""));
+			}
+			else {
+				sw_logx("dns", "warn", sprintf("自建解析失败：%s（上游 %s）%s",
+				                      t["domain"], join(",", conf["servers"]),
+				                      (r["error"] != null) ? "：" + r["error"] : ""));
+			}
+
+			sw__push(res["errors"], t["domain"] + "：" + ((r["error"] != null) ? r["error"] : "失败"));
+		}
+
+		v4n = v4n + length(r["v4"]);
+		v6n = v6n + length(r["v6"]);
+
+		sw__push(results, r);
+	}
+
+	res["stale"] = stale_n;
+	res["over_budget"] = over_budget;
+
+	let w = sds_write_sets(m, results, conf);
+
+	res["sets"] = w["sets"];
+	res["elements"] = w["elements"];
+
+	for (let i = 0; i < length(w["errors"]); i++)
+		sw__push(res["errors"], w["errors"][i]);
+
+	let domains_doc = {};
+
+	for (let i = 0; i < length(results); i++) {
+		let r = results[i];
+
+		let prev = sds_prev_domain(r["domain"]);
+
+		domains_doc[r["domain"]] = {
+			v4: (type(r["used_v4"]) == "array") ? r["used_v4"] : r["v4"],
+			v6: (type(r["used_v6"]) == "array") ? r["used_v6"] : r["v6"],
+			server: r["server"],
+			at: (r["stale"] == true && type(prev) == "object") ? prev["at"] : r["at"],
+			ok: r["ok"],
+			error: r["error"],
+			stale: (r["stale"] == true),
+			policy: r["policy"],
+			base: r["base"]
+		};
+
+		sw__push(res["domains"], { domain: r["domain"], v4: domains_doc[r["domain"]]["v4"],
+		                          v6: domains_doc[r["domain"]]["v6"], ok: r["ok"],
+		                          server: r["server"], policy: r["policy"] });
+	}
+
+	SDS.at = now;
+
+	let doc = {
+		at: now,
+		mode: conf["mode"],
+		ttl: conf["ttl"],
+		refresh: conf["refresh"],
+		servers: conf["servers"],
+		line: conf["line"],
+		domains: domains_doc,
+		sets: res["sets"],
+		elements: res["elements"],
+		stale: stale_n,
+		over_budget: over_budget,
+		errors: res["errors"]
+	};
+
+	SDS.last = doc;
+	sds_cache_write(doc);
+
+	if (length(res["errors"]) > 0)
+		res["ok"] = false;
+
+	let extra = "";
+
+	if (stale_n > 0)
+		extra = extra + sprintf("，%d 个域名沿用上次结果", stale_n);
+
+	if (over_budget == true)
+		extra = extra + "（本轮超出 " + SDS_ROUND_BUDGET + " 秒预算，其余域名下次再解析）";
+
+	sw_logx("dns", (res["ok"] == true) ? "notice" : "warn",
+	        sprintf("自建解析完成（%s）：%d 个域名，v4 %d 个地址 / v6 %d 个地址，写入 %d 个集合（%d 个元素），上游 %s%s",
+	                conf["mode"], length(results), v4n, v6n, res["sets"], res["elements"],
+	                join(",", conf["servers"]), extra));
+
+	return res;
 }

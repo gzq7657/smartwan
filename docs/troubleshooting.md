@@ -12,52 +12,75 @@
 
 ## 1. 线路运营商识别不到（`operator=unknown`）
 
+### 先说清楚识别方式（1.0.7 起）
+
+| 线路类型 | 识别方式 |
+|---|---|
+| **IPv4 线路**（`family` 为 `ipv4`/`both` 且有 v4 地址） | **走这条线路**访问 `https://myip.ipip.net/json`，用返回的出口公网 IP 与归属运营商定案 |
+| **IPv6 线路** | GEO 库按公网 IP 做最长前缀匹配（和以前一样） |
+| 手填 `interface.operator` | 直接采用，优先级最高 |
+
 ### 症状
 
 ```sh
 ubus call smartwan status | jsonfilter -e '@.ifaces'
-# 期望看到 "operator":"telecom" 之类；实际是 "operator":"unknown"
+# 期望看到 "operator":"telecom"、"operator_source":"ipip" 之类；实际是 "operator":"unknown"
 ```
 
 LuCI「网络 → 多线管理 → 线路」里运营商列显示 `unknown`；`balance.mode='operator'`
 的运营商优先调度完全不生效。
 
-### 原因与排查（按概率排序）
+### 排查（按概率排序）
 
 ```sh
-# ① GEO 库有没有数据？（最常见）
+# ① 实测到底成没成？（IPv4 线路，最快的一步）
+cat /var/run/smartwan/operator.json
+#   ok=true  → 识别成功，看 operator/ip/org 是否符合预期
+#   ok=false → 看 error 字段；成功结果缓存 6 小时，失败缓存 10 分钟
+
+# ② 手动跑一遍，看是「线路不通」还是「域名解析不了」
+curl -4 -s -m 8 --interface pppoe-wan1 https://myip.ipip.net/json
+#   有 JSON 返回 {"ret":"ok","data":{"ip":"...","location":[...]}} → 说明这条线路可用，
+#   那问题在插件里（看 logread -e '运营商识别'）
+#   卡住/报错 → 换线路名再试；都失败说明 PPPoE 没拨通或该线路本身没网
+
+# ③ 接口域名解析不了？（插件用 settings.dns_servers[0] 查 A 记录，不经过 dnsmasq）
+nslookup -query=a myip.ipip.net 223.5.5.5
+#   没有 Address → 上游不通，检查 uci show smartwan.settings.dns_servers 与本机 DNS
+
+# ④ IPv6 线路 / 实测失败回落 GEO 库：库有没有数据？
 smartwan geo status
-#   sets 里 cn_v4 / isp_telecom_v4 ... 的 count 全是 0 → 库是空的，看第 2 节
 nft list set inet smartwan isp_telecom_v4 | head -n 5
+#   count 全是 0 → 库是空的，看第 2 节
 
-# ② 线路拿到公网地址了吗？识别用线路的 src4/src6 去查库
-ubus call smartwan status | jsonfilter -e '@.ifaces.wan1.src4' -e '@.ifaces.wan1.src6'
-ubus call network.interface.wan status | jsonfilter -e '@.ipv4-address' -e '@.ipv6-address'
-#   只有私网地址（10.x / 172.16-31.x / 192.168.x / fc00::）→ 无法识别，属预期
-
-# ③ 该 IP 到底在不在库里（.nft 元素文件可以直接当 --db 用）
+# ⑤ 该 IP 到底在不在库里（.nft 元素文件可以直接当 --db 用）
 /usr/sbin/smartwan-cidr check --family 4 --db /usr/share/smartwan/data/telecom_v4.nft --ip 223.5.5.5
 #   命中输出 1，未命中输出 0
 
-# ③b 一次问四个运营商库，看哪个先命中（和 geo.uc 的识别顺序一致）
+# ⑤b 一次问四个运营商库，看哪个先命中（和 geo.uc 的识别顺序一致）
 /usr/sbin/smartwan-cidr match --ip 223.5.5.5 \
   --db /usr/share/smartwan/data/telecom_v4.nft \
   --db /usr/share/smartwan/data/unicom_v4.nft \
   --db /usr/share/smartwan/data/mobile_v4.nft \
   --db /usr/share/smartwan/data/cernet_v4.nft
 #   输出首个命中的序号（0=telecom 1=unicom 2=mobile 3=cernet），-1 = 四个库都不命中
-
-# ④ GEO 总开关 / 段是否存在
-uci show smartwan.geo | head
 ```
+
+> 日志里搜 `运营商识别` 能看到每一轮的结论：
+> `运营商识别（IPv4 走本线路访问 ipip）：线路 wan 出口 183.252.217.120 → 移动（mobile）`
+> 或 `线路 wan1 失败（解析不了 myip.ipip.net），回退 GEO 库`。
 
 ### 修复
 
 ```sh
-# 库是空的 → 先更新（或离线导入，见第 2 节）
+# 库是空的（仅影响 IPv6 线路与回落路径）→ 先更新（离线导入见第 2 节）
 /usr/sbin/smartwan-geo --force
 
-# 库有数据但仍识别不到 → 手填覆盖（最省事，且不会被下次更新冲掉）
+# 想让插件立刻重新实测（正常情况下 6 小时才重测一次）
+rm -f /var/run/smartwan/operator.json
+ubus call smartwan reconfigure
+
+# 实测和 GEO 都给不出结果（例如小运营商、专线）→ 手填覆盖，最省事且不会被下次更新冲掉
 uci set smartwan.wan1.operator='telecom'     # auto/telecom/unicom/mobile/cernet/other
 uci commit smartwan
 ubus call smartwan reconfigure
@@ -66,8 +89,9 @@ ubus call smartwan reconfigure
 ubus call smartwan status | jsonfilter -e '@.ifaces'
 ```
 
-> 识别是「最长前缀匹配、命中即返回」，顺序 `telecom → unicom → mobile → cernet`。
+> GEO 库识别是「最长前缀匹配、命中即返回」，顺序 `telecom → unicom → mobile → cernet`。
 > 一个小运营商（如广电/鹏博士）通常不在四个库里 → 属于 `other`，手填即可。
+> 有了 ipip 实测之后，IPv4 线路基本不再受这四个库的限制（CGNAT 大内网也能识别）。
 
 ---
 

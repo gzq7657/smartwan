@@ -108,18 +108,19 @@ try { sw__nft_nfs = require("fs"); } catch (e) { sw__nft_nfs = null; }
 /* 进程内“只告警/只记录一次”去重表：状态抖动/多轮重算时不刷屏（key 里带原因，原因变了才重新记录） */
 let sw__nft_warned_once = {};
 
-function sw__nft_log_once(key, level, msg) {
+function sw__nft_log_once(key, level, msg, cat) {
 	if (sw__nft_warned_once[key])
 		return false;
 
 	sw__nft_warned_once[key] = true;
-	sw_log((type(level) == "string") ? level : "info", msg);
+
+	sw_logx((type(cat) == "string") ? cat : "run", (type(level) == "string") ? level : "info", msg);
 
 	return true;
 }
 
-function sw__nft_warn_once(key, msg) {
-	return sw__nft_log_once(key, "warn", msg);
+function sw__nft_warn_once(key, msg, cat) {
+	return sw__nft_log_once(key, "warn", msg, cat);
 }
 
 /* ------------------------------------------------------------------ 路径 */
@@ -463,7 +464,7 @@ function sw__nft_build_ctx(m, status, opts) {
 	let mask = sw_hex(settings["mark_mask"]);
 
 	if (mask == null || mask <= 0)
-		mask = 0xff0000;
+		mask = 0x1f000;
 
 	let pm = sw_hex(settings["proxy_mark"]);
 
@@ -702,7 +703,7 @@ function sw__nft_operator_lines(ctx) {
 	if (!sw_bool(ctx["geo"]["enabled"])) {
 		if (!ctx["warned"]["op_geo_off"]) {
 			ctx["warned"]["op_geo_off"] = true;
-			sw_log("warn", "balance.mode=operator 但 geo.enabled=0（GEO 集合未声明），退化为加权调度");
+			sw_logx("balance", "warn", "balance.mode=operator 但 geo.enabled=0（GEO 集合未声明），退化为加权调度");
 		}
 
 		return lines;
@@ -758,7 +759,7 @@ function sw__nft_operator_lines(ctx) {
 
 	if (hit == 0 && !ctx["warned"]["op_no_line"]) {
 		ctx["warned"]["op_no_line"] = true;
-		sw_log("warn", "balance.mode=operator：没有任何调度线路的运营商已识别（operator_resolved=unknown），"
+		sw_logx("balance", "warn", "balance.mode=operator：没有任何调度线路的运营商已识别（operator_resolved=unknown），"
 		               + "全部流量按加权回落；可在接口段手填 operator 或先更新 GEO 库");
 	}
 
@@ -969,7 +970,7 @@ function sw__nft_policy_lines(ctx, p, chain) {
 		let iface = p["iface"];
 
 		if (type(iface) != "object") {
-			sw_log("warn", sprintf("策略 %s 的目标线路不存在，跳过该策略", p["name"]));
+			sw_logx("policy", "warn", sprintf("策略 %s 的目标线路不存在，跳过该策略", p["name"]));
 			return out;
 		}
 
@@ -1018,7 +1019,7 @@ function sw__nft_policy_lines(ctx, p, chain) {
 
 	/* design-v2 2.5：match_geo 依赖 GEO 集合；geo 关闭时集合未声明，规则无法生成 */
 	if (length(geoq) > 0 && !sw_bool(geo["enabled"])) {
-		sw_log("warn", sprintf("策略 %s 使用 match_geo=%s，但 geo.enabled=0（GEO 集合未声明），跳过该策略",
+		sw_logx("policy", "warn", sprintf("策略 %s 使用 match_geo=%s，但 geo.enabled=0（GEO 集合未声明），跳过该策略",
 		                       p["name"], geoq));
 		return out;
 	}
@@ -1040,7 +1041,7 @@ function sw__nft_policy_lines(ctx, p, chain) {
 		v6_ok = false;
 
 	if (!v4_ok && !v6_ok) {
-		sw_log("warn", sprintf("策略 %s 的源/目的地址族互相排斥，规则不会命中，跳过", p["name"]));
+		sw_logx("policy", "warn", sprintf("策略 %s 的源/目的地址族互相排斥，规则不会命中，跳过", p["name"]));
 		return out;
 	}
 
@@ -1113,7 +1114,7 @@ function sw__nft_policy_lines(ctx, p, chain) {
 			if (!sw_bool(ctx["geo_sets_map"][sn])) {
 				if (!ctx["warned"]["geo_set_" + sn]) {
 					ctx["warned"]["geo_set_" + sn] = true;
-					sw_log("warn", sprintf("策略 %s 需要的 GEO 集合 %s 未声明（geo.enabled/ipv6 设置？），跳过 %s 侧规则",
+					sw_logx("policy", "warn", sprintf("策略 %s 需要的 GEO 集合 %s 未声明（geo.enabled/ipv6 设置？），跳过 %s 侧规则",
 					                       p["name"], sn, f));
 				}
 
@@ -1123,7 +1124,7 @@ function sw__nft_policy_lines(ctx, p, chain) {
 			if (geoq == "not_cn" && !sw_bool(ctx["geo"]["data"][sn])) {
 				if (!ctx["warned"]["geo_data_" + sn]) {
 					ctx["warned"]["geo_data_" + sn] = true;
-					sw_log("warn", sprintf("GEO 国内数据 %s 缺失（%s/%s.nft），为避免 not_cn 变成“全部命中”而跳过该侧规则；"
+					sw_logx("geo", "warn", sprintf("GEO 国内数据 %s 缺失（%s/%s.nft），为避免 not_cn 变成“全部命中”而跳过该侧规则；"
 					                       + "请先执行 smartwan geo update", sn, sw__nft_data_dir, sn));
 				}
 
@@ -1220,8 +1221,92 @@ function sw__nft_policy_lines(ctx, p, chain) {
 	return out;
 }
 
-/* ------------------------------------------------------------------ 链 */
+/*
+ * 把「分流规则自上而下的顺序」写进日志。
+ * 用户排查「我的域名到底走了哪条线」时，第一现场就是这条日志：规则顺序错了，
+ * 域名策略就永远不会命中（内置的「非国内 → return」曾经抢在最前面，正是如此）。
+ */
+/* 最近一次生成规则时的上下文：txn.uc 自己 nft -f 下发（mode=file）时不会走
+   sw_nft_apply 的成功分支，也就没人公告规则顺序，所以留一份给 sw__nft_announce_last()。 */
+let sw__nft_ctx_last = null;
+let sw__nft_announce_sig = null;
 
+function sw__nft_announce_policies(ctx) {
+	let pols = ctx["policies"];
+
+	if (type(pols) != "array" || length(pols) == 0)
+		return;
+
+	let parts = [];
+
+	for (let i = 0; i < length(pols); i++) {
+		let p = pols[i];
+
+		if (type(p) != "object")
+			continue;
+
+		let tgt = "";
+
+		if (p["kind"] == "iface" && type(p["iface"]) == "object") {
+			let lb = p["iface"]["label"];
+			tgt = (type(lb) == "string" && length(lb) > 0) ? lb : ("" + p["iface"]["name"]);
+		}
+		else {
+			tgt = (type(p["target"]) == "string") ? p["target"] : "?";
+		}
+
+		let what = [];
+
+		if (type(p["domain"]) == "array" && length(p["domain"]) > 0)
+			sw__push(what, sprintf("域名 %d", length(p["domain"])));
+
+		if (type(p["dst4"]) == "array" && length(p["dst4"]) > 0)
+			sw__push(what, sprintf("目标IP %d", length(p["dst4"])));
+
+		if (type(p["dst6"]) == "array" && length(p["dst6"]) > 0)
+			sw__push(what, sprintf("目标IPv6 %d", length(p["dst6"])));
+
+		if (type(p["match_geo"]) == "string" && length(p["match_geo"]) > 0)
+			sw__push(what, "GEO=" + p["match_geo"]);
+
+		if (p["synthetic"] == true)
+			sw__push(what, "内置兜底");
+
+		sw__push(parts, sprintf("%d) %s%s → %s", i + 1, p["name"],
+		                        (length(what) > 0) ? "（" + sw__join(what, "/") + "）" : "", tgt));
+	}
+
+	sw_logx("policy", "notice", "分流规则顺序（自上而下，先命中先返回）：" + sw__join(parts, "；"));
+}
+
+/* 供 txn.uc 在 nft -f 成功后调用；同一份顺序只公告一次，避免健康检查反复下发时刷屏 */
+function sw__nft_announce_last() {
+	let ctx = sw__nft_ctx_last;
+
+	if (type(ctx) != "object" || type(ctx["policies"]) != "array")
+		return false;
+
+	let sig = "";
+
+	for (let i = 0; i < length(ctx["policies"]); i++) {
+		let p = ctx["policies"][i];
+
+		if (type(p) != "object")
+			continue;
+
+		sig = sig + ("" + p["name"]) + ">" + ("" + p["target"]) + ";";
+	}
+
+	if (sig == sw__nft_announce_sig)
+		return false;
+
+	sw__nft_announce_sig = sig;
+	sw__nft_announce_policies(ctx);
+
+	return true;
+}
+
+/* ------------------------------------------------------------------ 链 */
 /*
  * design-v2 9.2：与 Open-Box / sing-box 共存的前置保护规则。
  * 必须放在 pre/out 链**最前面**（在 ct mark 恢复规则之前），否则会先给这些包打上
@@ -1232,6 +1317,101 @@ function sw__nft_policy_lines(ctx, p, chain) {
  *      本插件选线对它没有意义 —— `ip daddr <cidr> return`，v6 网段给 `ip6 daddr <cidr> return`
  *      （settings.ipv6=0 时跳过 v6 网段并记 info）。
  */
+/*
+ * 自建域名解析的「出接口守卫」。
+ *
+ * 为什么需要：解析请求是本机 nslookup 发出去的，如果不打 mark，它会走主路由表，
+ * 而代理插件（Open-Box/sing-box 之类）通常把 53 端口整个劫持掉 —— 于是我们查到的
+ * 还是 FakeIP，等于白干。这里给「发往自建解析上游 DNS 的 53 端口报文」打上目标线路
+ * 的 mark，让它从指定线路出去，绕过代理的 DNS 劫持。
+ *
+ * 只在 mark 还是 0 的报文上生效：代理自己打的保留 mark（0x2023/0x2024）不能覆盖。
+ */
+function sw__nft_dns_guard(ctx) {
+	let out = [];
+	let st = (type(ctx["settings"]) == "object") ? ctx["settings"] : {};
+	let d = (type(st["dns"]) == "object") ? st["dns"] : {};
+	let mode = (type(d["mode"]) == "string") ? d["mode"] : "off";
+
+	if (mode != "self" && mode != "own" && mode != "both")
+		return out;
+
+	let servers = (type(d["servers"]) == "array") ? d["servers"] : [];
+	let v4 = [], v6 = [];
+
+	for (let i = 0; i < length(servers); i++) {
+		let a = servers[i];
+		let n = null;
+
+		try { n = sw__norm_v4(a); } catch (e) { n = null; }
+
+		if (n != null) {
+			sw__push(v4, n);
+			continue;
+		}
+
+		try { n = sw__norm_v6(a); } catch (e) { n = null; }
+
+		if (n != null)
+			sw__push(v6, n);
+	}
+
+	if (length(v4) == 0 && length(v6) == 0)
+		return out;
+
+	let mark = sw__nft_dns_guard_mark(ctx, d);
+
+	if (mark == null) {
+		sw_logx("dns", "warn", "自建解析没有可用线路（settings.dns.line 未命中在线线路），解析请求将走主路由表");
+
+		return out;
+	}
+
+	let markstr = sw_hexstr(int(mark));
+	let head = "meta mark 0x0 meta l4proto { tcp, udp } th dport 53 ";
+
+	if (length(v4) > 0)
+		sw__push(out, "ip daddr { " + sw__join(v4, ", ") + " } " + head
+		               + "meta mark set " + markstr + " return comment \"sw_dns_guard\"");
+
+	if (length(v6) > 0)
+		sw__push(out, "ip6 daddr { " + sw__join(v6, ", ") + " } " + head
+		               + "meta mark set " + markstr + " return comment \"sw_dns_guard\"");
+
+	return out;
+}
+
+/* 解析请求该打哪条线路的 mark：settings.dns.line = auto/线路名/none */
+function sw__nft_dns_guard_mark(ctx, d) {
+	let line = (type(d["line"]) == "string") ? d["line"] : "auto";
+
+	if (line == "none")
+		return null;
+
+	let eff = ctx["eff"];
+	let list = (type(eff) == "object" && type(eff["list"]) == "array") ? eff["list"] : [];
+
+	if (length(list) == 0)
+		return null;
+
+	if (line == "auto" || length(line) == 0) {
+		let m = list[0]["mark"];
+
+		return (type(m) == "int" || type(m) == "double") ? int(m) : null;
+	}
+
+	for (let i = 0; i < length(list); i++)
+		if (list[i]["name"] == line)
+			return int(list[i]["mark"]);
+
+	/* 指定线路不在调度集合里（离线/禁用）时退回第一条，且只警告一次 */
+	sw__nft_warn_once("dns_line|" + line,
+		sprintf("settings.dns.line=%s 不在可调度线路里，解析请求改走 %s",
+		        line, ("" + list[0]["name"])), "dns");
+
+	return int(list[0]["mark"]);
+}
+
 function sw__nft_protect_lines(ctx) {
 	let lines = [];
 	let rmarks = ctx["reserved_marks"];
@@ -1383,6 +1563,8 @@ function sw__nft_generate(ctx) {
 	let eff = ctx["eff"];
 	let geo = ctx["geo"];
 
+	sw__nft_ctx_last = ctx;
+
 	sw__push(lines, "# smartwan nftables 规则集 —— 由 nft.uc 自动生成，请勿手工修改");
 	sw__push(lines, sprintf("# settings.mode=%s balance.mode=%s 调度线路=%d 策略=%d cn_direct=%d",
 	                        ctx["router"] ? "router" : "failover", ctx["mode"],
@@ -1442,6 +1624,12 @@ function sw__nft_generate(ctx) {
 
 	sw__push(lines, "\tchain out {");
 	sw__push(lines, "\t\ttype route hook output priority " + prio + "; policy accept;");
+
+	/* 自建解析的 DNS 出接口守卫必须排在最前面（先打标再谈其它处置） */
+	let dguard = sw__nft_dns_guard(ctx);
+
+	for (let i = 0; i < length(dguard); i++)
+		sw__push(lines, "\t\t" + dguard[i]);
 
 	for (let i = 0; i < length(out); i++)
 		sw__push(lines, "\t\t" + out[i]);
@@ -1517,6 +1705,207 @@ function sw__nft_snapshot() {
 	return txt;
 }
 
+/* ------------------------------------------------------ 域名集合保活（重下发不丢元素） */
+
+/*
+ * 域名策略靠两条腿走路：dnsmasq 通过 nftset 把解析结果灌进 d_<策略>_v4/v6，
+ * nft 规则再去匹配这些集合。而本插件的下发方式是「delete table + 重建」，
+ * 元素会随表一起消失，要等客户端重新解析一次才会回来 —— 这中间策略完全不命中，
+ * 表现就是「域名分流没生效」。所以重建前备份元素，重建成功后原样灌回去。
+ */
+
+/* 取出待下发文本里所有域名集合名（命名约定 d_xxx，见 sw__nft_setbase） */
+function sw__nft_dns_setnames(text) {
+	let out = [];
+
+	if (type(text) != "string")
+		return out;
+
+	let lines = sw__split(text, "\n");
+
+	for (let i = 0; i < length(lines); i++) {
+		let ln = sw__trim(lines[i]);
+
+		if (substr(ln, 0, 4) != "set ")
+			continue;
+
+		let rest = sw__trim(substr(ln, 4));
+		let cut = length(rest);
+
+		for (let j = 0; j < length(rest); j++) {
+			let c = substr(rest, j, 1);
+
+			if (c == " " || c == "{" || c == "\t") {
+				cut = j;
+				break;
+			}
+		}
+
+		let nm = substr(rest, 0, cut);
+
+		if (length(nm) < 3 || substr(nm, 0, 2) != "d_")
+			continue;
+
+		let dup = false;
+
+		for (let k = 0; k < length(out); k++)
+			if (out[k] == nm)
+				dup = true;
+
+		if (!dup)
+			sw__push(out, nm);
+	}
+
+	return out;
+}
+
+/* 集合是否存在（自建解析写集合前必须先确认，nft add element 对不存在的集合会整批失败） */
+function sw__nft_set_exists(name) {
+	if (!sw__is_token(name))
+		return false;
+
+	let r = sw_run("nft list set inet smartwan " + name, 15);
+
+	return (type(r) == "object" && r["code"] == 0);
+}
+
+/*
+ * 用一个地址列表「整体替换」集合内容（flush + add 放在同一次 nft 调用里）。
+ * 域名解析结果是会变的（CDN 轮换、TTL 到期），只增不删会让集合无限膨胀、
+ * 而且过期地址会一直把流量导到已经不通的线路，所以这里必须整体替换。
+ */
+function sw__nft_set_replace(name, addrs) {
+	let res = { ok: false, error: null, count: 0 };
+
+	if (!sw__is_token(name)) {
+		res["error"] = "非法集合名: " + ("" + name);
+		return res;
+	}
+
+	let list = [];
+
+	for (let i = 0; addrs != null && i < length(addrs); i++) {
+		let a = addrs[i];
+
+		if (type(a) != "string" || length(sw__trim(a)) == 0)
+			continue;
+
+		sw__push(list, sw__trim(a));
+	}
+
+	let cmd = "nft flush set inet smartwan " + name;
+
+	if (length(list) > 0)
+		cmd = cmd + "; nft add element inet smartwan " + name + " { " + sw__join(list, ", ") + " }";
+
+	let r = sw_run(cmd, 20);
+
+	if (type(r) != "object" || r["code"] != 0) {
+		res["error"] = sw__trim((type(r) == "object" && type(r["out"]) == "string") ? r["out"] : "nft 执行失败");
+		return res;
+	}
+
+	res["ok"] = true;
+	res["count"] = length(list);
+
+	return res;
+}
+
+/* 读一个集合的现有元素（nft list set 的文本里只有 elements = { a, b } 一行/一块） */
+function sw__nft_set_elements(name) {
+	let out = [];
+
+	if (!sw__is_token(name))
+		return out;
+
+	let r = sw_run("nft list set inet smartwan " + name, 15);
+
+	if (type(r) != "object" || r["code"] != 0 || type(r["out"]) != "string")
+		return out;
+
+	let txt = r["out"];
+	let k = sw__index_of(txt, "elements = {");
+
+	if (k < 0)
+		return out;
+
+	let body = substr(txt, k + 12, length(txt) - k - 12);
+	let end = sw__index_of(body, "}");
+
+	if (end < 0)
+		return out;
+
+	body = substr(body, 0, end);
+
+	let items = sw__split(body, ",");
+
+	for (let i = 0; i < length(items); i++) {
+		let it = sw__trim(items[i]);
+
+		if (length(it) > 0)
+			sw__push(out, it);
+	}
+
+	return out;
+}
+
+/* 备份：{ 集合名: [元素...] }（只记非空集合） */
+function sw__nft_dns_snapshot(names) {
+	let out = {};
+
+	for (let i = 0; i < length(names); i++) {
+		let el = sw__nft_set_elements(names[i]);
+
+		if (length(el) > 0)
+			out[names[i]] = el;
+	}
+
+	return out;
+}
+
+/* 回灌：失败只记 debug（集合暂时为空不影响数据面，等 DNS 解析再灌回来） */
+function sw__nft_dns_restore(snap) {
+	let total = 0;
+
+	if (type(snap) != "object")
+		return 0;
+
+	let names = sw__keys(snap);
+
+	for (let i = 0; i < length(names); i++) {
+		let name = names[i];
+		let el = snap[name];
+
+		if (type(el) != "array" || length(el) == 0 || !sw__is_token(name))
+			continue;
+
+		let ok_all = true;
+
+		for (let off = 0; off < length(el); off = off + 200) {
+			let chunk = [];
+
+			for (let j = off; j < off + 200 && j < length(el); j++)
+				sw__push(chunk, el[j]);
+
+			let cmd = sprintf("nft add element inet smartwan %s { %s }", name, sw__join(chunk, ", "));
+			let r = sw_run(cmd, 15);
+
+			if (type(r) != "object" || r["code"] != 0) {
+				ok_all = false;
+				break;
+			}
+		}
+
+		if (ok_all)
+			total = total + length(el);
+	}
+
+	if (total > 0)
+		sw_logx("policy", "info", sprintf("域名集合元素已保留：%d 条（重下发不再清空域名分流结果）", total));
+
+	return total;
+}
+
 /*
  * 单次事务下发（M3）：存在旧表时脚本头加 `delete table inet smartwan`，与表定义放在
  * **同一个 nft -f 事务**里，原子替换，不会出现“无规则可匹配”的空窗。
@@ -1535,6 +1924,9 @@ function sw__nft_commit(text) {
 	let exists = sw__nft_exists();
 	let prev = exists ? sw__nft_snapshot() : null;
 
+	/* 域名集合里的元素是 dnsmasq 一点点灌进来的，删表会一起带走 —— 先备份 */
+	let dns_snap = exists ? sw__nft_dns_snapshot(sw__nft_dns_setnames(text)) : {};
+
 	/* 先把旧规则文本落到磁盘，确保删表前随时可重放（M3 要求） */
 	if (type(prev) == "string" && length(prev) > 0)
 		sw__fs_write(sw__nft_prev_path(), "delete table inet smartwan\n" + prev);
@@ -1546,8 +1938,11 @@ function sw__nft_commit(text) {
 
 	let r = sw_run("nft -f " + sw__sh_quote(path), 30);
 
-	if (r["code"] == 0)
+	if (r["code"] == 0) {
+		sw__nft_dns_restore(dns_snap);
+
 		return { ok: true, path: path, error: null, prev: prev, existed: exists };
+	}
 
 	sw__fs_write(sw__nft_last_path(), full);
 
@@ -1568,7 +1963,7 @@ function sw__nft_last_resort(text, prev, errors) {
 	if (type(prev) == "string" && length(prev) > 0)
 		sw__fs_write(sw__nft_prev_path(), "delete table inet smartwan\n" + prev);
 
-	sw_log("warn", "所有 nft 语法变体均失败，已进入空窗期：删除 inet smartwan 表后立即重下发"
+	sw_logx("run", "warn", "所有 nft 语法变体均失败，已进入空窗期：删除 inet smartwan 表后立即重下发"
 	               + "（旧规则已存 " + sw__nft_prev_path() + " 可回滚）："
 	               + ((type(errors) == "array") ? sw__join(errors, " | ") : ""));
 
@@ -1582,7 +1977,7 @@ function sw__nft_last_resort(text, prev, errors) {
 	let r = sw_run("nft -f " + sw__sh_quote(wrapper), 30);
 
 	if (r["code"] == 0) {
-		sw_log("notice", "空窗期结束：删表后立即重下发成功");
+		sw_logx("run", "notice", "空窗期结束：删表后立即重下发成功");
 		return { ok: true, error: null };
 	}
 
@@ -1596,9 +1991,9 @@ function sw__nft_last_resort(text, prev, errors) {
 		let r2 = sw_run("nft -f " + sw__sh_quote(prevpath), 30);
 
 		if (r2["code"] == 0)
-			sw_log("notice", "空窗期兜底：已重放上一份规则集");
+			sw_logx("run", "notice", "空窗期兜底：已重放上一份规则集");
 		else
-			sw_log("err", "空窗期兜底失败，重放旧规则也失败：" + sw__trim(r2["out"]));
+			sw_logx("run", "err", "空窗期兜底失败，重放旧规则也失败：" + sw__trim(r2["out"]));
 	}
 
 	return { ok: false, error: msg };
@@ -1677,14 +2072,14 @@ function sw__nft_variants(mode) {
  */
 function sw_nft_render(m, status, opts) {
 	if (type(m) != "object") {
-		sw_log("err", "sw_nft_render: 模型为空，拒绝生成");
+		sw_logx("run", "err", "sw_nft_render: 模型为空，拒绝生成");
 		return null;
 	}
 
 	let settings = sw__obj(m["settings"]);
 
 	if (!sw_bool(settings["enabled"])) {
-		sw_log("warn", "sw_nft_render: settings.enabled=0，没有规则集可生成");
+		sw_logx("run", "warn", "sw_nft_render: settings.enabled=0，没有规则集可生成");
 		return null;
 	}
 
@@ -1721,14 +2116,14 @@ function sw_nft_render_variants(m, status, opts) {
 	let out = [];
 
 	if (type(m) != "object") {
-		sw_log("err", "sw_nft_render_variants: 模型为空，拒绝生成");
+		sw_logx("run", "err", "sw_nft_render_variants: 模型为空，拒绝生成");
 		return out;
 	}
 
 	let settings = sw__obj(m["settings"]);
 
 	if (!sw_bool(settings["enabled"])) {
-		sw_log("warn", "sw_nft_render_variants: settings.enabled=0，没有规则集可生成");
+		sw_logx("run", "warn", "sw_nft_render_variants: settings.enabled=0，没有规则集可生成");
 		return out;
 	}
 
@@ -1772,7 +2167,7 @@ function sw_nft_apply(m, status, opts) {
 	};
 
 	if (type(m) != "object") {
-		sw_log("err", "sw_nft_apply: 模型为空，拒绝下发");
+		sw_logx("run", "err", "sw_nft_apply: 模型为空，拒绝下发");
 		sw__push(res["errors"], "模型为空");
 		return res;
 	}
@@ -1800,7 +2195,7 @@ function sw_nft_apply(m, status, opts) {
 	let variants = sw__nft_variants(ctx["mode"]);
 
 	if (!ctx["router"] && !want_full) {
-		sw_log("notice", "settings.mode=failover 没有 sched 增量路径（调度规则内联在 pre/out），改为全量下发");
+		sw_logx("balance", "notice", "settings.mode=failover 没有 sched 增量路径（调度规则内联在 pre/out），改为全量下发");
 		want_full = true;
 	}
 
@@ -1816,18 +2211,20 @@ function sw_nft_apply(m, status, opts) {
 			res["path"] = s["path"];
 			res["variant"] = 1;
 
-			sw_log("notice", sprintf("sched 链增量更新成功：调度线路 %d 条（未触碰 GEO 集合）",
+			sw_logx("geo", "notice", sprintf("sched 链增量更新成功：调度线路 %d 条（未触碰 GEO 集合）",
 			                         length(ctx["eff"]["list"])));
+
+			sw__nft_announce_last();
 
 			return res;
 		}
 
-		sw_log("warn", "sched 链增量更新失败，回退全量下发：" + s["error"]);
+		sw_logx("run", "warn", "sched 链增量更新失败，回退全量下发：" + s["error"]);
 		sw__push(res["errors"], "sched 增量: " + s["error"]);
 	}
 
 	if (ctx["eff"]["none"])
-		sw_log("warn", "当前没有可用调度线路，nft 默认动作为 return（回落主路由表）");
+		sw_logx("policy", "warn", "当前没有可用调度线路，nft 默认动作为 return（回落主路由表）");
 
 	let last_text = null;
 	let last_prev = null;
@@ -1847,15 +2244,17 @@ function sw_nft_apply(m, status, opts) {
 			res["variant"] = i + 1;
 
 			if (i > 0)
-				sw_log("warn", sprintf("nft 规则以兼容变体 %d/%d 下发成功（ops=%s inc=%s am=%s），首选语法未被当前 nft 接受",
+				sw_logx("run", "warn", sprintf("nft 规则以兼容变体 %d/%d 下发成功（ops=%s inc=%s am=%s），首选语法未被当前 nft 接受",
 				                       i + 1, length(variants), variants[i]["ops"],
 				                       variants[i]["inc"], variants[i]["am"] ? "on" : "off"));
 			else
-				sw_log("notice", sprintf("nft 下发成功（变体 1/%d）：策略 %d 条，参与调度线路 %d 条，"
+				sw_logx("geo", "notice", sprintf("nft 下发成功（变体 1/%d）：策略 %d 条，参与调度线路 %d 条，"
 				                         + "域名集合 %d 个，GEO 集合 %d 个（元素文件 %d 个）",
 				                         length(variants), length(ctx["policies"]),
 				                         length(ctx["eff"]["list"]), length(sw__nft_sets(ctx)),
 				                         length(ctx["geo_sets"]), length(sw__nft_include_lines(ctx))));
+
+			sw__nft_announce_last();
 
 			return res;
 		}
@@ -1863,7 +2262,7 @@ function sw_nft_apply(m, status, opts) {
 		let msg = commit["error"];
 
 		sw__push(res["errors"], msg);
-		sw_log("err", sprintf("nft 下发失败（变体 %d/%d）：%s；失败脚本见 %s",
+		sw_logx("run", "err", sprintf("nft 下发失败（变体 %d/%d）：%s；失败脚本见 %s",
 		                      i + 1, length(variants), msg, sw__nft_last_path()));
 	}
 
@@ -1890,7 +2289,7 @@ function sw_nft_apply(m, status, opts) {
 		}
 
 		sw__push(res["errors"], "空窗期兜底: " + lr["error"]);
-		sw_log("err", "nft 空窗期兜底也失败，规则集可能为空表；请检查 " + sw__nft_last_path());
+		sw_logx("run", "err", "nft 空窗期兜底也失败，规则集可能为空表；请检查 " + sw__nft_last_path());
 	}
 
 	return res;
@@ -1906,7 +2305,7 @@ function sw_nft_counters() {
 	let r = sw_run("nft -j list table inet smartwan", 20);
 
 	if (r["code"] != 0) {
-		sw_log("debug", "读取 nft 计数器失败（表不存在？）：" + sw__trim(r["out"]));
+		sw_logx("run", "debug", "读取 nft 计数器失败（表不存在？）：" + sw__trim(r["out"]));
 		return res;
 	}
 
@@ -1988,7 +2387,7 @@ function sw_nft_clear() {
 	let r = sw_run("nft delete table inet smartwan", 20);
 
 	if (r["code"] == 0) {
-		sw_log("notice", "已删除 nft 表 inet smartwan");
+		sw_logx("run", "notice", "已删除 nft 表 inet smartwan");
 		return res;
 	}
 
@@ -1996,7 +2395,7 @@ function sw_nft_clear() {
 
 	res["ok"] = false;
 	sw__push(res["errors"], msg);
-	sw_log("err", "删除 nft 表失败：" + msg);
+	sw_logx("run", "err", "删除 nft 表失败：" + msg);
 
 	return res;
 }

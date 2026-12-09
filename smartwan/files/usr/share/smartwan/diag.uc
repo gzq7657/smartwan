@@ -18,6 +18,8 @@
  *   [8] GEO 库状态（geo.uc 存在则调 sw_geo_status()，否则只看 /usr/share/smartwan/data）
  *   [9] 快照列表（snapshot.uc）
  *  [10] 代理兼容审计摘要（proxy.uc，只列检出/冲突条数与前几条原因）
+ *  [11] 自建域名解析（策略域名现在解析到哪些真实 IP、集合里有没有元素）
+ *  注：[1] 里还有每条线路的运营商 / 识别来源（ipip 实测 或 geo 库）/ 实测出口地址
  *
  * 只读约束：本文件只执行查询命令（nft list / ip rule show / ip route show /
  * conntrack -L / logread / ls），不修改任何运行状态。
@@ -64,6 +66,21 @@ function sw__diag_proxy_audit(m) {
 	return (type(r) == "object") ? r : null;
 }
 
+/* 秒级时间戳 -> HH:MM:SS（诊断报告里显示「最近一次解析」时间用） */
+function sw__diag_hms(t) {
+	if (type(t) != "int" && type(t) != "double")
+		return "?";
+
+	try {
+		let lt = localtime(int(t));
+
+		if (type(lt) == "object")
+			return sprintf("%02d:%02d:%02d", lt.hour, lt.min, lt.sec);
+	} catch (e) { }
+
+	return "?";
+}
+
 /* 时间字符串（报告头用） */
 function sw__diag_now_str() {
 	let t = null;
@@ -78,7 +95,7 @@ function sw__diag_now_str() {
 
 		if (type(lt) == "object")
 			return sprintf("%04d-%02d-%02d %02d:%02d:%02d",
-			               lt.year, lt.mon + 1, lt.mday, lt.hour, lt.min, lt.sec);
+			               lt.year, lt.mon, lt.mday, lt.hour, lt.min, lt.sec);
 	} catch (e) { }
 
 	return sprintf("%d", int(t));
@@ -128,16 +145,16 @@ function sw__diag_append(out, cmd, maxlines, timeout) {
 
 /* ---- 段 ---- */
 
-function sw__diag_head(out, title) {
+function sw__diag_head(out, num, title) {
 	sw__push(out, "");
-	sw__push(out, "[" + title + "]");
+	sw__push(out, "[" + num + "] " + title);
 }
 
 /* ------------------------------------------------------------------ 各段 */
 
 /* [1] 状态文件概要 */
 function sw__diag_status(out) {
-	sw__diag_head(out, "1] 守护进程状态");
+	sw__diag_head(out, 1, "守护进程状态");
 
 	let st = sw_read_json(sw_state_dir() + "/status.json");
 
@@ -174,6 +191,41 @@ function sw__diag_status(out) {
 				                      (s["src4"] == null) ? "-" : "" + s["src4"],
 				                      (s["gw4"] == null) ? "-" : "" + s["gw4"]));
 			}
+
+			/* 运营商识别方式：IPv4 线路走本线路实测 myip.ipip.net，IPv6 线路仍用 GEO 库 */
+			let ocache = sw_read_json(sw_state_dir() + "/operator.json");
+
+			if (type(ocache) != "object")
+				ocache = {};
+
+			for (let i = 0; i < length(names); i++) {
+				let nm = names[i];
+				let s = ifs[nm];
+
+				if (type(s) != "object")
+					continue;
+
+				let e = (type(ocache[nm]) == "object") ? ocache[nm] : null;
+				let extra;
+
+				if (e != null) {
+					if (e["ok"] == true)
+						extra = sprintf("实测出口=%s（%s）",
+						                (e["ip"] == null) ? "-" : "" + e["ip"],
+						                (e["org"] == null) ? "-" : "" + e["org"]);
+					else
+						extra = "实测失败：" + ((e["error"] == null) ? "-" : "" + e["error"]);
+				}
+				else {
+					extra = "尚无实测记录（下次下发时测）";
+				}
+
+				sw__push(out, sprintf("  %-12s 运营商=%s 来源=%s %s",
+				                      nm,
+				                      (s["operator"] == null) ? "-" : "" + s["operator"],
+				                      (s["operator_source"] == null) ? "-" : "" + s["operator_source"],
+				                      extra));
+			}
 		}
 	}
 
@@ -207,7 +259,7 @@ function sw__diag_status(out) {
 
 /* [2] 本插件 nft 表 */
 function sw__diag_nft_own(out) {
-	sw__diag_head(out, "2] nft 表 inet smartwan");
+	sw__diag_head(out, 2, "nft 表 inet smartwan");
 
 	let r = null;
 
@@ -227,7 +279,7 @@ function sw__diag_nft_own(out) {
 
 /* [3] 系统 nft 表清单 */
 function sw__diag_nft_all(out, audit) {
-	sw__diag_head(out, "3] 系统 nft 表清单");
+	sw__diag_head(out, 3, "系统 nft 表清单");
 
 	sw__diag_append(out, "nft list tables", 80, 20);
 
@@ -248,7 +300,7 @@ function sw__diag_nft_all(out, audit) {
 
 /* [4] ip rule */
 function sw__diag_rules(out) {
-	sw__diag_head(out, "4] 策略路由规则");
+	sw__diag_head(out, 4, "策略路由规则");
 
 	sw__push(out, "  IPv4 ip rule：");
 	sw__diag_append(out, "ip rule show", sw__diag_max_rules, 20);
@@ -259,7 +311,7 @@ function sw__diag_rules(out) {
 
 /* [5] 本插件的路由表 */
 function sw__diag_routes(out) {
-	sw__diag_head(out, "5] 本插件路由表内容");
+	sw__diag_head(out, 5, "本插件路由表内容");
 
 	let ap = sw_read_json(sw_state_dir() + "/applied.json");
 	let tables = [];
@@ -303,7 +355,7 @@ function sw__diag_routes(out) {
 
 /* [6] conntrack：只按本插件 mark 过滤 */
 function sw__diag_conntrack(out, markstr, maskstr) {
-	sw__diag_head(out, "6] conntrack（只列本插件 mark 的会话）");
+	sw__diag_head(out, 6, "conntrack（只列本插件 mark 的会话）");
 
 	let cmd = "conntrack -L --mark " + markstr + "/" + maskstr;
 
@@ -352,7 +404,7 @@ function sw__diag_conntrack(out, markstr, maskstr) {
 
 /* [7] 日志 */
 function sw__diag_log(out) {
-	sw__diag_head(out, "7] 最近日志（tag=smartwan）");
+	sw__diag_head(out, 7, "最近日志（tag=smartwan）");
 
 	/* logread -e 是 OpenWrt busybox 支持的按正则过滤；失败则退化为全量过滤 */
 	let r = null;
@@ -403,7 +455,7 @@ function sw__diag_log(out) {
 
 /* [8] GEO 状态 */
 function sw__diag_geo(out) {
-	sw__diag_head(out, "8] GEO 库状态");
+	sw__diag_head(out, 8, "GEO 库状态");
 
 	let g = sw__diag_geo_status();
 
@@ -461,7 +513,7 @@ function sw__diag_geo(out) {
 
 /* [9] 快照列表 */
 function sw__diag_snaps(out) {
-	sw__diag_head(out, "9] 快照列表（/etc/smartwan/snapshots）");
+	sw__diag_head(out, 9, "快照列表（/etc/smartwan/snapshots）");
 
 	let list = sw__diag_snap_list();
 
@@ -489,7 +541,7 @@ function sw__diag_snaps(out) {
 
 /* [10] 代理兼容审计摘要 */
 function sw__diag_audit(out, audit) {
-	sw__diag_head(out, "10] 代理兼容审计摘要");
+	sw__diag_head(out, 10, "代理兼容审计摘要");
 
 	if (type(audit) != "object") {
 		sw__push(out, "  审计未执行（proxy.uc 不可用）");
@@ -559,14 +611,14 @@ function sw_diag() {
 		base = 0x10000;
 
 	if (mask == null || mask <= 0)
-		mask = 0xff0000;
+		mask = 0x1f000;
 
 	let markstr = sw_hexstr(base);
 	let maskstr = sw_hexstr(mask);
 
 	sw__push(out, "== smartwan 诊断报告 ==");
 	sw__push(out, "生成时间: " + sw__diag_now_str());
-	sw__push(out, sprintf("主机: %s   本插件 mark 段: %s/%s", gethostname(), markstr, maskstr));
+	sw__push(out, sprintf("主机: %s   本插件 mark 段: %s/%s", sw__snap_host(), markstr, maskstr));
 	sw__push(out, "说明: 本报告只读采集，不含任何隐私会话（conntrack 仅按本插件 mark 过滤）");
 
 	/* 审计结果复用到 [3] 与 [10]（proxy.uc 缺失时 audit 为 null，对应段落会降级） */
@@ -582,7 +634,8 @@ function sw_diag() {
 		function() { sw__diag_log(out); },
 		function() { sw__diag_geo(out); },
 		function() { sw__diag_snaps(out); },
-		function() { sw__diag_audit(out, audit); }
+		function() { sw__diag_audit(out, audit); },
+		function() { sw__diag_dns(out, m); }
 	];
 
 	for (let i = 0; i < length(sections); i++) {
@@ -600,4 +653,110 @@ function sw_diag() {
 	sw__push(out, "== 报告结束 ==");
 
 	return sw__join(out, "\n") + "\n";
+}
+
+/* [11] 自建域名解析：策略域名现在解析到哪些真实 IP、集合里到底有没有元素 */
+function sw__diag_dns(out, m) {
+	sw__diag_head(out, 11, "自建域名解析（不依赖代理插件）");
+
+	let conf = null;
+
+	try { conf = sw_dns_self_conf(m); } catch (e) { conf = null; }
+
+	if (type(conf) != "object") {
+		sw__push(out, "  （dns.uc 未载入或缺少自建解析实现）");
+
+		return;
+	}
+
+	if (conf["enabled"] != true) {
+		sw__push(out, sprintf("  模式: %s（未启用自建解析，域名集合由 dnsmasq nftset 填充）", conf["mode"]));
+
+		return;
+	}
+
+	sw__push(out, sprintf("  模式: %s   上游: %s   刷新: %d 秒   出接口: %s",
+	                      conf["mode"], join(", ", conf["servers"]), conf["refresh"], conf["line"]));
+
+	let st = null;
+
+	try { st = sw_dns_self_status(); } catch (e) { st = null; }
+
+	if (type(st) != "object" || type(st["domains"]) != "object") {
+		sw__push(out, "  还没有解析结果（尚未执行过自建解析）");
+
+		return;
+	}
+
+	let names = sw__keys(st["domains"]);
+
+	if (length(names) == 0) {
+		sw__push(out, "  还没有解析结果（模型里没有待解析域名）");
+
+		return;
+	}
+
+	names = sort(names);
+
+	let at = (type(st["at"]) == "int") ? st["at"] : 0;
+
+	let stale = (type(st["stale"]) == "int") ? st["stale"] : 0;
+
+	sw__push(out, sprintf("  最近一次解析: %s   集合 %d 个 / 元素 %d 个%s",
+	                      (at > 0) ? sw__diag_hms(at) : "未知",
+	                      (type(st["sets"]) == "int") ? st["sets"] : 0,
+	                      (type(st["elements"]) == "int") ? st["elements"] : 0,
+	                      (stale > 0) ? sprintf("（%d 个域名沿用上次结果）", stale) : ""));
+
+	for (let i = 0; i < length(names); i++) {
+		let d = st["domains"][names[i]];
+
+		if (type(d) != "object")
+			continue;
+
+		let v4 = (type(d["v4"]) == "array") ? d["v4"] : [];
+		let v6 = (type(d["v6"]) == "array") ? d["v6"] : [];
+
+		sw__push(out, sprintf("  %s -> v4 %s%s%s%s", names[i],
+		                      (length(v4) > 0) ? join(", ", v4) : "（无）",
+		                      (length(v6) > 0) ? "  v6 " + join(", ", v6) : "",
+		                      (d["stale"] == true) ? "（沿用上次结果）" : "",
+		                      (d["ok"] == true) ? "" : "  [失败: " + ("" + d["error"]) + "]"));
+	}
+
+	/* 集合实际内容（解析结果写过之后，集合里应该有元素） */
+	let policies = (type(m) == "object" && type(m["policies"]) == "array") ? m["policies"] : [];
+
+	for (let i = 0; i < length(policies); i++) {
+		let p = policies[i];
+
+		if (type(p) != "object")
+			continue;
+
+		/* 只列真的有域名策略的集合（空的 dst_domain 是数组，不能用 == null 判断） */
+		let dom = p["dst_domain"];
+
+		if (type(dom) == "string")
+			dom = [ dom ];
+
+		if (type(dom) != "array" || length(dom) == 0)
+			continue;
+
+		let base = null;
+
+		try { base = sw__nft_setbase(p["name"]); } catch (e) { base = null; }
+
+		if (base == null)
+			continue;
+
+		for (let k = 0; k < 2; k++) {
+			let sn = base + ((k == 0) ? "_v4" : "_v6");
+			let els = [];
+
+			try { els = sw__nft_set_elements(sn); } catch (e) { els = []; }
+
+			sw__push(out, sprintf("  集合 %s: %d 个元素%s", sn, length(els),
+			                      (length(els) > 0) ? "  " + join(", ", els) : ""));
+		}
+	}
 }

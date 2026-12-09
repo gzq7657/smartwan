@@ -7,23 +7,18 @@
 
 
 /*
- * rpcd 的 uci.apply() 在「没有待提交变更」时返回 ubus code 5 (NO_DATA)，
- * 而 LuCI 的 uci.apply() 用 reject:true，会把它抛成「保存或应用失败：... code 5」。
- * 常见触发：点「保存并应用」但值没变、或 map.save() 未产生 diff。
- * 先查 uci.changes()，干净就跳过 apply，避免误报。
+ * 提交 smartwan 配置。
+ *
+ * 不用 uci.apply()：它内部调 callApply(timeout, true)（rollback=true），
+ * rpcd 在 savedir 状态不一致时会返回 ubus code 6 (PERMISSION_DENIED)，
+ * 表现为「调整顺序失败 / 保存或应用失败：没有权限」。
+ * 改用 uci.commit('smartwan')：只写 /etc/config/smartwan，不触发 rollback
+ * 快照机制，也不需要 confirm；后续由 callReconfigure() 让守护进程重新下发。
  */
 function safeApply() {
 	return uci.changes().then(function(changes) {
-		var clean = true;
-
-		for (var cfg in changes) {
-			if (changes[cfg] && changes[cfg].length) {
-				clean = false;
-				break;
-			}
-		}
-
-		return clean ? true : uci.apply();
+		var dirty = changes && changes.smartwan && changes.smartwan.length;
+		return dirty ? uci.commit('smartwan') : true;
 	});
 }
 
@@ -168,6 +163,22 @@ function operatorLabel(id) {
 	return String(id);
 }
 
+/* 运营商识别方式说明（IPv4 走本线路实测 ipip，IPv6 仍用 GEO 库） */
+function operatorSourceTitle(info) {
+	var src = info ? String(info.operator_source == null ? '' : info.operator_source) : '';
+
+	if (src === 'ipip')
+		return _('走本线路访问 myip.ipip.net 实测得到的出口运营商；IPv6 线路仍用 GEO 库');
+
+	if (src === 'geo')
+		return _('由 GEO 库按线路公网 IP 做最长前缀匹配得到；手动指定优先');
+
+	if (src === 'manual')
+		return _('手动指定，不做自动识别');
+
+	return _('IPv4 线路走本线路实测 myip.ipip.net，IPv6 线路查 GEO 库；手动指定优先');
+}
+
 /* 手动指定优先；否则显示守护进程识别到的运营商 */
 function operatorText(name, info) {
 	var cfg = uci.get('smartwan', name, 'operator');
@@ -187,11 +198,68 @@ function operatorText(name, info) {
 
 	if (detected && detected !== 'auto' && detected !== 'unknown')
 		parts.push(_('识别') + ': ' + operatorLabel(detected));
+	else if (info && info.operator_cgnat)
+		parts.push(_('未识别（实测失败，GEO 库里也没有该地址段）'));
 
 	if (!parts.length)
 		return _('未识别');
 
 	return parts.join(' / ');
+}
+
+/* 线路在线状态（来自 status.ifaces[name].state，由 health.uc 探测后给出） */
+function stateLabel(state) {
+	switch (String(state == null ? '' : state)) {
+	case 'online':
+		return _('在线');
+
+	case 'degraded':
+		return _('降级（质量差）');
+
+	case 'connecting':
+		return _('连通中');
+
+	case 'disconnecting':
+		return _('断开中');
+
+	case 'offline':
+		return _('离线');
+
+	case 'disabled':
+		return _('未启用/无路由');
+
+	default:
+		return _('未知');
+	}
+}
+
+function stateBadge(info, cfgEnabled) {
+	var st = info ? info.state : (cfgEnabled ? null : 'disabled');
+
+	return E('span', {
+		'class': 'sw-state sw-state-' + String(st == null ? 'unknown' : st),
+		'style': 'display:inline-block;padding:1px 8px;border-radius:10px;font-size:90%;'
+		       + (st === 'online' ? 'background:#2e7d32;color:#fff;'
+		        : st === 'disabled' ? 'background:#9e9e9e;color:#fff;'
+		        : st === 'degraded' ? 'background:#ef6c00;color:#fff;'
+		        : st === 'offline' ? 'background:#c62828;color:#fff;'
+		        : 'background:#607d8b;color:#fff;')
+	}, [ stateLabel(st) ]);
+}
+
+/* 延迟/丢包：健康检测真正跑起来后才有值，null 说明还没探测到 */
+function latencyText(info) {
+	if (!info || info.latency == null)
+		return '—';
+
+	return String(Math.round(Number(info.latency) * 10) / 10) + ' ms';
+}
+
+function lossText(info) {
+	if (!info || info.loss == null)
+		return '—';
+
+	return String(info.loss) + ' %';
 }
 
 function publicIpText(info) {
@@ -200,13 +268,32 @@ function publicIpText(info) {
 	if (!info)
 		return '—';
 
-	if (info.public_ip != null && info.public_ip !== '')
-		parts.push(String(info.public_ip));
+	var fam = String(info.family == null ? 'both' : info.family);
 
-	if (info.src4)
-		parts.push(String(info.src4));
+	/*
+	 * 只显示该线路真正使用的地址族：IPv4 线路不该带出接口上的 fe80:: 链路本地地址。
+	 * IPv4 优先显示「走本线路实测到的出口公网 IP」——CGNAT 线路的接口地址是运营商
+	 * 大内网地址，只有实测值才是用户真正需要看到的公网 IP。
+	 */
+	if (fam !== 'ipv6') {
+		var measured = info.operator_ipip_ip ? String(info.operator_ipip_ip) : '';
 
-	if (info.src6)
+		if (measured)
+			parts.push(measured + ' ' + _('（实测出口）'));
+
+		if (info.src4 && String(info.src4) !== measured) {
+			var suffix = '';
+
+			if (info.src4_cgnat)
+				suffix = ' ' + _('（运营商大内网）');
+			else if (info.src4_public === false)
+				suffix = ' ' + _('（内网地址）');
+
+			parts.push(String(info.src4) + suffix);
+		}
+	}
+
+	if (fam !== 'ipv4' && info.src6)
 		parts.push(String(info.src6));
 
 	return parts.length ? parts.join(' / ') : '—';
@@ -374,12 +461,53 @@ return view.extend({
 
 		/* ---- v2 只读列（识别结果 / 公网 IP / mark / 表号） ---- */
 
+		/* 在线状态：由 health.uc 的探测状态机给出（此前线路列表完全没有状态列，
+		   只能去总览页猜，健康检测到底跑没跑也无从判断） */
+		o = s.option(form.DummyValue, '_state', _('状态'));
+		o.modalonly = false;
+		o.textvalue = function(section_id) {
+			var info = (self.state && self.state.ifaces) ? self.state.ifaces[section_id] : null;
+			var en = uci.get('smartwan', section_id, 'enabled');
+			var cfgEnabled = !(en === '0' || en === false || en === 'false' || en === 'no' || en === 'off');
+
+			return stateBadge(info, cfgEnabled);
+		};
+
+		o = s.option(form.DummyValue, '_quality', _('延迟 / 丢包'));
+		o.modalonly = false;
+		o.textvalue = function(section_id) {
+			var info = (self.state && self.state.ifaces) ? self.state.ifaces[section_id] : null;
+
+			if (!info)
+				return E('span', {}, [ '—' ]);
+
+			if (!info.managed)
+				return E('span', { 'title': _('没有探测目标时不需要探测，状态按在线处理') }, [ '— ' + _('（未探测）') ]);
+
+			return E('code', { 'title': _('探测器每秒/每轮结果：延迟取成功目标的平均值，丢包按发包数计算') }, [
+				latencyText(info) + ' / ' + lossText(info)
+			]);
+		};
+
+		o = s.option(form.DummyValue, '_conns', _('会话数'));
+		o.modalonly = false;
+		o.textvalue = function(section_id) {
+			var info = (self.state && self.state.ifaces) ? self.state.ifaces[section_id] : null;
+
+			if (!info || info.conns == null)
+				return E('span', {}, [ '—' ]);
+
+			return E('code', {
+				'title': _('该线路 mark 上当前的 conntrack 会话条数（每 10 秒统计一次）')
+			}, [ String(info.conns) ]);
+		};
+
 		o = s.option(form.DummyValue, '_operator', _('运营商'));
 		o.modalonly = false;
 		o.textvalue = function(section_id) {
 			var info = (self.state && self.state.ifaces) ? self.state.ifaces[section_id] : null;
 
-			return E('span', { 'title': _('由 GEO 库按线路公网 IP 做最长前缀匹配得到；手动指定优先') }, [
+			return E('span', { 'title': operatorSourceTitle(info) }, [
 				operatorText(section_id, info)
 			]);
 		};
@@ -389,7 +517,7 @@ return view.extend({
 		o.textvalue = function(section_id) {
 			var info = (self.state && self.state.ifaces) ? self.state.ifaces[section_id] : null;
 
-			return E('code', { 'title': _('取自 ubus status 的线路地址，WAN 口即为公网地址') }, [
+			return E('code', { 'title': _('优先显示走本线路实测到的出口公网 IP；括号里是接口自身的地址') }, [
 				publicIpText(info)
 			]);
 		};
@@ -407,7 +535,7 @@ return view.extend({
 		};
 
 		o = s.option(form.ListValue, 'operator', _('运营商（手动指定）'),
-			_('auto 表示按 GEO 库自动识别；手动指定会覆盖识别结果，用于识别错误或特殊线路。'));
+			_('auto 表示自动识别：IPv4 线路走本线路访问 myip.ipip.net 实测，IPv6 线路查 GEO 库；手动指定会覆盖识别结果，用于识别错误或特殊线路。'));
 		o.modalonly = true;
 		o.value('auto', _('自动识别'));
 		o.value('telecom', _('电信'));

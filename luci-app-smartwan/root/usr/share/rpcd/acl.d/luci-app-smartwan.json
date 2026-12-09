@@ -25,7 +25,9 @@
 					"update_check",
 					"update_do",
 					"deps_status",
-					"deps_install"
+					"deps_install",
+					"dns_status",
+					"dns_resolve"
 				],
 				"service": [
 					"list"
@@ -50,7 +52,8 @@
 					"rollback",
 					"update_check",
 					"update_do",
-					"deps_install"
+					"deps_install",
+					"dns_resolve"
 				],
 				"service": [
 					"restart"

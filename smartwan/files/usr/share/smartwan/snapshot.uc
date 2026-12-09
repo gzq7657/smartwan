@@ -85,7 +85,7 @@ function sw__snap_time_str(t) {
 
 		if (type(lt) == "object")
 			return sprintf("%04d-%02d-%02d %02d:%02d:%02d",
-			               lt.year, lt.mon + 1, lt.mday, lt.hour, lt.min, lt.sec);
+			               lt.year, lt.mon, lt.mday, lt.hour, lt.min, lt.sec);
 	} catch (e) { }
 
 	return "";
@@ -398,7 +398,7 @@ function sw_snap_take(reason) {
 
 	if (!sw__ensure_dir(root)) {
 		sw__push(res["errors"], "无法创建快照根目录 " + root);
-		sw_log("err", "快照失败：无法创建目录 " + root);
+		sw_logx("run", "err", "快照失败：无法创建目录 " + root);
 
 		return res;
 	}
@@ -408,7 +408,7 @@ function sw_snap_take(reason) {
 
 	if (type(cfg) != "string" || length(sw__trim(cfg)) == 0) {
 		sw__push(res["errors"], "读取 /etc/config/smartwan 失败（文件缺失或为空），拒绝生成快照");
-		sw_log("err", "快照失败：/etc/config/smartwan 缺失或为空");
+		sw_logx("run", "err", "快照失败：/etc/config/smartwan 缺失或为空");
 
 		return res;
 	}
@@ -426,7 +426,7 @@ function sw_snap_take(reason) {
 
 	if (!sw__ensure_dir(dir)) {
 		sw__push(res["errors"], "无法创建快照目录 " + dir);
-		sw_log("err", "快照失败：无法创建 " + dir);
+		sw_logx("run", "err", "快照失败：无法创建 " + dir);
 
 		return res;
 	}
@@ -473,7 +473,7 @@ function sw_snap_take(reason) {
 		/* 同步写盘（快照不是热路径，宁可简单；写完再看 stat 复核一次大小） */
 		if (!sw__fs_write(path, it["text"])) {
 			sw__push(res["errors"], "写入快照文件失败：" + path);
-			sw_log("err", "快照失败：写入 " + path);
+			sw_logx("run", "err", "快照失败：写入 " + path);
 
 			continue;
 		}
@@ -487,7 +487,7 @@ function sw_snap_take(reason) {
 	if (length(res["errors"]) > 0) {
 		/* 必需项失败 -> 清掉半成品目录，避免列表里出现不可回滚的"快照" */
 		sw__exec_quiet("rm -rf " + sw__sh_quote(dir), 20);
-		sw_log("err", "快照失败（" + id + "）：已清理半成品目录");
+		sw_logx("run", "err", "快照失败（" + id + "）：已清理半成品目录");
 
 		return res;
 	}
@@ -539,7 +539,7 @@ function sw_snap_take(reason) {
 
 	if (!sw_write_json(dir + "/meta.json", meta)) {
 		sw__push(res["warnings"], "写入 meta.json 失败（快照内容仍可用，但缺少元信息）");
-		sw_log("warn", "快照 " + id + "：写入 meta.json 失败");
+		sw_logx("run", "warn", "快照 " + id + "：写入 meta.json 失败");
 	}
 	else {
 		sw__push(res["files"], "meta.json");
@@ -548,7 +548,7 @@ function sw_snap_take(reason) {
 	res["size"] = sw__snap_size(dir);
 	res["ok"] = true;
 
-	sw_log("notice", sprintf("已生成快照 %s（%d 个文件，%d 字节%s）",
+	sw_logx("run", "notice", sprintf("已生成快照 %s（%d 个文件，%d 字节%s）",
 	                         id, length(res["files"]), res["size"],
 	                         (length(res["warnings"]) > 0) ? "，" + length(res["warnings"]) + " 项告警" : ""));
 
@@ -705,7 +705,7 @@ function sw_snap_restore(ts) {
 
 	if (id == null) {
 		sw__push(res["errors"], "快照不存在或 id 非法：" + ((type(ts) == "string") ? ts : "" + ts));
-		sw_log("err", "回滚失败：找不到快照 " + ((type(ts) == "string") ? ts : "" + ts));
+		sw_logx("run", "err", "回滚失败：找不到快照 " + ((type(ts) == "string") ? ts : "" + ts));
 
 		return res;
 	}
@@ -754,14 +754,14 @@ function sw_snap_restore(ts) {
 	/* ---- ② 校验：必需项齐全，且 smartwan.uci 看起来是 uci 文件 ---- */
 	if (length(missing_required) > 0) {
 		sw__push(res["errors"], "快照不完整，缺少必需文件：" + sw__join(missing_required, ", "));
-		sw_log("err", "回滚失败：快照 " + id + " 缺少 " + sw__join(missing_required, ", "));
+		sw_logx("run", "err", "回滚失败：快照 " + id + " 缺少 " + sw__join(missing_required, ", "));
 
 		return res;
 	}
 
 	if (sw__index_of(bufs["smartwan.uci"], "config") < 0) {
 		sw__push(res["errors"], "快照里的 smartwan.uci 内容异常（没有任何 config 段），拒绝恢复");
-		sw_log("err", "回滚失败：快照 " + id + " 的 smartwan.uci 内容异常");
+		sw_logx("run", "err", "回滚失败：快照 " + id + " 的 smartwan.uci 内容异常");
 
 		return res;
 	}
@@ -781,7 +781,7 @@ function sw_snap_restore(ts) {
 
 		if (!sw__snap_write_atomic(w["dest"], txt)) {
 			sw__push(res["errors"], "写入失败：" + w["dest"]);
-			sw_log("err", "回滚失败：无法写入 " + w["dest"]);
+			sw_logx("run", "err", "回滚失败：无法写入 " + w["dest"]);
 
 			/* 已经写成功的项无法自动撤销（备份内容已在 bufs 里，调用方可重试） */
 			break;
@@ -822,7 +822,7 @@ function sw_snap_restore(ts) {
 
 	res["ok"] = true;
 
-	sw_log("notice", sprintf("已回滚到快照 %s（恢复 %d 个文件）", id, length(res["restored"])));
+	sw_logx("run", "notice", sprintf("已回滚到快照 %s（恢复 %d 个文件）", id, length(res["restored"])));
 
 	return res;
 }
@@ -843,7 +843,7 @@ function sw_snap_rollback(ts) {
 		let names = sw_snap_names();
 
 		if (length(names) == 0) {
-			sw_log("err", "回滚失败：没有任何快照");
+			sw_logx("run", "err", "回滚失败：没有任何快照");
 
 			return { ok: false, ts: null, id: null, restored: [], warnings: [],
 			         errors: [ "没有任何快照可回滚（先执行一次下发或手动创建快照）" ] };
@@ -905,7 +905,7 @@ function sw_snap_prune(keep) {
 	res["kept"] = length(names) - length(res["removed"]);
 
 	if (length(res["removed"]) > 0)
-		sw_log("notice", sprintf("已清理 %d 份旧快照（保留最近 %d 份）", length(res["removed"]), k));
+		sw_logx("run", "notice", sprintf("已清理 %d 份旧快照（保留最近 %d 份）", length(res["removed"]), k));
 
 	if (length(res["errors"]) > 0)
 		res["ok"] = false;

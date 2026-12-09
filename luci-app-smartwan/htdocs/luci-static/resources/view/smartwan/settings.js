@@ -7,23 +7,18 @@
 
 
 /*
- * rpcd 的 uci.apply() 在「没有待提交变更」时返回 ubus code 5 (NO_DATA)，
- * 而 LuCI 的 uci.apply() 用 reject:true，会把它抛成「保存或应用失败：... code 5」。
- * 常见触发：点「保存并应用」但值没变、或 map.save() 未产生 diff。
- * 先查 uci.changes()，干净就跳过 apply，避免误报。
+ * 提交 smartwan 配置。
+ *
+ * 不用 uci.apply()：它内部调 callApply(timeout, true)（rollback=true），
+ * rpcd 在 savedir 状态不一致时会返回 ubus code 6 (PERMISSION_DENIED)，
+ * 表现为「调整顺序失败 / 保存或应用失败：没有权限」。
+ * 改用 uci.commit('smartwan')：只写 /etc/config/smartwan，不触发 rollback
+ * 快照机制，也不需要 confirm；后续由 callReconfigure() 让守护进程重新下发。
  */
 function safeApply() {
 	return uci.changes().then(function(changes) {
-		var clean = true;
-
-		for (var cfg in changes) {
-			if (changes[cfg] && changes[cfg].length) {
-				clean = false;
-				break;
-			}
-		}
-
-		return clean ? true : uci.apply();
+		var dirty = changes && changes.smartwan && changes.smartwan.length;
+		return dirty ? uci.commit('smartwan') : true;
 	});
 }
 
@@ -47,6 +42,12 @@ var callReconfigure = rpc.declare({
 var callVersion = rpc.declare({
 	object: 'smartwan',
 	method: 'version',
+	reject: true
+});
+
+var callStatus = rpc.declare({
+	object: 'smartwan',
+	method: 'status',
 	reject: true
 });
 
@@ -91,11 +92,42 @@ function errText(err) {
 	return String(err);
 }
 
+/*
+ * 可选线路名：先按 uci 里的 config interface 顺序（与「线路」页的索引一致），
+ * 再补上守护进程 status.ifaces 里多出来的运行态线路。
+ * 「域名解析 → 解析请求出口线路」的下拉用它；一条都没有时退化成文本框。
+ */
+function lineNames(state) {
+	var list = [];
+	var seen = {};
+
+	uci.sections('smartwan', 'interface', function(section, name) {
+		if (!name || seen[name])
+			return;
+
+		seen[name] = true;
+		list.push(name);
+	});
+
+	var ifaces = (state && state.ifaces) ? state.ifaces : null;
+
+	for (var name in ifaces) {
+		if (!Object.prototype.hasOwnProperty.call(ifaces, name) || seen[name])
+			continue;
+
+		seen[name] = true;
+		list.push(name);
+	}
+
+	return list;
+}
+
 return L.view.extend({
 	load: function() {
 		return Promise.all([
 			uci.load('smartwan'),
-			safe(callVersion(), null)
+			safe(callVersion(), null),
+			safe(callStatus(), null)
 		]);
 	},
 
@@ -104,6 +136,8 @@ return L.view.extend({
 		var ver = (data && data[1]) || null;
 		var geo = (ver && ver.geo_ready) || null;
 		var geoOk = (geo && geo.ready === true);
+
+		this.state = (data && data[2]) || null;
 
 		loadCSS();
 
@@ -169,9 +203,9 @@ return L.view.extend({
 		o.placeholder = '0x10000';
 
 		o = s.option(form.Value, 'mark_mask', _('fwmark 掩码'),
-			_('十六进制字符串，例如 0xff0000，必须与基址所在位对齐。'));
-		o.default = '0xff0000';
-		o.placeholder = '0xff0000';
+			_('十六进制字符串，必须覆盖「基址 + i*0x1000」的全部变化位；默认 0x1f000 覆盖 16 条线路。写成无法区分线路的值会被插件自动纠正。'));
+		o.default = '0x1f000';
+		o.placeholder = '0x1f000';
 
 		o = s.option(form.Value, 'table_start', _('路由表号基址'),
 			_('第 i 条线路使用 table_start + i 作为路由表号，同时作为 ip rule 的优先级。'));
@@ -184,6 +218,67 @@ return L.view.extend({
 		o.datatype = 'uinteger';
 		o.default = '600';
 		o.placeholder = '600';
+
+		/* ---- 域名解析 ---- */
+
+		/* 自建解析让域名策略在代理之前就能命中真实 IP：代理在场时 dnsmasq 返回的是 FakeIP，
+		   把 FakeIP 填进集合等于没填，所以由 smartwan 自己向上游 DNS 解析并写集合。 */
+		s = m.section(form.TypedSection, 'settings', _('域名解析'),
+			_('自建解析让域名策略在代理之前就能命中真实 IP：smartwan 直接向上游 DNS 解析策略里的域名，把真实 IP 写进 nft 集合，不再依赖 dnsmasq 的 nftset。'));
+		s.anonymous = true;
+
+		o = s.option(form.ListValue, 'dns_mode', _('解析模式'),
+			_('off 只用 dnsmasq nftset（老行为）；self 自建解析优先，并且不再让 dnsmasq 为这些域名写 nftset（推荐，代理环境）；both 两套并存；own 在 self 基础上顺带解析线路探测目标域名，完全自给自足。'));
+		o.value('off', _('off（只用 dnsmasq nftset）'));
+		o.value('self', _('self（自建解析优先，推荐）'));
+		o.value('both', _('both（两套并存）'));
+		o.value('own', _('own（完全自给自足）'));
+		o.default = 'self';
+		o.rmempty = false;
+
+		o = s.option(form.DynamicList, 'dns_servers', _('上游 DNS'),
+			_('按顺序尝试，第一个能返回地址的就用；默认 223.5.5.5 / 119.29.29.29。这里只能填 IP，填域名会被忽略。'));
+		o.datatype = 'ipaddr';
+		o.placeholder = '223.5.5.5';
+
+		o = s.option(form.Value, 'dns_refresh', _('重新解析周期（秒）'),
+			_('守护进程每 30 秒检查一次，真正重新解析由这个周期决定；范围 60-86400。'));
+		o.datatype = 'range(60,86400)';
+		o.default = '300';
+		o.placeholder = '300';
+
+		o = s.option(form.Value, 'dns_ttl', _('解析结果缓存有效期（秒）'),
+			_('展示用的缓存有效期，范围 60-86400；实际刷新以「重新解析周期」为准。'));
+		o.datatype = 'range(60,86400)';
+		o.default = '600';
+		o.placeholder = '600';
+
+		o = s.option(form.Value, 'dns_max_ips', _('单域名最多写入地址数'),
+			_('单个域名最多写进集合的地址数，范围 1-128；防止多 CDN 域名把集合撑爆。'));
+		o.datatype = 'range(1,128)';
+		o.default = '16';
+		o.placeholder = '16';
+
+		var lines = lineNames(this.state);
+
+		if (lines.length) {
+			o = s.option(form.ListValue, 'dns_line', _('解析请求出口线路'),
+				_('解析请求从哪条线路出去：auto 用第一条可调度线路，none 不打标走主路由表，也可以直接选一条具体线路。作用是绕过代理对 DNS 的劫持，让集合里填进真实 IP。'));
+			o.value('auto', _('auto（第一条可调度线路）'));
+			o.value('none', _('none（不打标，走主路由表）'));
+
+			for (var i = 0; i < lines.length; i++)
+				o.value(lines[i], lines[i]);
+
+			o.default = 'auto';
+			o.rmempty = false;
+		}
+		else {
+			o = s.option(form.Value, 'dns_line', _('解析请求出口线路'),
+				_('没有读到线路列表，可以直接填写：auto（第一条可调度线路）、none（不打标，走主路由表）或具体线路名。'));
+			o.default = 'auto';
+			o.placeholder = 'auto';
+		}
 
 		this.map = m;
 

@@ -7,23 +7,18 @@
 
 
 /*
- * rpcd 的 uci.apply() 在「没有待提交变更」时返回 ubus code 5 (NO_DATA)，
- * 而 LuCI 的 uci.apply() 用 reject:true，会把它抛成「保存或应用失败：... code 5」。
- * 常见触发：点「保存并应用」但值没变、或 map.save() 未产生 diff。
- * 先查 uci.changes()，干净就跳过 apply，避免误报。
+ * 提交 smartwan 配置。
+ *
+ * 不用 uci.apply()：它内部调 callApply(timeout, true)（rollback=true），
+ * rpcd 在 savedir 状态不一致时会返回 ubus code 6 (PERMISSION_DENIED)，
+ * 表现为「调整顺序失败 / 保存或应用失败：没有权限」。
+ * 改用 uci.commit('smartwan')：只写 /etc/config/smartwan，不触发 rollback
+ * 快照机制，也不需要 confirm；后续由 callReconfigure() 让守护进程重新下发。
  */
 function safeApply() {
 	return uci.changes().then(function(changes) {
-		var clean = true;
-
-		for (var cfg in changes) {
-			if (changes[cfg] && changes[cfg].length) {
-				clean = false;
-				break;
-			}
-		}
-
-		return clean ? true : uci.apply();
+		var dirty = changes && changes.smartwan && changes.smartwan.length;
+		return dirty ? uci.commit('smartwan') : true;
 	});
 }
 

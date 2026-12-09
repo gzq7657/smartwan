@@ -34,7 +34,7 @@
 set -u
 
 PROG=smartwan-smoke
-MARK_MASK_DEFAULT='0xff0000'
+MARK_MASK_DEFAULT='0x1f000'
 TABLE_START_DEFAULT='100'
 TMPDIR_SMOKE="${TMPDIR:-/tmp}"
 FAIL_LOG="$TMPDIR_SMOKE/smartwan-smoke.$$.fail"

@@ -417,7 +417,7 @@ function sw__geo_conf(model)
 
 	if (type(sec) != "object") {
 		c["errors"][length(c["errors"])] = "无法读取 /etc/config/smartwan 的 config geo（uci 不可用或段缺失），使用内置默认值";
-		sw_log("warn", c["errors"][0]);
+		sw_logx("geo", "warn", c["errors"][0]);
 	}
 	else {
 		c["enabled"] = sw__geo_bool(sec["enabled"], c["enabled"]);
@@ -504,7 +504,7 @@ function sw__geo_sources(conf)
 		let p = sw__geo_parse_source(raw[i]);
 
 		if (p == null) {
-			sw_log("warn", "config geo 的 source 条目非法（应为 名字:类型:URL），已忽略：" + sw__geo_str(raw[i], "?"));
+			sw_logx("geo", "warn", "config geo 的 source 条目非法（应为 名字:类型:URL），已忽略：" + sw__geo_str(raw[i], "?"));
 			continue;
 		}
 
@@ -515,7 +515,7 @@ function sw__geo_sources(conf)
 				dup = true;
 
 		if (dup) {
-			sw_log("warn", "config geo 的 source 名字重复，已忽略后一项：" + p["name"]);
+			sw_logx("geo", "warn", "config geo 的 source 名字重复，已忽略后一项：" + p["name"]);
 			continue;
 		}
 
@@ -803,7 +803,7 @@ function sw__geo_cidr_match(paths, ip)
 	}
 
 	if (any)
-		sw_log("warn", "smartwan-cidr 查询失败（" + SW__GEO_CIDR_BIN + "），运营商识别降级");
+		sw_logx("geo", "warn", "smartwan-cidr 查询失败（" + SW__GEO_CIDR_BIN + "），运营商识别降级");
 
 	return any ? null : -1;
 }
@@ -955,12 +955,24 @@ function sw_geo_operator(model, ip)
 
 	let hit = sw__geo_cidr_match(paths, addr);
 
+	/* null = 查询本身失败（smartwan-cidr 缺失/报错）；-1 = 查询成功但不在任何库里 */
 	if (hit == null) {
 		sw__geo_op_cache[key] = null;
 		return null;
 	}
 
-	let out = (hit >= 0 && hit < length(names)) ? names[hit] : "other";
+	/*
+	 * 不在任何运营商库里时返回 null（未识别），**不要**伪造 "other"：
+	 * 以前这里把 -1 映射成 "other"，于是 CGNAT/私网地址（运营商库里当然没有）
+	 * 被当成「运营商=其他」，看起来像识别错了。
+	 * 真正的 "other" 语义是「在国内库里、但不属于四大运营商」，由用户在 UI 手动指定。
+	 */
+	if (hit < 0 || hit >= length(names)) {
+		sw__geo_op_cache[key] = null;
+		return null;
+	}
+
+	let out = names[hit];
 
 	sw__geo_op_cache[key] = out;
 

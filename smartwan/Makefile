@@ -37,7 +37,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=smartwan
-PKG_VERSION:=1.0.6
+PKG_VERSION:=1.0.7
 PKG_RELEASE:=1
 
 PKG_LICENSE:=GPL-2.0
@@ -256,7 +256,7 @@ define Package/smartwan/postrm
 		MARK=$$(uci -q get smartwan.settings.mark 2>/dev/null || true)
 		[ -n "$$MARK" ] || MARK=0x10000
 		MASK=$$(uci -q get smartwan.settings.mark_mask 2>/dev/null || true)
-		[ -n "$$MASK" ] || MASK=0xff0000
+		[ -n "$$MASK" ] || MASK=0x1f000
 		TS=$$(uci -q get smartwan.settings.table_start 2>/dev/null || true)
 		[ -n "$$TS" ] || TS=100
 		FLUSH_TABLES=0

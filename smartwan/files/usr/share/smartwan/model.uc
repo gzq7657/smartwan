@@ -186,19 +186,19 @@ function sw__uci_int(sec, key, dflt, min, max) {
 		if (sw__is_digits(t))
 			v = int(t, 10);
 		else
-			sw_log("warn", sprintf("字段 %s 的值 '%s' 不是整数，回退默认值 %d", key, s, dflt));
+			sw_logx("run", "warn", sprintf("字段 %s 的值 '%s' 不是整数，回退默认值 %d", key, s, dflt));
 	}
 
 	if (v == null)
 		v = dflt;
 
 	if (type(min) == "int" && v < min) {
-		sw_log("warn", sprintf("字段 %s 的值 %d 小于下限 %d，已钳制", key, v, min));
+		sw_logx("run", "warn", sprintf("字段 %s 的值 %d 小于下限 %d，已钳制", key, v, min));
 		v = min;
 	}
 
 	if (type(max) == "int" && v > max) {
-		sw_log("warn", sprintf("字段 %s 的值 %d 超过上限 %d，已钳制", key, v, max));
+		sw_logx("run", "warn", sprintf("字段 %s 的值 %d 超过上限 %d，已钳制", key, v, max));
 		v = max;
 	}
 
@@ -285,6 +285,86 @@ function sw__model_bits_overlap(a, b) {
 	return false;
 }
 
+/* 两个整数的按位置与 / 或（纯算术实现，不依赖 ucode 位运算符） */
+function sw__model_and(a, b) {
+	let out = 0;
+	let bit = 1;
+	let guard = 0;
+
+	while (bit > 0 && bit <= 0x7fffffff && guard < 34) {
+		guard = guard + 1;
+
+		if (a % (bit * 2) >= bit && b % (bit * 2) >= bit)
+			out = out + bit;
+
+		bit = bit * 2;
+	}
+
+	return out;
+}
+
+function sw__model_or(a, b) {
+	let out = 0;
+	let bit = 1;
+	let guard = 0;
+
+	while (bit > 0 && bit <= 0x7fffffff && guard < 34) {
+		guard = guard + 1;
+
+		if (a % (bit * 2) >= bit || b % (bit * 2) >= bit)
+			out = out + bit;
+
+		bit = bit * 2;
+	}
+
+	return out;
+}
+
+/*
+ * 自动推导 mark_mask。
+ *
+ * 线路 mark = base + i*0x1000（design.md 2），所以「能区分不同线路」的掩码必须覆盖
+ * base 与 base+(n-1)*0x1000 之间所有会变化的位。
+ * 默认配置曾写 0xff0000：它只保留了高 8 位，而线路 mark 的差异全在 0x1000~0xf000，
+ * 于是 base+i*0x1000 掩码后**完全一样**，ip rule 无法区分线路 —— 所有打标流量
+ * 都会命中优先级最小的那条规则，表现为「负载均衡/多线路」其实只有一条在跑。
+ */
+function sw__model_mask_auto(base) {
+	let width = 1;
+
+	while (width < sw__model_max_ifaces)
+		width = width * 2;
+
+	return sw__model_or(base, (width - 1) * 0x1000);
+}
+
+/* 掩码后各线路的 mark 是否两两不同（不同 -> ip rule 才能各走各的表） */
+function sw__model_mask_ok(base, mask) {
+	let seen = {};
+
+	for (let i = 0; i < sw__model_max_ifaces; i++) {
+		let v = sw__model_and(base + i * 0x1000, mask);
+
+		if (seen[v] == true)
+			return false;
+
+		seen[v] = true;
+	}
+
+	return true;
+}
+
+/* 某个 mark 掩码后是否等于某条线路的 mark（会被误判为线路流量） */
+function sw__model_mark_is_line(v, base, mask) {
+	let m = sw__model_and(v, mask);
+
+	for (let i = 0; i < sw__model_max_ifaces; i++)
+		if (sw__model_and(base + i * 0x1000, mask) == m)
+			return true;
+
+	return false;
+}
+
 /*
  * 源接口/设备名（design-v2 2.5 的 policy.src_iface，nft 里是 iifname）：
  * 允许 [A-Za-z0-9._:@-]，长度 1..64（覆盖 br-lan / eth0.10 / pppoe-wan / wan@if 等写法）。
@@ -311,6 +391,52 @@ function sw__model_devname(s) {
 	return str;
 }
 
+/*
+ * 探测目标用的域名（health/ssh 探测目标允许写域名，由 smartwan-probe 解析）：
+ *   - 只允许 [A-Za-z0-9.-]（下划线也放过，部分内网域名带它），长度 1..253；
+ *   - 至少要有一个点，且不以点/横线开头结尾（避免把 "abc" 这种拼写错误当域名）；
+ *   - 每个 label 1..63 字符。
+ * 返回归一化后的字符串（小写、去空白），非法返回 null。
+ */
+function sw__model_is_hostname(s) {
+	if (type(s) != "string")
+		return null;
+
+	let str = sw__lc(sw__trim(s));
+
+	if (length(str) < 3 || length(str) > 253)
+		return null;
+
+	if (sw__index_of(str, ".") < 0)
+		return null;
+
+	if (substr(str, 0, 1) == "." || substr(str, length(str) - 1, 1) == ".")
+		return null;
+
+	let labels = sw__split(str, ".");
+
+	for (let i = 0; i < length(labels); i++) {
+		let lb = labels[i];
+
+		if (length(lb) == 0 || length(lb) > 63)
+			return null;
+
+		if (substr(lb, 0, 1) == "-" || substr(lb, length(lb) - 1, 1) == "-")
+			return null;
+
+		for (let j = 0; j < length(lb); j++) {
+			let c = substr(lb, j, 1);
+
+			if (sw__cs_alnum[c] || c == "-" || c == "_")
+				continue;
+
+			return null;
+		}
+	}
+
+	return str;
+}
+
 /* ------------------------------------------------------------------ settings */
 
 function sw__model_settings(m, cursor) {
@@ -323,26 +449,41 @@ function sw__model_settings(m, cursor) {
 	let mark = sw_hex(sw__uci_str(s, "mark", "0x10000"));
 
 	if (mark == null || mark <= 0) {
-		sw_log("warn", "settings.mark 非法（期望十六进制，如 0x10000），回退 0x10000");
+		sw_logx("run", "warn", "settings.mark 非法（期望十六进制，如 0x10000），回退 0x10000");
 		mark = 0x10000;
 	}
 
-	let mask = sw_hex(sw__uci_str(s, "mark_mask", "0xff0000"));
+	let mask = sw_hex(sw__uci_str(s, "mark_mask", "0x1f000"));
+	let auto_mask = sw__model_mask_auto(mark);
 
 	if (mask == null || mask <= 0) {
-		sw_log("warn", "settings.mark_mask 非法，回退 0xff0000");
-		mask = 0xff0000;
+		sw_logx("run", "warn", sprintf("settings.mark_mask 非法，回退自动推导值 %s", sw_hexstr(auto_mask)));
+		mask = auto_mask;
 	}
 
 	if (!sw__model_mask_covers(mask, mark)) {
-		sw_log("warn", sprintf("settings.mark %s 的位不被 mark_mask %s 覆盖，nft 打标与 ip rule 可能不匹配",
+		sw_logx("policy", "warn", sprintf("settings.mark %s 的位不被 mark_mask %s 覆盖，nft 打标与 ip rule 可能不匹配",
 		                       sw_hexstr(mark), sw_hexstr(mask)));
+	}
+
+	/*
+	 * 掩码必须能区分「线路 mark = base + i*0x1000」。不满足时 ip rule 会退化：
+	 * 所有线路的 fwmark 掩码后相同 -> 只有优先级最小的那条规则命中 -> 多线路失效。
+	 * 这里直接纠正为自动推导值，并把原因写进日志（旧版本默认 0xff0000 必然触发）。
+	 */
+	if (!sw__model_mask_ok(mark, mask)) {
+		sw_logx("policy", "warn", sprintf("settings.mark_mask %s 无法区分线路 mark（%s + i*0x%x 掩码后全部相同，"
+		                       + "ip rule 会把所有线路的流量送进同一条表），已自动改用 %s",
+		                       sw_hexstr(mask), sw_hexstr(mark), 0x1000, sw_hexstr(auto_mask)));
+		mask = auto_mask;
+
+		st["mark_mask_corrected"] = true;
 	}
 
 	/* review m4：最后一条线路的 mark = mark + 15*0x1000 必须仍在 32 位内，
 	 * 否则 fwmark 会被内核截断、ip rule 与 nft 打标对不上（表现为“某些线路永远走不通”）。 */
 	if (mark + (sw__model_max_ifaces - 1) * 0x1000 > 0xffffffff)
-		sw_log("warn", sprintf("settings.mark %s 过大：第 %d 条线路的 fwmark 会溢出 32 位（上限 0xffffffff）",
+		sw_logx("balance", "warn", sprintf("settings.mark %s 过大：第 %d 条线路的 fwmark 会溢出 32 位（上限 0xffffffff）",
 		                       sw_hexstr(mark), sw__model_max_ifaces));
 
 	st["mark"] = mark;
@@ -352,7 +493,7 @@ function sw__model_settings(m, cursor) {
 	let sm = sw__lc(sw__trim(sw__uci_str(s, "switch_mode", "secured")));
 
 	if (sm != "fast" && sm != "secured") {
-		sw_log("warn", sprintf("settings.switch_mode '%s' 非法，回退 secured", sm));
+		sw_logx("run", "warn", sprintf("settings.switch_mode '%s' 非法，回退 secured", sm));
 		sm = "secured";
 	}
 
@@ -362,7 +503,7 @@ function sw__model_settings(m, cursor) {
 	let dt = sw__lc(sw__trim(sw__uci_str(s, "default_target", "balance")));
 
 	if (dt != "balance" && dt != "main") {
-		sw_log("warn", sprintf("settings.default_target '%s' 非法，回退 balance", dt));
+		sw_logx("run", "warn", sprintf("settings.default_target '%s' 非法，回退 balance", dt));
 		dt = "balance";
 	}
 
@@ -374,7 +515,7 @@ function sw__model_settings(m, cursor) {
 	let md = sw__lc(sw__trim(sw__uci_str(s, "mode", "router")));
 
 	if (md != "router" && md != "failover") {
-		sw_log("warn", sprintf("settings.mode '%s' 非法（仅 router/failover），回退 router", md));
+		sw_logx("run", "warn", sprintf("settings.mode '%s' 非法（仅 router/failover），回退 router", md));
 		md = "router";
 	}
 
@@ -397,12 +538,13 @@ function sw__model_settings(m, cursor) {
 	let pm = sw_hex(sw__uci_str(s, "proxy_mark", "0x0"));
 
 	if (pm == null || pm < 0) {
-		sw_log("warn", "settings.proxy_mark 非法（期望十六进制，如 0x80000），回退 0x0（不打标）");
+		sw_logx("run", "warn", "settings.proxy_mark 非法（期望十六进制，如 0x80000），回退 0x0（不打标）");
 		pm = 0;
 	}
 
-	if (pm != 0 && sw__model_bits_overlap(pm, mask)) {
-		sw_log("warn", sprintf("settings.proxy_mark %s 与 mark_mask %s 有重叠位，可能被本插件误判为线路 mark",
+	/* 这个 mark 掩码后会不会正好等于某条线路的 mark（那才会被误判成线路流量） */
+	if (pm != 0 && sw__model_mark_is_line(pm, mark, mask)) {
+		sw_logx("balance", "warn", sprintf("settings.proxy_mark %s 与某条线路的 mark 在掩码 %s 下相同，可能被本插件误判为线路 mark",
 		                       sw_hexstr(pm), sw_hexstr(mask)));
 	}
 
@@ -422,7 +564,7 @@ function sw__model_settings(m, cursor) {
 		let v = sw_hex(marks_raw[i]);
 
 		if (v == null || v <= 0) {
-			sw_log("warn", sprintf("settings.reserved_marks 中的 '%s' 不是合法的十六进制 mark，已忽略", marks_raw[i]));
+			sw_logx("run", "warn", sprintf("settings.reserved_marks 中的 '%s' 不是合法的十六进制 mark，已忽略", marks_raw[i]));
 			continue;
 		}
 
@@ -436,8 +578,8 @@ function sw__model_settings(m, cursor) {
 		if (dup)
 			continue;
 
-		if (sw__model_bits_overlap(v, mask)) {
-			sw_log("warn", sprintf("settings.reserved_marks 中的 %s 与 mark_mask %s 有重叠位，可能被本插件误判为线路 mark",
+		if (sw__model_mark_is_line(v, mark, mask)) {
+			sw_logx("balance", "warn", sprintf("settings.reserved_marks 中的 %s 与某条线路的 mark 在掩码 %s 下相同，可能被本插件误判为线路 mark",
 			                       sw_hexstr(v), sw_hexstr(mask)));
 		}
 
@@ -478,7 +620,7 @@ function sw__model_settings(m, cursor) {
 		let cidr = sw__parse_cidr(ftoks[i]);
 
 		if (cidr == null) {
-			sw_log("warn", sprintf("settings.fakeip_cidr 中的 '%s' 不是合法网段，已忽略", ftoks[i]));
+			sw_logx("run", "warn", sprintf("settings.fakeip_cidr 中的 '%s' 不是合法网段，已忽略", ftoks[i]));
 			continue;
 		}
 
@@ -487,6 +629,80 @@ function sw__model_settings(m, cursor) {
 
 	st["fakeip_cidrs"] = fakes;
 	st["fakeip_cidr"] = (length(fakes) > 0) ? fakes[0] : null;
+
+	/*
+	 * ---------------------------------------------------------------- 域名解析
+	 *
+	 * 用户诉求：策略分流要「在代理之前」就按域名选定线路，就不能只靠 dnsmasq 的
+	 * nftset —— 那只视图会被代理的 FakeIP/劫持污染（集合里填的是 198.18.x.x）。
+	 * 所以 smartwan 自己要做域名解析：自己查公共 DNS、自己把真实 IP 写进策略集合。
+	 *
+	 * settings.dns.mode：
+	 *   off  = 只用 dnsmasq nftset（老行为，不启用自建解析）
+	 *   self = 自建解析优先，并且不再让 dnsmasq 为这些域名写 nftset
+	 *   both = 两套并存（dnsmasq nftset 与自建解析都写同一集合）
+	 *   own  = self + 顺带解析缓存线路探测目标域名（完全自给自足，不依赖 dnsmasq）
+	 *
+	 * servers  : 上游 DNS（默认 223.5.5.5 / 119.29.29.29）
+	 * refresh  : 刷新周期秒（默认 300）
+	 * ttl      : 结果缓存秒（默认 600）
+	 * line     : 解析请求从哪条线路出去（auto = 第一条在线线路；none = 不打标）
+	 * max_ips  : 单个域名最多写入集合的地址数（默认 16）
+	 */
+	let dns = {};
+
+	let dm = sw__lc(sw__trim(sw__uci_str(s, "dns_mode", "self")));
+
+	if (dm != "off" && dm != "self" && dm != "both" && dm != "own") {
+		sw_logx("run", "warn", sprintf("settings.dns_mode '%s' 非法（应为 off/self/both/own），回退 self", dm));
+		dm = "self";
+	}
+
+	dns["mode"] = dm;
+
+	let servers = sw__uci_list(s, "dns_servers", [ "223.5.5.5", "119.29.29.29" ]);
+	let srv = [];
+
+	for (let i = 0; i < length(servers); i++) {
+		let one = servers[i];
+		let ip = null;
+
+		try { ip = sw__norm_v4(one); } catch (e) { ip = null; }
+
+		if (ip == null) {
+			try { ip = sw__norm_v6(one); } catch (e) { ip = null; }
+		}
+
+		if (ip == null) {
+			sw_logx("dns", "warn", sprintf("settings.dns_servers 里的 '%s' 不是合法 IP，已忽略", one));
+			continue;
+		}
+
+		sw__push(srv, ip);
+	}
+
+	if (length(srv) == 0) {
+		sw__push(srv, "223.5.5.5");
+		sw__push(srv, "119.29.29.29");
+	}
+
+	dns["servers"] = srv;
+	dns["refresh"] = sw__uci_int(s, "dns_refresh", 300, 60, 86400);
+	dns["ttl"] = sw__uci_int(s, "dns_ttl", 600, 60, 86400);
+	dns["max_ips"] = sw__uci_int(s, "dns_max_ips", 16, 1, 128);
+
+	let dl = sw__trim(sw__uci_str(s, "dns_line", "auto"));
+
+	if (length(dl) == 0)
+		dl = "auto";
+
+	dns["line"] = dl;
+	dns["enabled"] = (dm != "off");
+	/* self/own 都由本插件自己填集合，dnsmasq 那边就别再写这些域名的 nftset 了 */
+	dns["own_sets"] = (dm == "self" || dm == "own");
+	dns["resolve_track"] = (dm == "own");
+
+	st["dns"] = dns;
 }
 
 /* ------------------------------------------------------------------ ifaces */
@@ -503,7 +719,7 @@ function sw__model_ifaces(m, cursor) {
 		let o = sw__sec_obj(cursor, sec);
 
 		if (type(o) != "object") {
-			sw_log("warn", sprintf("读取第 %d 条 interface 段失败，跳过", order));
+			sw_logx("run", "warn", sprintf("读取第 %d 条 interface 段失败，跳过", order));
 			return;
 		}
 
@@ -511,16 +727,16 @@ function sw__model_ifaces(m, cursor) {
 
 		if (name == null || length(name) == 0) {
 			name = sprintf("line%d", order);
-			sw_log("warn", sprintf("第 %d 条 interface 段没有名字，临时命名为 %s", order, name));
+			sw_logx("run", "warn", sprintf("第 %d 条 interface 段没有名字，临时命名为 %s", order, name));
 		}
 
 		/* design.md 3.2：逻辑名 ≤15 字符，[A-Za-z0-9_]；不合规仅告警，仍保留 index 稳定 */
 		if (length(name) > 15 || !sw__all_in(name, sw__cs_name)) {
-			sw_log("warn", sprintf("线路逻辑名 '%s' 不符合 [A-Za-z0-9_]{1,15}，策略引用与 nft 集合名可能异常", name));
+			sw_logx("policy", "warn", sprintf("线路逻辑名 '%s' 不符合 [A-Za-z0-9_]{1,15}，策略引用与 nft 集合名可能异常", name));
 		}
 
 		if (order >= sw__model_max_ifaces) {
-			sw_log("warn", sprintf("线路 %s 的序号 %d 超出 v1 上限 %d，忽略该线路",
+			sw_logx("balance", "warn", sprintf("线路 %s 的序号 %d 超出 v1 上限 %d，忽略该线路",
 			                       name, order, sw__model_max_ifaces));
 			return;
 		}
@@ -528,38 +744,67 @@ function sw__model_ifaces(m, cursor) {
 		let net = sw__trim(sw__uci_str(o, "network", ""));
 
 		if (length(net) == 0) {
-			sw_log("warn", sprintf("线路 %s 未配置 network，跳过", name));
+			sw_logx("balance", "warn", sprintf("线路 %s 未配置 network，跳过", name));
 			return;
 		}
 
 		let fam = sw__lc(sw__trim(sw__uci_str(o, "family", "both")));
 
 		if (fam != "ipv4" && fam != "ipv6" && fam != "both") {
-			sw_log("warn", sprintf("线路 %s 的 family '%s' 非法，回退 both", name, fam));
+			sw_logx("balance", "warn", sprintf("线路 %s 的 family '%s' 非法，回退 both", name, fam));
 			fam = "both";
 		}
 
 		let method = sw__lc(sw__trim(sw__uci_str(o, "track_method", "icmp")));
 
 		if (method != "icmp" && method != "tcp" && method != "dns") {
-			sw_log("warn", sprintf("线路 %s 的 track_method '%s' 非法，回退 icmp", name, method));
+			sw_logx("balance", "warn", sprintf("线路 %s 的 track_method '%s' 非法，回退 icmp", name, method));
 			method = "icmp";
 		}
 
-		/* 探测目标必须是完整 IP（v4/v6），非法项丢弃 */
+		/*
+		 * 探测目标：完整 IP（v4/v6）或域名。
+		 * smartwan-probe 会用 getaddrinfo 解析域名（-4/-6 决定族），所以域名是合法的；
+		 * 以前这里只认 IP，写域名的线路会被全部丢弃 -> track=[] -> 健康检测认为
+		 * 「没有探测目标 = 常在线」，表现为线路永远在线、没有延迟/丢包、探测不工作。
+		 */
 		let track_raw = sw__uci_list(o, "track", ["1.1.1.1", "223.5.5.5"]);
 		let track = [];
+		let hosts = [];
 
 		for (let i = 0; i < length(track_raw); i++) {
-			let c = sw__parse_cidr(track_raw[i]);
+			let raw = sw__trim(track_raw[i]);
 
-			if (c == null || (c["family"] == "v4" && c["prefix"] != 32)
-			    || (c["family"] == "v6" && c["prefix"] != 128)) {
-				sw_log("warn", sprintf("线路 %s 的探测目标 '%s' 不是合法 IP，已忽略", name, track_raw[i]));
+			if (length(raw) == 0)
+				continue;
+
+			let c = sw__parse_cidr(raw);
+
+			if (c != null) {
+				if ((c["family"] == "v4" && c["prefix"] != 32)
+				    || (c["family"] == "v6" && c["prefix"] != 128)) {
+					sw_logx("balance", "warn", sprintf("线路 %s 的探测目标 '%s' 是网段而非单个地址，已忽略", name, raw));
+					continue;
+				}
+
+				sw__push(track, c["addr"]);
 				continue;
 			}
 
-			sw__push(track, c["addr"]);
+			if (sw__model_is_hostname(raw)) {
+				sw__push(track, raw);
+				sw__push(hosts, raw);
+				continue;
+			}
+
+			sw_logx("balance", "warn", sprintf("线路 %s 的探测目标 '%s' 既不是合法 IP 也不是合法域名，已忽略", name, raw));
+		}
+
+		/* 域名目标要靠本机 DNS 解析：给出一次提示，避免开了 FakeIP 时探测结果让人误解 */
+		if (length(hosts) > 0) {
+			sw_logx("balance", "info", sprintf("线路 %s 的探测目标含域名（%s）：将经本机 DNS 解析后探测；"
+			                       + "若该域名被代理/FakeIP 接走，解析结果可能不是真实可达地址，建议改填固定 IP",
+			                       name, sw__join(hosts, ", ")));
 		}
 
 		/* design-v2 2.2：运营商手填覆盖（auto = 由 geo.uc 自动识别） */
@@ -569,7 +814,7 @@ function sw__model_ifaces(m, cursor) {
 			op = "other";
 
 		if (op != "auto" && !sw__model_op_known(op)) {
-			sw_log("warn", sprintf("线路 %s 的 operator '%s' 非法（auto/telecom/unicom/mobile/cernet/other），回退 auto",
+			sw_logx("balance", "warn", sprintf("线路 %s 的 operator '%s' 非法（auto/telecom/unicom/mobile/cernet/other），回退 auto",
 			                       name, op));
 			op = "auto";
 		}
@@ -621,7 +866,7 @@ function sw__model_ifaces(m, cursor) {
 	try {
 		cursor.foreach("smartwan", "interface", cb);
 	} catch (e) {
-		sw_log("err", "uci foreach(interface) 失败：" + sw__errstr(e));
+		sw_logx("run", "err", "uci foreach(interface) 失败：" + sw__errstr(e));
 	}
 }
 
@@ -636,7 +881,7 @@ function sw__model_balance(m, cursor) {
 	let mode = sw__lc(sw__trim(sw__uci_str(b, "mode", "weighted")));
 
 	if (mode != "weighted" && mode != "failover" && mode != "hash" && mode != "operator") {
-		sw_log("warn", sprintf("balance.mode '%s' 非法（weighted/failover/hash/operator），回退 weighted", mode));
+		sw_logx("run", "warn", sprintf("balance.mode '%s' 非法（weighted/failover/hash/operator），回退 weighted", mode));
 		mode = "weighted";
 	}
 
@@ -656,7 +901,7 @@ function sw__model_balance(m, cursor) {
 		}
 
 		if (!known) {
-			sw_log("warn", sprintf("balance.operator_priority 中的 '%s' 不是 telecom/unicom/mobile/cernet，已忽略",
+			sw_logx("run", "warn", sprintf("balance.operator_priority 中的 '%s' 不是 telecom/unicom/mobile/cernet，已忽略",
 			                       ops_raw[i]));
 			continue;
 		}
@@ -675,7 +920,7 @@ function sw__model_balance(m, cursor) {
 	bal["operator_priority"] = ops;
 
 	if (mode == "operator" && length(ops) == 0)
-		sw_log("info", "balance.mode=operator：operator_priority 为空，按 telecom/unicom/mobile/cernet 全部参与调度");
+		sw_logx("balance", "info", "balance.mode=operator：operator_priority 为空，按 telecom/unicom/mobile/cernet 全部参与调度");
 
 	let members = sw__uci_list(b, "members", []);
 	let keep = [];
@@ -686,7 +931,7 @@ function sw__model_balance(m, cursor) {
 		if (type(m["byName"][nm]) == "object")
 			sw__push(keep, nm);
 		else
-			sw_log("warn", sprintf("balance.members 中的 '%s' 不是已定义线路，已忽略", nm));
+			sw_logx("balance", "warn", sprintf("balance.members 中的 '%s' 不是已定义线路，已忽略", nm));
 	}
 
 	bal["members"] = keep;
@@ -734,7 +979,7 @@ function sw__model_geo_target(m, target, dflt, field) {
 	if (sw__model_resolve_target(byName, t) != null)
 		return t;
 
-	sw_log("warn", sprintf("geo.%s '%s' 既不是 main/balance/proxy/block 也不是已定义线路，回退 %s",
+	sw_logx("geo", "warn", sprintf("geo.%s '%s' 既不是 main/balance/proxy/block 也不是已定义线路，回退 %s",
 	                       field, t, dflt));
 
 	return dflt;
@@ -758,7 +1003,7 @@ function sw__model_geo(m, cursor) {
 	                                                 "balance", "cn_fallback_target");
 
 	if (sw_bool(geo["cn_direct"]) && !sw_bool(geo["enabled"])) {
-		sw_log("warn", "geo.cn_direct=1 但 geo.enabled=0，国内分流规则不会生成");
+		sw_logx("geo", "warn", "geo.cn_direct=1 但 geo.enabled=0，国内分流规则不会生成");
 	}
 }
 
@@ -834,12 +1079,340 @@ function sw__model_src_ips(iface, status, cache) {
 }
 
 /*
- * sw_model_operator_resolve(m, status) —— 就地把 ifaces[].operator_resolved 补齐
+ * sw_model_operator_resolve(m, status) —— 就地把 ifaces[].operator 相关字段补齐
  *   operator 手填（telecom/unicom/mobile/cernet/other）→ 直接采用（source=manual）
- *   operator=auto → 依次用 src4/src6 调 geo.uc 的 sw_geo_operator(m, ip)，命中即用（source=geo）
+ *   operator=auto → 用本线路的公网地址调 geo.uc 的 sw_geo_operator(m, ip)，命中即用（source=geo）
  *   其余情况（geo 关闭 / geo.uc 未装 / 无公网 IP / 未命中）→ "unknown"
+ *
+ * 三条关键规则（都来自实际踩坑）：
+ *   1) 只用**公网**地址查库。CGNAT（100.64/10）、私网、fe80:: 链路本地都不在运营商库里，
+ *      拿去查必然落空；以前还会把「查不到」当成「其他」。
+ *   2) 同一个 dev 上的地址互为补充：PPPoE 线路的 IPv4 常常是运营商大内网，
+ *      但同一个 pppoe-wan 上的 IPv6 是公网段（2409:… 属移动），
+ *      所以 v4 查不到时用同 dev 的 v6 再查，反过来也一样。
+ *   3) "other"（查到了但不属于四大）只作兜底：继续试其它地址，别一条就 break。
+ *
  * 任何异常都不抛出：识别失败只降级，不阻断数据面。
  */
+/* ------------------------------------------------------ 运营商识别（IPv4 直连 ipip） */
+/*
+ * IPv4 线路的运营商不再靠 GEO 库猜，而是**走这条线路**访问
+ * https://myip.ipip.net/json，用返回的出口 IP 与归属运营商定案。
+ *
+ * 为什么必须这么做：CGNAT（100.64/10）线路的接口地址是运营商大内网地址，
+ * GEO 库对它永远查不出运营商（真机：两条 100.x 线路都是 operator=unknown /
+ * source=no_public_ip）；而这个接口返回的是这条线路真正的出口公网 IP + 运营商。
+ *
+ * IPv6 线路保持原样（仍用 GEO 库），因为很多 v6 出口没有可用的这类探测服务。
+ *
+ * 出口线路的强制方式（优先用前面的）：
+ *   ① curl --interface <dev>（SO_BINDTODEVICE，不动全局路由）
+ *   ② 临时给接口域名的 /32 加一条 `ip rule ... lookup <线路表>`，curl 之后立刻删掉
+ *
+ * 结果按线路缓存：成功 SWO_TTL（6 小时，运营商基本不变），失败 SWO_FAIL_TTL（10 分钟，
+ * 免得网络还没起来时每次下发都白等一轮 curl）。
+ */
+const SWO_HOST = "myip.ipip.net";
+const SWO_URL_PATH = "/json";
+const SWO_CACHE_PATH = "/var/run/smartwan/operator.json";
+const SWO_TTL = 21600;
+const SWO_FAIL_TTL = 600;
+
+let SWO = { loaded: false, data: {} };
+
+function swo_cache() {
+	if (SWO["loaded"] == true)
+		return SWO["data"];
+
+	SWO["loaded"] = true;
+	SWO["data"] = {};
+
+	let doc = null;
+
+	try { doc = sw_read_json(SWO_CACHE_PATH); } catch (e) { doc = null; }
+
+	if (type(doc) == "object")
+		SWO["data"] = doc;
+
+	return SWO["data"];
+}
+
+function swo_save() {
+	try { sw_write_json(SWO_CACHE_PATH, SWO["data"]); } catch (e) { }
+}
+
+/* ipip 返回的运营商名字（"电信"/"联通"/"移动"/"教育网"/"广电网"…）→ 本插件的枚举 */
+function swo_org_code(txt) {
+	if (type(txt) != "string")
+		return null;
+
+	let t = sw__lc(txt);
+
+	if (length(t) == 0)
+		return null;
+
+	if (sw__index_of(t, "电信") != -1 || sw__index_of(t, "天翼") != -1)
+		return "telecom";
+
+	if (sw__index_of(t, "联通") != -1 || sw__index_of(t, "网通") != -1)
+		return "unicom";
+
+	/* 铁通是中移铁通，归到移动 */
+	if (sw__index_of(t, "移动") != -1 || sw__index_of(t, "铁通") != -1)
+		return "mobile";
+
+	if (sw__index_of(t, "教育") != -1 || sw__index_of(t, "赛尔") != -1)
+		return "cernet";
+
+	return "other";
+}
+
+/* 解析探测接口的 A 记录：用自建解析的上游（settings.dns.servers），不经过可能被污染的 dnsmasq */
+function swo_resolve4(m) {
+	let srv = "223.5.5.5";
+
+	if (type(m) == "object" && type(m["settings"]) == "object" && type(m["settings"]["dns"]) == "object") {
+		let sv = m["settings"]["dns"]["servers"];
+
+		if (type(sv) == "array" && length(sv) > 0 && type(sv[0]) == "string" && length(sv[0]) > 0)
+			srv = sv[0];
+	}
+
+	let got = [];
+
+	try { got = sds_nslookup(SWO_HOST, srv, false); } catch (e) { got = []; }
+
+	if (type(got) != "array")
+		return null;
+
+	for (let i = 0; i < length(got); i++) {
+		let v = null;
+
+		try { v = sw__norm_v4(got[i]); } catch (e) { v = null; }
+
+		if (type(v) == "string" && length(v) > 0)
+			return v;
+	}
+
+	return null;
+}
+
+/* 解析 curl 的输出（-s 模式下只有 JSON；万一有杂音就截取首尾花括号） */
+function swo_parse(txt) {
+	if (type(txt) != "string")
+		return null;
+
+	let a = index(txt, "{");
+	let b = rindex(txt, "}");
+
+	if (a < 0 || b <= a)
+		return null;
+
+	let doc = null;
+
+	try { doc = json(substr(txt, a, b - a + 1)); } catch (e) { doc = null; }
+
+	if (type(doc) != "object")
+		return null;
+
+	let data = doc["data"];
+
+	if (type(data) != "object")
+		return null;
+
+	let org = null;
+
+	if (type(data["location"]) == "array") {
+		let loc = data["location"];
+
+		for (let i = length(loc) - 1; i >= 0; i--) {
+			if (type(loc[i]) != "string")
+				continue;
+
+			let t = sw__trim(loc[i]);
+
+			if (length(t) > 0) {
+				org = t;
+				break;
+			}
+		}
+	}
+
+	let ip = (type(data["ip"]) == "string") ? sw__trim(data["ip"]) : null;
+
+	if (ip == null && org == null)
+		return null;
+
+	return { ip: ip, org: org, operator: swo_org_code(org) };
+}
+
+/* 设备名会拼进 shell 命令：白名单校验（同 health.uc 的 shf_safe 思路） */
+function swo_safe_dev(s) {
+	if (type(s) != "string")
+		return false;
+
+	if (length(s) == 0 || length(s) > 32)
+		return false;
+
+	return (match(s, /^[A-Za-z0-9_.:@%\/-]+$/) != null);
+}
+
+/* 跑一次 curl 并解析；失败返回 null（不抛异常） */
+function swo_try(cmd) {
+	let r = null;
+
+	try { r = sw_run(cmd, 10); } catch (e) { r = null; }
+
+	if (type(r) != "object" || type(r["out"]) != "string")
+		return null;
+
+	return swo_parse(r["out"]);
+}
+
+function swo_quiet(cmd) {
+	try { sw_run(cmd, 6); } catch (e) { }
+}
+
+/*
+ * 走指定线路请求 ipip：
+ *   ① curl --interface <dev>（SO_BINDTODEVICE，不动全局路由）—— 本机实测可用
+ *   ② 兜底：临时给该 /32 加一条 `ip rule ... lookup <线路表>`，请求完立刻删掉
+ * 每条命令都是无元字符的，sw_run() 会套上 timeout，不会把守护进程卡住。
+ */
+function swo_curl(dev, table, ip4) {
+	let base = "curl -4 -s -m 5 --connect-timeout 2 --resolve " + SWO_HOST + ":443:" + ip4
+	         + " https://" + SWO_HOST + SWO_URL_PATH;
+
+	if (swo_safe_dev(dev)) {
+		let got = swo_try(base + " --interface " + dev);
+
+		if (got != null)
+			return got;
+	}
+
+	if (type(table) == "int" && table > 0) {
+		let spec = "to " + ip4 + "/32 lookup " + table + " priority 1";
+		let got = null;
+
+		/* 先清一次，避免上次异常退出留下同优先级的规则 */
+		swo_quiet("ip rule del " + spec);
+
+		let add = null;
+
+		try { add = sw_run("ip rule add " + spec, 6); } catch (e) { add = null; }
+
+		if (type(add) == "object" && (add["code"] == null || add["code"] == 0)) {
+			got = swo_try(base);
+			swo_quiet("ip rule del " + spec);
+		}
+
+		if (got != null)
+			return got;
+	}
+
+	return null;
+}
+
+/*
+ * 识别一条 IPv4 线路的运营商；返回
+ *   { ok, at, ip, org, operator, error }
+ * 命中缓存时不再发起请求。
+ */
+function sw_model_operator_ipip(m, iface, dev, force) {
+	let name = (type(iface) == "object" && type(iface["name"]) == "string") ? iface["name"] : null;
+
+	if (name == null)
+		return null;
+
+	let c = swo_cache();
+	let e = c[name];
+	let now = time();
+
+	if (force != true && type(e) == "object" && type(e["at"]) == "int") {
+		let ttl = (e["ok"] == true) ? SWO_TTL : SWO_FAIL_TTL;
+
+		if ((now - e["at"]) < ttl)
+			return { ok: (e["ok"] == true), at: e["at"], ip: e["ip"], org: e["org"],
+			         operator: e["operator"], error: e["error"], cached: true };
+	}
+
+	let ip4 = swo_resolve4(m);
+	let got = null;
+
+	if (ip4 != null) {
+		let table = (type(iface["table"]) == "int") ? iface["table"] : null;
+
+		got = swo_curl(dev, table, ip4);
+	}
+
+	let rec = {
+		at: now,
+		ok: (got != null),
+		ip: (got != null) ? got["ip"] : null,
+		org: (got != null) ? got["org"] : null,
+		operator: (got != null) ? got["operator"] : null,
+		error: (got != null) ? null : "访问 " + SWO_HOST + " 失败"
+	};
+
+	c[name] = rec;
+	swo_save();
+
+	if (rec["ok"] == true) {
+		sw_logx("policy", "info", sprintf("运营商识别（IPv4 走本线路访问 ipip）：线路 %s 出口 %s → %s（%s）",
+		                       name, (rec["ip"] != null) ? "" + rec["ip"] : "?",
+		                       (rec["org"] != null) ? rec["org"] : "?",
+		                       (rec["operator"] != null) ? "" + rec["operator"] : "?"));
+	}
+	else {
+		sw_logx("policy", "warn", sprintf("运营商识别（IPv4 走本线路访问 ipip）：线路 %s 失败（%s），回退 GEO 库",
+		                       name, (ip4 == null) ? "解析不了 " + SWO_HOST : "请求无响应"));
+	}
+
+	return rec;
+}
+
+/*
+ * 取一条线路的出口设备与 IPv4 地址。
+ * 注意 sw_model_load() 在 apply 路径上是**不带 status** 调用的（daemon: sw_model_load()），
+ * 所以这里不能只读 status，要回落到 ubus network.interface（与 sw__model_src_ips 共用 cache）。
+ * 线路 family=ipv6 或确实没有 IPv4 地址时返回 null（这类线路继续走 GEO 库，行为不变）。
+ */
+function sw_model_operator_line4(iface, status, cache) {
+	if (type(iface) != "object" || iface["family"] == "ipv6")
+		return null;
+
+	let st = sw__status_find(status, iface["name"]);
+	let dev = (type(st) == "object" && type(st["dev"]) == "string" && length(st["dev"]) > 0)
+	          ? st["dev"] : null;
+	let src4 = (type(st) == "object" && type(st["src4"]) == "string" && length(st["src4"]) > 0)
+	           ? st["src4"] : null;
+
+	if (dev == null || src4 == null) {
+		let net = (type(iface["network"]) == "string") ? iface["network"] : null;
+
+		if (net != null) {
+			if (cache[net] == null) {
+				let q = null;
+
+				try { q = sw_route_status(net); } catch (e) { q = null; }
+
+				cache[net] = (type(q) == "object") ? q : {};
+			}
+
+			if (dev == null && type(cache[net]["dev"]) == "string" && length(cache[net]["dev"]) > 0)
+				dev = cache[net]["dev"];
+
+			if (src4 == null && type(cache[net]["src4"]) == "string" && length(cache[net]["src4"]) > 0)
+				src4 = cache[net]["src4"];
+		}
+	}
+
+	if (dev == null || src4 == null)
+		return null;
+
+	return { dev: dev, src4: src4 };
+}
+
 function sw_model_operator_resolve(m, status) {
 	if (type(m) != "object")
 		return m;
@@ -859,9 +1432,67 @@ function sw_model_operator_resolve(m, status) {
 	}
 
 	if (geo_on && !have_geo)
-		sw_log("debug", "geo.uc 未提供 sw_geo_operator()，运营商自动识别降级为 unknown");
+		sw_logx("geo", "debug", "geo.uc 未提供 sw_geo_operator()，运营商自动识别降级为 unknown");
 
 	let cache = {};
+
+	/* 同一个 dev 下的公网地址池：{ dev: [addr...] }（含各线路自己的地址） */
+	let pool = {};
+	let devs = {};
+	let geo_hit = {};
+
+	for (let i = 0; i < length(ifaces); i++) {
+		let iface = ifaces[i];
+
+		if (type(iface) != "object")
+			continue;
+
+		let st = sw__status_find(status, iface["name"]);
+		let dev = (type(st) == "object" && type(st["dev"]) == "string" && length(st["dev"]) > 0)
+		          ? st["dev"] : null;
+
+		devs[iface["name"]] = dev;
+
+		if (dev == null)
+			continue;
+
+		if (type(pool[dev]) != "array")
+			pool[dev] = [];
+
+		let ips = sw__model_src_ips(iface, status, cache);
+
+		for (let j = 0; j < length(ips); j++) {
+			if (!sw__is_public_ip(ips[j]))
+				continue;
+
+			let dup = false;
+
+			for (let k = 0; k < length(pool[dev]); k++)
+				if (pool[dev][k] == ips[j])
+					dup = true;
+
+			if (!dup)
+				sw__push(pool[dev], ips[j]);
+		}
+	}
+
+	/* 一次查询 + 缓存：同一个地址不重复跑 smartwan-cidr */
+	let lookup = function(ip) {
+		if (geo_hit[ip] != null)
+			return geo_hit[ip];
+
+		let r = null;
+
+		/* geo.uc 的函数可能尚不存在（未安装/未 include）：直接调用并兜住异常，
+		 * 与 route.uc / nft.uc 里跨文件调用其它模块的写法保持一致 */
+		try { r = sw_geo_operator(m, ip); } catch (e) { r = null; }
+
+		let op = sw__model_operator_of(r);
+
+		geo_hit[ip] = op;
+
+		return op;
+	};
 
 	for (let i = 0; i < length(ifaces); i++) {
 		let iface = ifaces[i];
@@ -877,6 +1508,26 @@ function sw_model_operator_resolve(m, status) {
 			continue;
 		}
 
+		/*
+		 * ① IPv4 线路：走这条线路访问 myip.ipip.net 实测运营商。
+		 *    CGNAT 大内网线路只有这条路能识别出运营商，GEO 库永远查不到。
+		 *    实测失败才往下走原来的 GEO 流程（IPv6 线路直接走 GEO，行为不变）。
+		 */
+		let info4 = sw_model_operator_line4(iface, status, cache);
+
+		if (type(info4) == "object") {
+			let ipip = sw_model_operator_ipip(m, iface, info4["dev"], false);
+
+			if (type(ipip) == "object" && ipip["ok"] == true && type(ipip["operator"]) == "string") {
+				iface["operator_resolved"] = ipip["operator"];
+				iface["operator_source"] = "ipip";
+				iface["operator_ipip_ip"] = ipip["ip"];
+				iface["operator_ipip_org"] = ipip["org"];
+				iface["operator_cgnat"] = sw__is_cgnat(info4["src4"]);
+				continue;
+			}
+		}
+
 		if (!geo_on) {
 			iface["operator_resolved"] = "unknown";
 			iface["operator_source"] = "geo_disabled";
@@ -889,23 +1540,51 @@ function sw_model_operator_resolve(m, status) {
 			continue;
 		}
 
-		let ips = sw__model_src_ips(iface, status, cache);
+		/* 候选顺序：本线路自己的公网地址 → 同 dev 上其它线路的公网地址 */
+		let cands = [];
+		let own = sw__model_src_ips(iface, status, cache);
+		let dev = devs[iface["name"]];
+		let seen = {};
+
+		let push_cand = function(a) {
+			if (type(a) != "string" || seen[a] == true)
+				return;
+
+			seen[a] = true;
+			sw__push(cands, a);
+		};
+
+		for (let j = 0; j < length(own); j++)
+			if (sw__is_public_ip(own[j]))
+				push_cand(own[j]);
+
+		if (dev != null && type(pool[dev]) == "array")
+			for (let j = 0; j < length(pool[dev]); j++)
+				push_cand(pool[dev][j]);
+
 		let got = null;
+		let weak = null;
 
-		for (let j = 0; j < length(ips); j++) {
-			let r = null;
+		for (let j = 0; j < length(cands); j++) {
+			let op = lookup(cands[j]);
 
-			/* geo.uc 的函数可能尚不存在（未安装/未 include）：直接调用并兜住异常，
-			 * 与 route.uc / nft.uc 里跨文件调用其它模块的写法保持一致 */
-			try { r = sw_geo_operator(m, ips[j]); } catch (e) { r = null; }
+			if (op == null)
+				continue;
 
-			let op = sw__model_operator_of(r);
+			if (op == "other") {
+				/* 「查到了但不在四大里」：先记下，继续找更明确的结果 */
+				if (weak == null)
+					weak = op;
 
-			if (op != null) {
-				got = op;
-				break;
+				continue;
 			}
+
+			got = op;
+			break;
 		}
+
+		if (got == null)
+			got = weak;
 
 		if (got != null) {
 			iface["operator_resolved"] = got;
@@ -913,8 +1592,13 @@ function sw_model_operator_resolve(m, status) {
 		}
 		else {
 			iface["operator_resolved"] = "unknown";
-			iface["operator_source"] = "geo_miss";
+			iface["operator_source"] = (length(cands) == 0) ? "no_public_ip" : "geo_miss";
 		}
+
+		/* 供 UI 说明为什么没识别出来：整条线路只有运营商大内网地址 */
+		let st2 = sw__status_find(status, iface["name"]);
+
+		iface["operator_cgnat"] = (type(st2) == "object") ? sw__is_cgnat(st2["src4"]) : false;
 	}
 
 	return m;
@@ -964,7 +1648,7 @@ function sw__model_policies(m, cursor) {
 		let o = sw__sec_obj(cursor, sec);
 
 		if (type(o) != "object") {
-			sw_log("warn", sprintf("读取第 %d 条 policy 段失败，跳过", order));
+			sw_logx("run", "warn", sprintf("读取第 %d 条 policy 段失败，跳过", order));
 			return;
 		}
 
@@ -972,7 +1656,7 @@ function sw__model_policies(m, cursor) {
 
 		if (name == null || length(name) == 0) {
 			name = sprintf("policy%d", order);
-			sw_log("warn", sprintf("第 %d 条 policy 段没有名字，临时命名为 %s", order, name));
+			sw_logx("run", "warn", sprintf("第 %d 条 policy 段没有名字，临时命名为 %s", order, name));
 		}
 
 		let p = {
@@ -1002,7 +1686,7 @@ function sw__model_policies(m, cursor) {
 	try {
 		cursor.foreach("smartwan", "policy", cb);
 	} catch (e) {
-		sw_log("err", "uci foreach(policy) 失败：" + sw__errstr(e));
+		sw_logx("run", "err", "uci foreach(policy) 失败：" + sw__errstr(e));
 	}
 
 	m["policies"] = sw__sort_by_priority(raw);
@@ -1016,7 +1700,7 @@ function sw_model_load(status) {
 			enabled: true,
 			ipv6: true,
 			mark: 0x10000,
-			mark_mask: 0xff0000,
+			mark_mask: 0x1f000,
 			table_start: 100,
 			switch_mode: "secured",
 			sticky: 600,
@@ -1053,7 +1737,7 @@ function sw_model_load(status) {
 	let cerr = null;
 
 	if (sw__uci_mod == null) {
-		sw_log("err", "ucode-mod-uci 不可用，无法读取 /etc/config/smartwan，使用内置默认值");
+		sw_logx("run", "err", "ucode-mod-uci 不可用，无法读取 /etc/config/smartwan，使用内置默认值");
 		sw_model_operator_resolve(m, status);
 		return m;
 	}
@@ -1066,7 +1750,7 @@ function sw_model_load(status) {
 	}
 
 	if (cursor == null) {
-		sw_log("err", "创建 uci 游标失败，使用内置默认值：" + ((cerr == null) ? "未知原因" : cerr));
+		sw_logx("run", "err", "创建 uci 游标失败，使用内置默认值：" + ((cerr == null) ? "未知原因" : cerr));
 		sw_model_operator_resolve(m, status);
 		return m;
 	}
@@ -1195,6 +1879,9 @@ function sw_model_effective(m, status) {
 			operator_resolved: (type(iface["operator_resolved"]) == "string")
 			                   ? iface["operator_resolved"] : "unknown",
 			operator_source: iface["operator_source"],
+			operator_ipip_ip: iface["operator_ipip_ip"],
+			operator_ipip_org: iface["operator_ipip_org"],
+			operator_cgnat: (type(iface["operator_cgnat"]) == "bool") ? iface["operator_cgnat"] : false,
 			mark: iface["mark"],
 			table: iface["table"],
 			track_method: iface["method"],
@@ -1245,7 +1932,7 @@ function sw_model_effective(m, status) {
 		use = stb;
 		res["standby_used"] = true;
 
-		sw_log("notice", "所有主线路均不可用，启用备用线路参与调度");
+		sw_logx("balance", "notice", "所有主线路均不可用，启用备用线路参与调度");
 	}
 
 	for (let i = 0; i < length(use); i++) {
@@ -1267,7 +1954,7 @@ function sw_model_effective(m, status) {
  *       src_iface:[], match_geo, protos:[], sport, dport, synthetic } ]
  *   kind: "iface" | "balance" | "block" | "main" | "proxy"（design-v2 2.5）
  *   match_geo: "" | "cn" | "not_cn" | "telecom" | "unicom" | "mobile" | "cernet"
- *   synthetic: true 表示 geo.cn_direct=1 时自动生成的内置分流规则（priority 50/60）
+ *   synthetic: true 表示 geo.cn_direct=1 时自动生成的内置分流规则（固定排在最后）
  *   任一字段非法 -> 整条策略丢弃并记 warn（design 4.1：绝不生成半截规则）。
  */
 function sw_model_policy_targets(m) {
@@ -1299,7 +1986,7 @@ function sw_model_policy_targets(m) {
 		let rt = sw__model_resolve_target(byName, target);
 
 		if (rt == null) {
-			sw_log("warn", sprintf("策略 %s 的 target '%s' 既不是已定义线路名也不是 balance/main/block/proxy，跳过该策略",
+			sw_logx("policy", "warn", sprintf("策略 %s 的 target '%s' 既不是已定义线路名也不是 balance/main/block/proxy，跳过该策略",
 			                       name, target));
 			continue;
 		}
@@ -1318,7 +2005,7 @@ function sw_model_policy_targets(m) {
 				let dev = sw__model_devname(sif_list[j]);
 
 				if (dev == null) {
-					sw_log("warn", sprintf("策略 %s 的 src_iface '%s' 不是合法的设备名，已忽略",
+					sw_logx("policy", "warn", sprintf("策略 %s 的 src_iface '%s' 不是合法的设备名，已忽略",
 					                       name, sif_list[j]));
 					continue;
 				}
@@ -1346,7 +2033,7 @@ function sw_model_policy_targets(m) {
 			else if (gl == "none" || gl == "any" || gl == "off")
 				geoq = "";
 			else
-				sw_log("warn", sprintf("策略 %s 的 match_geo '%s' 非法（cn/not_cn/telecom/unicom/mobile/cernet），按不限制处理",
+				sw_logx("geo", "warn", sprintf("策略 %s 的 match_geo '%s' 非法（cn/not_cn/telecom/unicom/mobile/cernet），按不限制处理",
 				                       name, p["match_geo"]));
 		}
 
@@ -1446,16 +2133,16 @@ function sw_model_policy_targets(m) {
 		}
 
 		if (length(bad) > 0) {
-			sw_log("warn", sprintf("策略 %s 存在非法字段，整条丢弃：%s", name, sw__join(bad, "; ")));
+			sw_logx("policy", "warn", sprintf("策略 %s 存在非法字段，整条丢弃：%s", name, sw__join(bad, "; ")));
 			continue;
 		}
 
 		/* 混合地址族导致永不命中：提前告警（生成端仍按族分别出规则） */
 		if (length(src4) > 0 && length(src6) > 0 && length(dst4) > 0 && length(dst6) == 0)
-			sw_log("notice", sprintf("策略 %s 同时含 v4/v6 源地址但目标地址只有 v4，IPv6 侧不会命中", name));
+			sw_logx("policy", "notice", sprintf("策略 %s 同时含 v4/v6 源地址但目标地址只有 v4，IPv6 侧不会命中", name));
 
 		if (length(dst4) > 0 && length(dst6) > 0 && length(src4) > 0 && length(src6) == 0)
-			sw_log("notice", sprintf("策略 %s 同时含 v4/v6 目标地址但源地址只有 v4，IPv6 侧不会命中", name));
+			sw_logx("policy", "notice", sprintf("策略 %s 同时含 v4/v6 目标地址但源地址只有 v4，IPv6 侧不会命中", name));
 
 		let np = {
 			name: name,
@@ -1483,22 +2170,34 @@ function sw_model_policy_targets(m) {
 		sw__push(out, np);
 	}
 
-	/* design-v2 2.5/3.4：cn_direct=1 时插入两条内置分流规则（priority 50/60），
-	 * 排在用户默认 priority=100 之前，用户可用更小的 priority 覆盖。 */
-	let extra = sw_model_geo_split(m);
+	/*
+	 * design-v2 2.5/3.4：cn_direct=1 时生成两条内置分流规则。
+	 *
+	 * 顺序很关键：内置规则永远排在**所有用户策略之后**。
+	 * 它们是「其余流量怎么处置」的兜底（国内直连 / 非国内走代理），不是门禁：
+	 * 以前按 priority 50/60 混排，而用户策略默认 priority=100，于是
+	 * `geo.cn_fallback_target` 生成的 `非国内 → counter return` 会先命中，
+	 * 用户写的「某域名/某 IP 走某条线」永远轮不到 —— 域名的线路分配看起来完全不生效。
+	 */
+	let user = sw__sort_by_priority(out);
+	let extra = sw__sort_by_priority(sw_model_geo_split(m));
 
 	for (let i = 0; i < length(extra); i++)
-		sw__push(out, extra[i]);
+		sw__push(user, extra[i]);
 
-	return sw__sort_by_priority(out);
+	return user;
 }
 
 /*
  * 内置分流规则（design-v2 3.4）：
- *   priority 50：match_geo=cn        -> geo.cn_target（默认 main = counter return）
- *   priority 60：match_geo=not_cn    -> geo.cn_fallback_target（默认 balance，接代理时设 proxy）
+ *   match_geo=cn     -> geo.cn_target（默认 main = counter return）
+ *   match_geo=not_cn -> geo.cn_fallback_target（默认 balance，接代理时设 proxy）
  * 仅当 geo.enabled && geo.cn_direct && settings.mode=router 时生成；
  * failover 模式不生成任何 GEO 分流（design-v2 3.5）。
+ *
+ * **排序**：sw__model_policies() 会把这两条固定排在所有用户策略之后，
+ * 它们是「其余流量」的兜底处置，不是门禁（详见那里的注释）。
+ * priority 字段仅用于 UI 展示，不参与它们与用户策略的先后。
  * 返回的条目与 sw_model_policy_targets() 的元素同构（多一个 synthetic:true）。
  */
 function sw_model_geo_split(m) {
@@ -1523,14 +2222,14 @@ function sw_model_geo_split(m) {
 		let rt = sw__model_resolve_target(byName, t);
 
 		if (rt == null) {
-			sw_log("warn", sprintf("内置分流规则 %s 的目标 '%s' 非法，跳过该规则", name, t));
+			sw_logx("policy", "warn", sprintf("内置分流规则 %s 的目标 '%s' 非法，跳过该规则", name, t));
 			return null;
 		}
 
-		/* target=balance 时该方向本来就由默认调度处理，生成规则反而会以 priority 50/60
-		 * 抢在用户策略之前（误伤），因此不生成该条（与 geo.uc 的约定一致）。 */
+		/* target=balance 时该方向本来就由默认调度处理，再生成规则只是多一条永不生效的
+		 * 兜底（且会干扰 counters/诊断的可读性），因此不生成该条（与 geo.uc 的约定一致）。 */
 		if (rt["kind"] == "balance") {
-			sw_log("debug", sprintf("内置分流规则 %s 的目标是 balance（已由默认调度覆盖），不单独生成规则", name));
+			sw_logx("policy", "debug", sprintf("内置分流规则 %s 的目标是 balance（已由默认调度覆盖），不单独生成规则", name));
 			return null;
 		}
 

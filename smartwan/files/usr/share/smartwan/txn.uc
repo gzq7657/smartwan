@@ -218,7 +218,7 @@ function sw__txn_generate(m, status, opts, res) {
 function sw__txn_expect(applied, settings) {
 	let out = [];
 	let maskstr = sw_hexstr((sw_hex(settings["mark_mask"]) == null || sw_hex(settings["mark_mask"]) <= 0)
-	                        ? 0xff0000 : sw_hex(settings["mark_mask"]));
+	                        ? 0x1f000 : sw_hex(settings["mark_mask"]));
 
 	if (type(applied) != "array")
 		return out;
@@ -459,7 +459,7 @@ function sw_txn_apply(model, status, opts) {
 
 	if (type(model) != "object") {
 		sw__push(res["errors"], "模型为空，拒绝下发");
-		sw_log("err", "事务下发失败：模型为空（" + reason + "）");
+		sw_logx("run", "err", "事务下发失败：模型为空（" + reason + "）");
 
 		return res;
 	}
@@ -470,7 +470,7 @@ function sw_txn_apply(model, status, opts) {
 	if (!sw_bool(settings["enabled"])) {
 		sw__push(res["errors"], "settings.enabled 已关闭：请走 teardown 流程（sw_nft_clear + sw_route_cleanup），" +
 		                        "事务下发不处理总开关关闭场景");
-		sw_log("warn", "事务下发被拒绝：总开关关闭（" + reason + "）");
+		sw_logx("run", "warn", "事务下发被拒绝：总开关关闭（" + reason + "）");
 
 		return res;
 	}
@@ -494,7 +494,7 @@ function sw_txn_apply(model, status, opts) {
 		if (length(res["errors"]) == 0)
 			sw__push(res["errors"], "sched 增量下发失败（nft.uc 未提供 sw_nft_apply 或返回异常）");
 
-		sw_log("warn", "sched 增量下发失败，交由调用方退化到全量事务");
+		sw_logx("run", "warn", "sched 增量下发失败，交由调用方退化到全量事务");
 
 		return res;
 	}
@@ -545,7 +545,7 @@ function sw_txn_apply(model, status, opts) {
 		else if (lastmsg != null) {
 			res["precheck"] = { ran: true, ok: false, text: lastmsg };
 			sw__push(res["errors"], "全部 nft 语法变体预检失败：" + lastmsg);
-			sw_log("err", "事务下发中止（" + reason + "）：所有 nft 语法变体都过不了 nft -c 预检");
+			sw_logx("run", "err", "事务下发中止（" + reason + "）：所有 nft 语法变体都过不了 nft -c 预检");
 
 			try { sw__fs_write(sw_state_dir() + "/ruleset.reject.nft", gen["variants"][0]["text"]); } catch (e) { }
 
@@ -573,7 +573,7 @@ function sw_txn_apply(model, status, opts) {
 
 			res["precheck"] = { ran: true, ok: false, text: msg };
 			sw__push(res["errors"], "nft 预检失败：规则脚本不合法（沙箱内未做任何修改）：" + msg);
-			sw_log("err", "事务下发中止（" + reason + "）：nft -c 预检失败：" + msg);
+			sw_logx("run", "err", "事务下发中止（" + reason + "）：nft -c 预检失败：" + msg);
 
 			/* 预检失败时把候选脚本留档排障（正式 ruleset.nft 保持上一次的可用版本） */
 			sw__fs_write(sw_state_dir() + "/ruleset.reject.nft", text);
@@ -692,6 +692,12 @@ function sw_txn_apply(model, status, opts) {
 	if (type(res["nft"]) != "object" || res["nft"]["ok"] != true)
 		return sw__txn_fail(res, reason, applied_before, m);
 
+	/* 规则顺序公告：本条路径（nft -f）不走 sw_nft_apply 的成功分支，得自己叫一声。
+	   sw__nft_announce_last() 内部按顺序签名去重，健康检查反复下发不会刷屏。 */
+	if (type(sw__nft_announce_last) == "function") {
+		try { sw__nft_announce_last(); } catch (e) { }
+	}
+
 	/* ---- ⑥ 校验 ---- */
 	let ver = sw__txn_verify(m, res["applied"], settings, res);
 
@@ -708,7 +714,7 @@ function sw_txn_apply(model, status, opts) {
 
 	res["ok"] = (length(res["errors"]) == 0);
 
-	sw_log("notice", sprintf("事务下发完成（%s）：预检=%s 快照=%s 路由=%d 条 nft=%s 校验=%s",
+	sw_logx("run", "notice", sprintf("事务下发完成（%s）：预检=%s 快照=%s 路由=%d 条 nft=%s 校验=%s",
 	                         reason,
 	                         (res["precheck"]["ran"] == true) ? ((res["precheck"]["ok"] == true) ? "通过" : "未通过") : "跳过",
 	                         (type(res["snapshot"]) == "object" && res["snapshot"]["ok"] == true) ? res["snapshot"]["id"] : "无",
@@ -766,7 +772,7 @@ function sw__txn_apply_via_nft_uc(m, status, res) {
 function sw__txn_fail(res, reason, applied_before, m) {
 	res["ok"] = false;
 
-	sw_log("err", sprintf("事务下发失败（%s）：%d 个错误，开始回滚", reason, length(res["errors"])));
+	sw_logx("run", "err", sprintf("事务下发失败（%s）：%d 个错误，开始回滚", reason, length(res["errors"])));
 
 	if (type(res["snapshot"]) != "object" || res["snapshot"]["ok"] != true
 	    || type(res["snapshot"]["id"]) != "string") {
@@ -831,7 +837,7 @@ function sw__txn_fail(res, reason, applied_before, m) {
 		sw__push(res["warnings"], "回滚收尾异常：" + sw__errstr(e));
 	}
 
-	sw_log("notice", sprintf("已回滚到快照 %s（%s）", res["snapshot"]["id"], reason));
+	sw_logx("run", "notice", sprintf("已回滚到快照 %s（%s）", res["snapshot"]["id"], reason));
 
 	return res;
 }

@@ -11,6 +11,7 @@
     python tests/test_contract.py          # 直接跑也行
 """
 
+import io
 import json
 import os
 import re
@@ -304,12 +305,17 @@ class TestConfigDefaults(unittest.TestCase):
 
     def test_critical_defaults(self):
         expect = {
-            "enabled": "1", "ipv6": "1", "mark": "0x10000", "mark_mask": "0xff0000",
+            # mark_mask 必须能区分「mark + i*0x1000」：0xff0000 只保留高 8 位，
+            # 而线路 mark 的差异全在 0x1000~0xf000，掩码后全部相同 -> ip rule 无法分流。
+            # 0x1f000 覆盖 16 条线路的所有变化位（插件还会对不合法配置自动纠正）。
+            "enabled": "1", "ipv6": "1", "mark": "0x10000", "mark_mask": "0x1f000",
             "table_start": "100", "switch_mode": "secured", "mode": "router",
             # 用户拍板：默认 smartwan 先选线（0），代理优先时才 1
             "respect_foreign_mark": "0", "rule_priority": "100",
             "fakeip_cidr": "198.18.0.0/15",  # Open-Box 实际使用的 FakeIP 网段
             "auto_rollback": "1",
+            # 自建域名解析：默认 self = 自己解析域名并填集合，不再让 dnsmasq 写 FakeIP
+            "dns_mode": "self",
         }
         for key, want in expect.items():
             self.assertEqual(self._get(key), want, f"{key} 默认值应为 {want}")
@@ -340,6 +346,85 @@ class TestConfigDefaults(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- 6b
+class TestSelfDNS(unittest.TestCase):
+    """自建域名解析（dns.uc）：不依赖代理插件，自己查上游并把真实 IP 写进集合。"""
+
+    def setUp(self):
+        self.dns = read(os.path.join(CORE, "dns.uc"))
+        self.cfg = read(CFG)
+
+    def test_self_resolution_api_present(self):
+        for fn in ["sw_dns_self_refresh", "sw_dns_self_status", "sw_dns_self_conf",
+                   "sds_nslookup", "sds_in_cidr", "sds_write_sets", "sdf_self_owns_sets"]:
+            self.assertIn("function " + fn, self.dns, f"dns.uc 缺少 {fn}")
+
+    def test_constants_declared_before_use(self):
+        """ucode 没有前向引用：常量漏声明会让命令变成 "timeout 10 null"。
+
+        真机踩过：SDS_NSLOOKUP 漏声明 -> nslookup 全失败 -> 6 个域名 0 个地址。
+        """
+        decl = self.dns.index('const SDS_NSLOOKUP = "nslookup";')
+        use = self.dns.index("let cmd = SDS_NSLOOKUP")
+        self.assertLess(decl, use, "SDS_NSLOOKUP 的声明必须在用到它的函数之前")
+
+    def test_self_mode_disables_dnsmasq_nftset(self):
+        """self/own 模式必须让 sdf_desired() 返回空表，否则 FakeIP 会混进集合。"""
+        self.assertIn("if (sdf_self_owns_sets(m))", self.dns)
+        idx = self.dns.index("function sdf_desired(m)")
+        body = self.dns[idx:idx + 800]
+        self.assertIn("sdf_self_owns_sets", body, "sdf_desired 必须先判自建解析接管")
+
+    def test_set_replaced_not_accumulated(self):
+        """集合必须整体替换（flush + add），只增不删会让过期地址一直导错线路。"""
+        nft = read(os.path.join(CORE, "nft.uc"))
+        self.assertIn("function sw__nft_set_replace", nft)
+        self.assertIn("nft flush set inet smartwan", nft)
+
+    def test_dns_guard_marks_only_unmarked(self):
+        """解析请求的守卫规则只能动 mark 为 0 的报文（代理保留 mark 绝不能被覆盖）。"""
+        nft = read(os.path.join(CORE, "nft.uc"))
+        idx = nft.index("function sw__nft_dns_guard(ctx)")
+        body = nft[idx:idx + 2000]
+        self.assertIn("meta mark 0x0", body)
+        self.assertIn("th dport 53", body)
+
+    def test_config_defaults(self):
+        for key, want in {
+            "dns_mode": "self",
+            "dns_refresh": "300",
+            "dns_ttl": "600",
+            "dns_line": "auto",
+            "dns_max_ips": "16",
+        }.items():
+            m = re.search(r"^\s*option\s+%s\s+'([^']*)'" % key, self.cfg, re.M)
+            self.assertIsNotNone(m, f"默认配置缺少 {key}")
+            self.assertEqual(m.group(1), want, f"{key} 默认值应为 {want}")
+        self.assertIsNotNone(re.search(r"^\s*list\s+dns_servers\s+'223\.5\.5\.5'", self.cfg, re.M),
+                             "默认上游 DNS 应包含 223.5.5.5")
+
+    def test_timeouts_and_backoff(self):
+        """上游全死时不能把守护进程卡死：单次查询超时、整轮预算、失败退避、沿用上次结果。"""
+        for token in ["SDS_QUERY_TIMEOUT", "SDS_ROUND_BUDGET", "SDS_BAD_LIMIT", "SDS_BAD_COOLDOWN"]:
+            self.assertIn("const " + token, self.dns, f"缺少常量 {token}")
+        self.assertIn("sds_cooling", self.dns)
+        self.assertIn("全部上游都在退避中", self.dns)
+        self.assertIn("sds_prev_domain", self.dns)
+        # 沿用上次结果时，stale 条目本身 ok=false，必须把 stale 也算作可用
+        idx = self.dns.index("let prev = sds_prev_domain(t[\"domain\"]);")
+        body = self.dns[idx:idx + 400]
+        self.assertIn('prev["stale"] == true', body,
+                      "沿用上次结果的条件必须接受 stale 条目，否则第二轮会把集合清空")
+        # 单次查询必须用常量而不是硬编码超时
+        idx2 = self.dns.index("function sds_nslookup")
+        self.assertIn("sw_run(cmd, SDS_QUERY_TIMEOUT)", self.dns[idx2:idx2 + 600])
+
+    def test_log_category_dns(self):
+        common = read(os.path.join(CORE, "common.uc"))
+        self.assertIn('dns: "解析"', common, "日志分类表缺少 dns")
+        daemon = read(os.path.join(CORE, "daemon.uc"))
+        self.assertIn("cat: 'dns'", daemon, "日志解析缺少 [解析] 标签")
+
+
 class TestSubstringHelper(unittest.TestCase):
     """sw__index_of 必须支持多字符 needle。
 
@@ -577,6 +662,107 @@ class TestDocsConsistency(unittest.TestCase):
         self.assertNotRegex(d1, r"numgen random mod \d+ vmap", "design.md 仍写 vmap")
         self.assertIn("-190", d2, "design-v2 未记录整数链优先级 -190")
         self.assertIn("-145", d2, "design-v2 未记录 compat 模式优先级 -145")
+
+
+class TestStripPortIPv6(unittest.TestCase):
+    """sds_strip_port 不能把 IPv6 地址的最后一段当端口截掉"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dns = io.open("smartwan/files/usr/share/smartwan/dns.uc", encoding="utf-8").read()
+
+    def test_colon_count_guard(self):
+        """冒号 >= 2 时直接返回原串（IPv6 地址）"""
+        idx = self.dns.index("function sds_strip_port")
+        body = self.dns[idx:idx+800]
+        self.assertIn("colons >= 2", body)
+        self.assertIn("return s", body)
+
+    def test_ipv6_not_truncated(self):
+        """2a12:a301:2002::1089 不能被截成 2a12:a301:2002:"""
+        # 源码级断言：函数里必须有冒号计数逻辑
+        idx = self.dns.index("function sds_strip_port")
+        body = self.dns[idx:idx+800]
+        self.assertIn("colons++", body)
+
+
+class TestOperatorIpip(unittest.TestCase):
+    """IPv4 运营商识别改为走本线路实测 myip.ipip.net"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.model = io.open("smartwan/files/usr/share/smartwan/model.uc", encoding="utf-8").read()
+        cls.daemon = io.open("smartwan/files/usr/share/smartwan/daemon.uc", encoding="utf-8").read()
+
+    def test_ipip_functions_exist(self):
+        for fn in ["sw_model_operator_ipip", "sw_model_operator_line4", "swo_curl",
+                    "swo_parse", "swo_org_code", "swo_resolve4", "swo_cache", "swo_save"]:
+            self.assertIn("function " + fn, self.model, f"缺少函数 {fn}")
+
+    def test_ipip_constants(self):
+        for token in ["SWO_HOST", "SWO_URL_PATH", "SWO_CACHE_PATH", "SWO_TTL", "SWO_FAIL_TTL"]:
+            self.assertIn("const " + token, self.model, f"缺少常量 {token}")
+        self.assertIn('"myip.ipip.net"', self.model)
+        self.assertIn('"/json"', self.model)
+
+    def test_ipv6_unchanged(self):
+        """IPv6 线路不走 ipip，仍用 GEO 库"""
+        idx = self.model.index("function sw_model_operator_line4")
+        body = self.model[idx:idx+600]
+        self.assertIn('iface["family"] == "ipv6"', body)
+        self.assertIn("return null", body)
+
+    def test_operator_source_ipip(self):
+        """识别成功时 operator_source 设为 ipip"""
+        self.assertIn('iface["operator_source"] = "ipip"', self.model)
+        self.assertIn('iface["operator_ipip_ip"]', self.model)
+        self.assertIn('iface["operator_ipip_org"]', self.model)
+
+    def test_fallback_to_geo(self):
+        """ipip 失败后回退 GEO 库"""
+        idx = self.model.index("let info4 = sw_model_operator_line4")
+        body = self.model[idx:idx+800]
+        self.assertIn("if (!geo_on)", body)
+
+    def test_status_json_has_operator_fields(self):
+        """status.json 里包含运营商识别字段"""
+        self.assertIn("operator_ipip_ip", self.daemon)
+        self.assertIn("operator_ipip_org", self.daemon)
+        self.assertIn("operator_source", self.daemon)
+
+    def test_cache_ttl(self):
+        """成功缓存 6 小时，失败缓存 10 分钟"""
+        self.assertIn("SWO_TTL = 21600", self.model)
+        self.assertIn("SWO_FAIL_TTL = 600", self.model)
+
+    def test_org_mapping(self):
+        """运营商名字映射"""
+        idx = self.model.index("function swo_org_code")
+        body = self.model[idx:idx+800]
+        for kw in ["电信", "联通", "移动", "教育", "telecom", "unicom", "mobile", "cernet", "other"]:
+            self.assertIn(kw, body, f"缺少映射 {kw}")
+
+
+class TestSafeApplyCommit(unittest.TestCase):
+    """LuCI 视图用 uci.commit 替代 uci.apply(rollback=true)"""
+
+    def test_no_uci_apply_in_views(self):
+        import glob as g
+        for p in g.glob("luci-app-smartwan/htdocs/luci-static/resources/view/smartwan/*.js"):
+            s = io.open(p, encoding="utf-8").read()
+            # 注释里可以提到 uci.apply，但代码里不能调用
+            lines = [l for l in s.split("\n") if not l.strip().startswith("*") and not l.strip().startswith("//")]
+            code = "\n".join(lines)
+            self.assertNotIn("uci.apply()", code, f"{p} 仍在调用 uci.apply()")
+
+    def test_safeapply_uses_commit(self):
+        import glob as g
+        for p in g.glob("luci-app-smartwan/htdocs/luci-static/resources/view/smartwan/*.js"):
+            s = io.open(p, encoding="utf-8").read()
+            if "function safeApply" in s:
+                idx = s.index("function safeApply")
+                body = s[idx:idx+500]
+                self.assertIn("uci.commit('smartwan')", body, f"{p} 的 safeApply 未使用 commit")
 
 
 if __name__ == "__main__":

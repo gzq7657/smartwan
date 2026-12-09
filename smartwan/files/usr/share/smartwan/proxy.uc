@@ -1422,7 +1422,7 @@ function sw_proxy_audit(model) {
 		our_base = 0x10000;
 
 	if (our_mask == null || our_mask <= 0)
-		our_mask = 0xff0000;
+		our_mask = 0x1f000;
 
 	let our_mark_str = sw_hexstr(our_base);
 	let our_mask_str = sw_hexstr(our_mask);
@@ -1834,12 +1834,12 @@ function sw_proxy_audit(model) {
 	}
 
 	if (length(res["conflicts"]) > 0)
-		sw_log("warn", sprintf("代理兼容审计：检出 %d 个插件、%d 个冲突（只读审计，未做任何修改）%s",
+		sw_logx("run", "warn", sprintf("代理兼容审计：检出 %d 个插件、%d 个冲突（只读审计，未做任何修改）%s",
 		                       length(res["detected"]), length(res["conflicts"]),
 		                       (res["summary"]["openbox"] == true)
 		                       ? "；Open-Box 在场，DNS 模式=" + res["summary"]["openbox_dns_mode"] : ""));
 	else
-		sw_log("info", sprintf("代理兼容审计：检出 %d 个插件，未发现冲突%s",
+		sw_logx("run", "info", sprintf("代理兼容审计：检出 %d 个插件，未发现冲突%s",
 		                       length(res["detected"]),
 		                       (res["summary"]["openbox"] == true)
 		                       ? "；Open-Box 在场，DNS 模式=" + res["summary"]["openbox_dns_mode"] : ""));

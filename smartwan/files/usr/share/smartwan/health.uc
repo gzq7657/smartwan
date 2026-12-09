@@ -11,7 +11,7 @@
 //   sw_health_stop()                停止定时器并清空运行态
 //
 // 依赖（由 common.uc / model.uc / route.uc 提供，见 design.md 6.3）：
-//   sw_log(level, msg) / sw_bool(v) / sw_run(cmd, timeout) / sw_mono() / sw_route_status(network)
+//   sw_logx(cat, level, msg) / sw_bool(v) / sw_run(cmd, timeout) / sw_mono() / sw_route_status(network)
 //
 // 依赖外部程序：/usr/sbin/smartwan-probe（CLI 与 JSON 见 design.md 5.1）
 //
@@ -139,7 +139,7 @@ function shf_rec_params(rec, iface) {
 			if (shf_safe(t, 64)) {
 				track[length(track)] = t;
 			} else {
-				sw_log('warn', '线路 ' + rec.name + ' 的探测目标非法，已忽略: ' + '' + t);
+				sw_logx("health", 'warn', '线路 ' + rec.name + ' 的探测目标非法，已忽略: ' + '' + t);
 			}
 		}
 	}
@@ -147,7 +147,7 @@ function shf_rec_params(rec, iface) {
 
 	let method = (type(iface.method) == 'string') ? iface.method : 'icmp';
 	if (method != 'icmp' && method != 'tcp' && method != 'dns') {
-		sw_log('warn', '线路 ' + rec.name + ' 的探测方式非法（' + method + '），回落 icmp');
+		sw_logx("health", 'warn', '线路 ' + rec.name + ' 的探测方式非法（' + method + '），回落 icmp');
 		method = 'icmp';
 	}
 	rec.method = method;
@@ -299,10 +299,14 @@ function shf_refresh_route(rec) {
 // 探测器调用与结果聚合
 // ---------------------------------------------------------------------------
 
-function shf_probe_cmd(rec) {
+/*
+ * 单个探测目标的命令行。use6 决定 -4/-6，源地址也必须跟着族走
+ * （IPv4 目标配 IPv6 源地址一定 bind 失败）。
+ */
+function shf_probe_cmd(rec, target, use6) {
 	let argv = [];
 	argv[length(argv)] = SHF_PROBE_BIN;
-	argv[length(argv)] = rec.use6 ? '-6' : '-4';
+	argv[length(argv)] = use6 ? '-6' : '-4';
 
 	if (shf_safe(rec.dev, 32)) {
 		argv[length(argv)] = '-i';
@@ -313,9 +317,10 @@ function shf_probe_cmd(rec) {
 		argv[length(argv)] = '-m';
 		argv[length(argv)] = mark;
 	}
-	if (shf_safe(rec.src, 64)) {
+	let src = use6 ? rec.src6 : rec.src4;
+	if (shf_safe(src, 64)) {
 		argv[length(argv)] = '-s';
-		argv[length(argv)] = rec.src;
+		argv[length(argv)] = src;
 	}
 	argv[length(argv)] = '-M';
 	argv[length(argv)] = rec.method;
@@ -326,10 +331,70 @@ function shf_probe_cmd(rec) {
 	argv[length(argv)] = '-t';
 	argv[length(argv)] = '' + rec.timeout;
 	argv[length(argv)] = '-J';
-	for (let i = 0; i < length(rec.track); i++)
-		argv[length(argv)] = rec.track[i];
+	argv[length(argv)] = target;
 
 	return join(' ', argv);
+}
+
+/* 目标的地址族：4 / 6；域名返回 0（由线路的 family 决定，失败再换一族重试） */
+function shf_target_family(t) {
+	let v = null;
+
+	try { v = sw__norm_v4(t); } catch (e) { v = null; }
+	if (type(v) == 'string' && length(v) > 0) return 4;
+
+	try { v = sw__norm_v6(t); } catch (e) { v = null; }
+	if (type(v) == 'string' && length(v) > 0) return 6;
+
+	return 0;
+}
+
+/*
+ * sw_run() 会把 stderr 合并进 stdout，而探测器在「目标解析不了」时会把
+ * "smartwan-probe: 无法解析目标 x" 写到 stderr —— 于是整段输出不再是合法 JSON，
+ * 以前这里直接判成「输出无法解析」并记一条 warn，线路就被误判成离线。
+ * 现在只截取首尾花括号之间的 JSON 主体来解析。
+ */
+function shf_json_obj(out) {
+	if (type(out) != 'string') return null;
+
+	let a = index(out, '{');
+	let b = rindex(out, '}');
+
+	if (a < 0 || b <= a) return null;
+
+	let doc = null;
+
+	try { doc = json(substr(out, a, b - a + 1)); } catch (e) { doc = null; }
+
+	return (type(doc) == 'object') ? doc : null;
+}
+
+/* 这一轮是否等于「没打通」（没发出包 / 没成功） */
+function shf_probe_unreachable(doc) {
+	if (type(doc) != 'object' || type(doc.results) != 'array' || length(doc.results) == 0)
+		return true;
+
+	let r = doc.results[0];
+
+	if (type(r) != 'object' || r.ok != true)
+		return true;
+
+	return (shf_int(r.sent, 0) <= 0);
+}
+
+/* 跑一个目标，返回解析后的 JSON 文档（失败返回 null） */
+function shf_probe_one(rec, target, use6) {
+	let cmd = shf_probe_cmd(rec, target, use6);
+	let guard = 3 + rec.count * rec.timeout + 1;
+	let raw = null;
+
+	try { raw = sw_run(cmd, guard); } catch (e) { raw = null; }
+
+	if (type(raw) != 'object')
+		return null;
+
+	return shf_json_obj((type(raw.out) == 'string') ? raw.out : '');
 }
 
 function shf_aggregate(results, rec) {
@@ -390,36 +455,51 @@ function shf_aggregate(results, rec) {
 }
 
 function shf_run_probe(rec) {
-	let cmd = shf_probe_cmd(rec);
 	let n = length(rec.track);
 	if (n == 0) return null;
 
-	// popen 是同步的：按最坏情况估算超时（每目标 count 次 × timeout 秒）
-	let guard = 3 + (rec.count * rec.timeout + 1) * n;
-	let raw = null;
-	try { raw = sw_run(cmd, guard); } catch (e) { raw = null; }
+	let all = [];
+	let bad = 0;
 
-	if (type(raw) != 'object') {
-		sw_log('warn', '线路 ' + rec.name + ' 探测器执行失败（无法启动 smartwan-probe）');
-		return { results: [], ok_count: 0, sent: 0, recv: 0, loss: 100, rtt_avg: null, code: -1 };
+	/*
+	 * 逐个目标探测：每个目标按自己的地址族选 -4/-6，并绑对应的源地址。
+	 * 之前用一条命令带全部目标 + 固定 -6/-4，于是「IPv6 线路 + IPv4 探测目标」
+	 * 必然报"无法解析目标"，线路被误判成 100% 丢包（用户看到的"探测目标不工作"）。
+	 */
+	for (let i = 0; i < n; i++) {
+		let t = rec.track[i];
+		let fam = shf_target_family(t);
+		let use6 = (fam == 6) ? true : ((fam == 4) ? false : rec.use6);
+		let doc = shf_probe_one(rec, t, use6);
+
+		/* 域名在首选族没有地址（或没打通）时，换另一族再试一次 */
+		if (fam == 0 && shf_probe_unreachable(doc)) {
+			let d2 = shf_probe_one(rec, t, !use6);
+
+			if (!shf_probe_unreachable(d2))
+				doc = d2;
+		}
+
+		if (type(doc) != 'object' || type(doc.results) != 'array') {
+			bad = bad + 1;
+			all[length(all)] = { target: t, ok: false, sent: 0, recv: 0, loss: 100 };
+			continue;
+		}
+
+		for (let k = 0; k < length(doc.results); k++) {
+			let r = doc.results[k];
+
+			if (type(r) == 'object')
+				all[length(all)] = r;
+		}
 	}
 
-	let code = shf_int(raw.code, -1);
-	let out = (type(raw.out) == 'string') ? raw.out : '';
-	let doc = null;
-	if (length(out) > 0) {
-		try { doc = json(out); } catch (e) { doc = null; }
-	}
+	if (bad > 0)
+		sw_logx("health", 'warn', '线路 ' + rec.name + ' 有 ' + bad + '/' + n
+		        + ' 个探测目标没有拿到探测器输出（smartwan-probe 缺失或无权执行？）');
 
-	if (type(doc) != 'object' || type(doc.results) != 'array') {
-		sw_log('warn', '线路 ' + rec.name + ' 探测器输出无法解析（exit=' + code + '）');
-		return { results: [], ok_count: 0, sent: 0, recv: 0, loss: 100, rtt_avg: null, code: code };
-	}
+	let agg = shf_aggregate(all, rec);
 
-	let agg = shf_aggregate(doc.results, rec);
-	agg.code = code;
-	agg.ifname = (type(doc.ifname) == 'string') ? doc.ifname : rec.name;
-	agg.mark = doc.mark;
 	return agg;
 }
 
@@ -505,12 +585,12 @@ function shf_apply_round(rec, agg) {
 }
 
 function shf_notify(name, old_state, new_state) {
-	sw_log('notice', '线路 ' + name + ' 状态变化: ' + old_state + ' -> ' + new_state);
+	sw_logx("balance", 'notice', '线路 ' + name + ' 状态变化: ' + old_state + ' -> ' + new_state);
 	if (SHF.cb == null) return;
 	try {
 		SHF.cb(name, old_state, new_state);
 	} catch (e) {
-		sw_log('err', '线路 ' + name + ' 状态回调异常: ' + '' + e);
+		sw_logx("balance", 'err', '线路 ' + name + ' 状态回调异常: ' + '' + e);
 	}
 }
 
@@ -561,7 +641,7 @@ function shf_timer_arm() {
 	if (SHF.timer_broken) return false;
 	if (SHF_ULOOP == null) {
 		SHF.timer_broken = true;
-		sw_log('warn', 'ucode-mod-uloop 不可用，健康检测降级为仅按需探测');
+		sw_logx("balance", 'warn', 'ucode-mod-uloop 不可用，健康检测降级为仅按需探测');
 		return false;
 	}
 	if (SHF.timer == null) {
@@ -570,7 +650,7 @@ function shf_timer_arm() {
 		try { t = SHF_ULOOP.timer(SHF_TICK_MS, shf_tick); } catch (e) { t = null; }
 		if (t == null) {
 			SHF.timer_broken = true;
-			sw_log('warn', 'uloop.timer 创建失败，健康检测降级为仅按需探测');
+			sw_logx("balance", 'warn', 'uloop.timer 创建失败，健康检测降级为仅按需探测');
 			return false;
 		}
 		SHF.timer = t;
@@ -581,7 +661,7 @@ function shf_timer_arm() {
 			SHF.timer.set(SHF_TICK_MS);
 		} catch (e) {
 			SHF.timer_broken = true;
-			sw_log('warn', 'uloop 定时器启动失败: ' + '' + e);
+			sw_logx("balance", 'warn', 'uloop 定时器启动失败: ' + '' + e);
 			return false;
 		}
 	}
@@ -611,7 +691,7 @@ function shf_tick() {
 	try {
 		shf_tick_run();
 	} catch (e) {
-		sw_log('err', '健康检测 tick 异常: ' + '' + e);
+		sw_logx("balance", 'err', '健康检测 tick 异常: ' + '' + e);
 	}
 }
 
@@ -735,8 +815,104 @@ function sw_health_probe_now(m, name) {
 	};
 }
 
+// ---------------------------------------------------------------------------
+// 每条线路的会话数（conntrack）
+// ---------------------------------------------------------------------------
+
+let SHF_CONN_TTL = 10;                 // 秒：多条线路共享一次统计，避免频繁 fork
+let SHF_CONN = { at: 0, data: null };
+
+/* 统计用的掩码：settings.mark_mask（线路 mark = mark + i*0x1000） */
+function shf_conn_mask() {
+	let s = (SHF.model != null && type(SHF.model.settings) == 'object') ? SHF.model.settings : null;
+
+	if (type(s) != 'object')
+		return null;
+
+	return shf_is_num(s['mark_mask']) ? s['mark_mask'] : null;
+}
+
+/*
+ * 按 mark 统计 conntrack 会话数。
+ *   /proc/net/nf_conntrack 每行一条会话，末尾有 mark=<十进制>；
+ *   用 awk 只把 mark 列抽出来（几千条也只要 ~0.2s，且不必把整文件读进 ucode 堆）。
+ * 返回 { total, by:{ "<掩码后的 mark>": 条数 } }；统计失败返回 null（不编数据）。
+ */
+function shf_conn_tally() {
+	let now = sw_mono();
+
+	if (SHF_CONN.at > 0 && (now - SHF_CONN.at) < SHF_CONN_TTL)
+		return SHF_CONN.data;
+
+	let cmd = "awk '{for(i=1;i<=NF;i++) if(substr($i,1,5)==\"mark=\"){print substr($i,6);break}}'"
+	        + " /proc/net/nf_conntrack 2>/dev/null";
+
+	let r = null;
+	try { r = sw_run(cmd, 8); } catch (e) { r = null; }
+
+	let data = null;
+
+	if (type(r) == 'object' && type(r.out) == 'string' && r.code == 0) {
+		let mask = shf_conn_mask();
+		let lines = split(r.out, '\n');
+		let by = {};
+		let total = 0;
+
+		for (let i = 0; i < length(lines); i++) {
+			let v = +trim(lines[i]);
+
+			if (type(v) != 'int' || v <= 0)
+				continue;
+
+			total = total + 1;
+
+			let key = (mask != null) ? sw__model_and(v, mask) : v;
+
+			if (by[key] == null)
+				by[key] = 1;
+			else
+				by[key] = by[key] + 1;
+		}
+
+		data = { total: total, by: by };
+	}
+
+	SHF_CONN = { at: now, data: data };
+	return data;
+}
+
+function shf_conn_of(tally, mark) {
+	if (tally == null || !shf_is_num(mark))
+		return null;
+
+	let mask = shf_conn_mask();
+	let key = (mask != null) ? sw__model_and(mark, mask) : mark;
+
+	return (tally.by[key] != null) ? tally.by[key] : 0;
+}
+
+/* 把所有线路的会话数刷新到 rec 上（tick 与 status 共用，内部有 10s 缓存） */
+function shf_conn_refresh() {
+	let tally = shf_conn_tally();
+
+	for (let i = 0; i < length(SHF.list); i++) {
+		let rec = SHF.list[i];
+
+		rec.conns = shf_conn_of(tally, rec.mark);
+	}
+
+	SHF.conn_total = (tally != null) ? tally.total : null;
+
+	return tally;
+}
+
 function sw_health_status() {
 	let out = { updated: time(), ifaces: {} };
+
+	shf_conn_refresh();
+
+	out.conns_total = (SHF.conn_total != null) ? SHF.conn_total : null;
+	out.conns_available = (SHF.conn_total != null);
 
 	for (let i = 0; i < length(SHF.list); i++) {
 		let rec = SHF.list[i];
@@ -760,6 +936,7 @@ function sw_health_status() {
 			weight: rec.weight,
 			standby: rec.standby,
 			managed: rec.managed,
+			conns: (rec.conns != null) ? rec.conns : null,
 			scheduled: false
 		};
 	}

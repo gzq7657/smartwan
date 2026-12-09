@@ -298,6 +298,108 @@ def check_makefile_install():
         blocker("Makefile install 段漏装文件: " + ", ".join(sorted(missing)))
 
 
+def _scan_depth(text):
+    """逐行返回 (行号, 该行开始时的括号深度, 该行去掉字符串/注释后的代码)。
+
+    ucode 的注释可以跨行（/* ... */），而且项目里 block 注释里常写 `{ ... }`，
+    所以必须用状态机剥离，不能只按行正则替换。
+    """
+    depth = 0
+    in_block = False
+    out = []
+    for no, line in enumerate(text.splitlines(), start=1):
+        i = 0
+        code = []
+        quote = ""
+        while i < len(line):
+            c = line[i]
+            nxt = line[i + 1] if i + 1 < len(line) else ""
+            if in_block:
+                if c == "*" and nxt == "/":
+                    in_block = False
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if quote:
+                if c == "\\":
+                    i += 2
+                    continue
+                if c == quote:
+                    quote = ""
+                i += 1
+                continue
+            if c == "/" and nxt == "/":
+                break
+            if c == "/" and nxt == "*":
+                in_block = True
+                i += 2
+                continue
+            if c in ("'", '"'):
+                quote = c
+                i += 1
+                continue
+            code.append(c)
+            i += 1
+        text_code = "".join(code)
+        out.append((no, depth, text_code))
+        depth += text_code.count("{") - text_code.count("}")
+    return out, depth
+
+
+def check_toplevel_function_depth(uc_files):
+    """顶层函数不能写在别的块里。
+
+    tools/bundle_ucode.py 的 transform() 用「列 0 的 `}`」判断顶层函数结束：
+    一旦把 `function xxx()` 写进另一个函数体（缩进 0 但逻辑上在内层），上一个函数会被
+    提前截断，打包后的 smartwand 直接语法错误（真机 logread 是
+    `Syntax error: Unexpected token` + 行号），而逐模块 `ucode -c` 却是通过的。
+    这里按模块做括号深度扫描，把这类错误拦在提交前。
+    """
+    for path in uc_files:
+        text = read(path)
+        label = os.path.basename(path)
+        rows, final_depth = _scan_depth(text)
+        for no, depth, code in rows:
+            if depth != 0 and re.match(r"^function\s+[A-Za-z_][A-Za-z0-9_]*\s*\(", code):
+                blocker(f"{label}:{no} 顶层函数写在了另一个块内部"
+                        f"（bundle_ucode.transform 会截断上层函数 -> 打包后语法错误）")
+        if final_depth != 0:
+            blocker(f"{label} 括号深度残留 {final_depth}（打包后必然语法错误）")
+
+
+def check_toplevel_decl_order(uc_files):
+    """顶层 let/const 不能被写在它前面的代码使用。
+
+    ucode 没有前向引用：函数体里引用一个**在文件后面才声明**的常量不会报错，而是在
+    运行期取到 null（真机踩过：`const SDS_NSLOOKUP` 漏声明 -> 命令变成 "timeout 10 null"；
+    另一次是把 `SDS_QUERY_TIMEOUT` 用在声明之前 -> 超时参数变成 null = 不设超时）。
+    这里对「全大写常量」和 `D_` 开头的顶层声明做顺序检查。
+    """
+    interesting = re.compile(r"^(?:[A-Z][A-Z0-9_]{1,}|D_[A-Za-z0-9_]*)$")
+
+    for path in uc_files:
+        text = read(path)
+        label = os.path.basename(path)
+        rows, _depth = _scan_depth(text)
+
+        decl_line = {}
+        for no, _depth0, code in rows:
+            m = re.match(r"^(?:let|const)\s+([A-Za-z_][A-Za-z0-9_]*)", code)
+            if m and interesting.match(m.group(1)) and m.group(1) not in decl_line:
+                decl_line[m.group(1)] = no
+
+        for name, dline in decl_line.items():
+            pat = re.compile(r"\b%s\b" % re.escape(name))
+            for no, _depth0, code in rows:
+                if no >= dline:
+                    break
+                if pat.search(code):
+                    blocker(f"{label}:{no} 使用了 {name}，但它的声明在 {dline} 行"
+                            f"（ucode 没有前向引用，运行期会取到 null）")
+                    break
+
+
 def main():
     verbose = "-v" in sys.argv
     if not os.path.isdir(ROOT):
@@ -335,6 +437,8 @@ def main():
         os.path.join(dp, f) for dp, _dn, fn in os.walk(LUCI_DIR) for f in fn if f.endswith(".js")
     ])
     check_makefile_install()
+    check_toplevel_function_depth(uc_files)
+    check_toplevel_decl_order(uc_files)
 
     if verbose:
         for n in notes:

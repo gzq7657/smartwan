@@ -95,7 +95,7 @@ uci ──► smartwand(ucode/uloop/ubus) ──► nft -f   (/var/run/smartwan/
 | 负载均衡 | 权重概率（`statistic` 模块） | 无 | **`numgen random` + `map` 加权调度（精确数值键）** |
 | 线路检测 | 独立 `mwan3track`（shell + LD_PRELOAD） | 无 | **C 探测器（`SO_MARK`/`SO_BINDTODEVICE`），毫秒级 RTT** |
 | 策略路由 | IP / 端口 | IP / MAC / 端口 / 域名 | **IP / MAC / 端口 / 域名 / 协议 / 源接口 / 运营商 + 优先级** |
-| 运营商识别 | 无 | 无 | **GEO 库 + 最长前缀匹配，自动识别线路运营商** |
+| 运营商识别 | 无 | 无 | **IPv4 线路走本线路访问 `myip.ipip.net` 实测运营商（CGNAT 也能认出来）；IPv6 线路用 GEO 库最长前缀匹配** |
 | 国内分流 | 需手工维护 ipset | 需手工维护 | **`cn_v4/cn_v6` 自动生成，一键「国内直连」** |
 | 域名分流 | 需自拼 ipset | nftset | **dnsmasq nftset → nft set** |
 | 与代理插件共存 | 需手工调 mark | 需手工调 mark | **`respect_foreign_mark` + `target=proxy` + `mode=failover` + 审计** |
@@ -627,8 +627,28 @@ ss -ltn | grep 7853                             # Open-Box 的 DNS 入站仍在�
 | Open-Box DNS 模式 | 本插件 `dst_domain`（dnsmasq nftset） |
 |---|---|
 | **dnsmasq 转发**（dnsmasq → `7853`） | ✅ 可靠：解析经过本机 dnsmasq，域名集合能收到元素 |
-| **防火墙劫持**（nft `redirect` 到 53） | ❌ 不可靠：dnsmasq 不在解析链路上，集合收不到元素；改用 **IP 策略**（`dst_ip` / `match_geo`），或把 Open-Box 切成 dnsmasq 转发 |
+| **防火墙劫持**（nft `redirect` 到 53） | ❌ 只靠 dnsmasq 不可靠：dnsmasq 不在解析链路上，集合收不到元素 → **改用自建解析**（见下），或把 Open-Box 切成 dnsmasq 转发 |
 | **关闭** | 取决于你的 DNS 拓扑，判断同上一行 |
+
+**自建解析（默认开启，`settings.dns_mode='self'`）**：smartwan 不再依赖 dnsmasq 的 nftset，
+自己向上游 DNS 解析策略域名，把**真实 IP** 写进 `d_<策略>_v4/_v6`：
+
+```sh
+uci show smartwan.settings.dns_mode      # self（默认）/ off / both / own
+uci show smartwan.settings.dns_servers   # 上游，默认 223.5.5.5 / 119.29.29.29
+uci show smartwan.settings.dns_refresh   # 重新解析周期，默认 300 秒
+uci show smartwan.settings.dns_line      # 解析请求从哪条线路出去：auto（默认）/ none / 线路名
+
+ubus call smartwan dns_status            # 每个域名解析到哪些 IP、集合写入了多少
+ubus call smartwan dns_resolve           # 立刻重新解析一次
+nft list set inet smartwan d_example_domain_v4   # 集合里到底有什么
+```
+
+* 解析请求会被 `out` 链最前面的守卫规则打上线路 mark 从指定线路出去，**绕开代理的 DNS 劫持**；
+  只对 mark 为 0 的报文生效，代理的保留 mark（`0x2024` 等）绝不覆盖。
+* `self` 模式下这些域名不再由 dnsmasq 写 nftset（否则集合里会混进 FakeIP）；`off` 回到老行为。
+* 上游不可达时会退避（连续失败 2 次 → 120 秒不再尝试），解析失败的域名**沿用上次地址**，
+  不会把集合清空。
 
 ### 9.5 明确不做
 
@@ -947,7 +967,7 @@ python -c "import yaml;yaml.safe_load(open('.github/workflows/build.yml',encodin
 | **不做会话数均衡** | nftables 无法原生表达「按会话数加权」，用 `weighted` 随机分配近似 |
 | **最多 16 条线路** | mark 空间（`mark + i*0x1000`）与表号空间决定的硬限制，i = 0..15 |
 | **GEO 数据要联网或手工导入** | 在线拉取需 `curl`/`wget` + CA；离线环境见第 6.3 节 |
-| **运营商识别依赖 GEO 库与线路公网 IP** | PPPoE 未拨通 / 只有私网地址时识别为 `unknown`，可用 `interface.operator` 手填覆盖 |
+| **运营商识别不准 / 识别不到** | IPv4 线路改成走本线路访问 `https://myip.ipip.net/json` 实测（失败才回落 GEO 库），IPv6 线路仍靠 GEO 库；两条路都没结果时 `interface.operator` 手填覆盖。排查见 [`docs/troubleshooting.md`](docs/troubleshooting.md) 第 1 节 |
 | **域名分流需 `dnsmasq-full`** | 非 full 版本降级为提示；客户端用 DoH/DoT 或直连 IP 时不生效 |
 | **不做多拨聚合** | 多拨属于 network/mwan 层，smartwan 只消费已拨通的接口 |
 | **线路在中间插入会重排 mark/表号** | 索引 = uci 顺序；`reconfigure` 全量重下发，允许短暂重排 |

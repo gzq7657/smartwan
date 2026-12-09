@@ -188,6 +188,43 @@ function sw__ubus__mask_is_zero(mask) {
 }
 
 /*
+ * 从 ubus 的 ipv6-address 列表里挑一个可用的源地址：
+ *   全局单播 > ULA > （链路本地 / 回环一律不要）。都没有返回 null。
+ * PPPoE/LTE 口的 ipv6-address 经常只有一条 fe80::/128，绝不能把它当公网 IPv6 用。
+ */
+function sw__ubus_pick_v6(arr) {
+	let fallback = null;
+
+	if (type(arr) != "array")
+		return null;
+
+	for (let i = 0; i < length(arr); i++) {
+		let e = arr[i];
+
+		if (type(e) != "object")
+			continue;
+
+		let a = sw__ubus_addr6(e["address"], null);
+
+		if (a == null)
+			continue;
+
+		let cls = sw__v6_class(a);
+
+		if (cls == "public")
+			return a;
+
+		if (cls == "ula" && fallback == null)
+			fallback = a;
+	}
+
+	return fallback;
+}
+
+/* 接口未就绪的日志去重表（每条线路只记一次状态变化） */
+let sw__rt_down_logged = {};
+
+/*
  * sw_route_status(network)
  *   ubus 查询单条逻辑接口的 L3 信息。任一步失败都返回“未就绪”的空结构，
  *   绝不抛异常（design 4.3：无默认路由 -> 不下发、state=down）。
@@ -196,7 +233,7 @@ function sw_route_status(network) {
 	let out = { up: false, dev: null, src4: null, gw4: null, src6: null, gw6: null };
 
 	if (type(network) != "string" || length(network) == 0) {
-		sw_log("warn", "sw_route_status: network 为空");
+		sw_logx("balance", "warn", "sw_route_status: network 为空");
 		return out;
 	}
 
@@ -204,7 +241,7 @@ function sw_route_status(network) {
 	let reply = sw__ubus_call(obj, "status", {});
 
 	if (type(reply) != "object") {
-		sw_log("notice", sprintf("ubus 查询 %s 失败（接口不存在或 ubus 不可用），按未就绪处理", obj));
+		sw_logx("balance", "notice", sprintf("ubus 查询 %s 失败（接口不存在或 ubus 不可用），按未就绪处理", obj));
 		return out;
 	}
 
@@ -218,7 +255,7 @@ function sw_route_status(network) {
 	/* 设备名要拼进 shell 命令，先做白名单校验 */
 	if (!sw__is_token(dev)) {
 		if (dev != null)
-			sw_log("warn", sprintf("接口 %s 的 l3_device '%s' 含不安全字符，忽略", network, dev));
+			sw_logx("balance", "warn", sprintf("接口 %s 的 l3_device '%s' 含不安全字符，忽略", network, dev));
 
 		dev = null;
 	}
@@ -252,14 +289,44 @@ function sw_route_status(network) {
 	if (out["src4"] == null) {
 		let a4 = reply["ipv4-address"];
 
-		if (type(a4) == "array" && length(a4) > 0 && type(a4[0]) == "object")
-			out["src4"] = sw__ubus_addr4(a4[0]["address"], null);
+		if (type(a4) == "array") {
+			for (let i = 0; i < length(a4); i++) {
+				if (type(a4[i]) != "object")
+					continue;
+
+				let a = sw__ubus_addr4(a4[i]["address"], null);
+
+				if (a == null)
+					continue;
+
+				/* 回环/链路本地不是可用的出口源地址 */
+				if (sw__is_link_local(a) || sw__v4_class(a) == "loopback")
+					continue;
+
+				out["src4"] = a;
+				break;
+			}
+		}
 	}
 
-	/* ---- IPv6 默认路由 ---- */
-	let rt6 = reply["ipv6-route"];
+	/*
+	 * ---- IPv6 默认路由 ----
+	 * netifd 把 **v4 与 v6 的默认路由都放在 status.route 里**（v6 的 target 是 "::"），
+	 * 只有部分实现/旧版本才单列出 `ipv6-route`。以前只扫 ipv6-route，于是 gw6 恒为 null，
+	 * 表现为「线路接口没有获取到网关」，IPv6 侧永远不下发默认路由。
+	 * 两个键都扫，顺序不重要（同一个 status 里不会重复给出默认路由）。
+	 */
+	let rt6lists = [reply["ipv6-route"], reply["route"]];
 
-	if (type(rt6) == "array") {
+	for (let k = 0; k < length(rt6lists); k++) {
+		let rt6 = rt6lists[k];
+
+		if (out["gw6"] != null)
+			break;
+
+		if (type(rt6) != "array")
+			continue;
+
 		for (let i = 0; i < length(rt6); i++) {
 			let r = rt6[i];
 
@@ -275,23 +342,40 @@ function sw_route_status(network) {
 				continue;
 
 			out["gw6"] = gw;
-			out["src6"] = sw__ubus_addr6(r["source"], null);
+
+			/* route.source 通常是 「<前缀>/<len>」，不是单个地址 —— 别当 src6 用 */
+			let src = sw__ubus_addr6(r["source"], null);
+
+			if (src != null && !sw__is_link_local(src))
+				out["src6"] = src;
+
 			break;
 		}
 	}
 
-	if (out["src6"] == null) {
-		let a6 = reply["ipv6-address"];
+	/*
+	 * src6 兜底：只从「非链路本地」地址里挑（全局单播优先，ULA 次之）。
+	 * 以前直接取 ipv6-address[0]，PPPoE 口第一个恰好是 fe80::，于是 IPv4-only 线路
+	 * 的「公网 IP」栏里会多出一个局域网 IPv6 地址。
+	 */
+	if (out["src6"] == null)
+		out["src6"] = sw__ubus_pick_v6(reply["ipv6-address"]);
 
-		if (type(a6) == "array" && length(a6) > 0 && type(a6[0]) == "object")
-			out["src6"] = sw__ubus_addr6(a6[0]["address"], null);
+	/* 同一条禁用线路每 3 秒查一次，日志只记一次状态变化，避免刷屏 */
+	let key = "rt:" + network;
+
+	if (!out["up"]) {
+		if (sw__rt_down_logged[key] != true) {
+			sw__rt_down_logged[key] = true;
+			sw_logx("balance", "info", sprintf("接口 %s 当前未就绪（up=false dev=%s gw4=%s gw6=%s）",
+			                       network, out["dev"] == null ? "-" : out["dev"],
+			                       out["gw4"] == null ? "-" : out["gw4"],
+			                       out["gw6"] == null ? "-" : out["gw6"]));
+		}
 	}
-
-	if (!out["up"])
-		sw_log("debug", sprintf("接口 %s 当前 up=false（dev=%s gw4=%s gw6=%s）",
-		                        network, out["dev"] == null ? "-" : out["dev"],
-		                        out["gw4"] == null ? "-" : out["gw4"],
-		                        out["gw6"] == null ? "-" : out["gw6"]));
+	else {
+		sw__rt_down_logged[key] = false;
+	}
 
 	return out;
 }
@@ -446,11 +530,11 @@ function sw__route_drop_record(rec, errors, removed) {
 		prio = table;
 
 	if (table <= 0) {
-		sw_log("warn", sprintf("历史记录 %s 没有有效表号，跳过清理", name));
+		sw_logx("balance", "warn", sprintf("历史记录 %s 没有有效表号，跳过清理", name));
 		return;
 	}
 
-	sw_log("info", sprintf("清理线路 %s 的历史路由状态：table %d mark %s/%s priority %d",
+	sw_logx("balance", "info", sprintf("清理线路 %s 的历史路由状态：table %d mark %s/%s priority %d",
 	                       name, table, markstr, maskstr, prio));
 
 	/* priority 优先用记录里的 prio（v2 起 = rule_priority + index）；
@@ -462,6 +546,86 @@ function sw__route_drop_record(rec, errors, removed) {
 
 	if (type(removed) == "array")
 		sw__push(removed, name);
+}
+
+/* 按空白（空格/制表符）切词：ip rule show 的 "102:\tfrom all ..." 里是制表符 */
+function sw__route_tokens(ln) {
+	return sw__split_ws(ln);
+}
+
+/*
+ * 回收「表号落在本插件段内、但不是本次计划里的规则」。
+ *
+ * 精确删除是按当前 settings.mark_mask 拼命令的，所以一旦 mask 被改（例如老版本默认
+ * 0xff0000 不可用、现在纠正为 0x1f000），旧 mask 的规则就再也删不掉了 —— 它们优先级
+ * 更靠前，会把所有打标流量仍然送进旧表（实测：所有线路流量都被送进 wan1 的表）。
+ * 这里不依赖 mask，凡是 lookup 到 table_start..table_start+15 的 fwmark 规则一律先清掉，
+ * 之后按计划重建。
+ */
+function sw__route_gc_rules(tstart, count, removed_hint) {
+	let fams = [ '', '-6 ' ];
+	let removed = 0;
+
+	if (!(tstart > 0))
+		return 0;
+
+	for (let f = 0; f < length(fams); f++) {
+		let r = null;
+
+		try { r = sw_run("ip " + fams[f] + "rule show", 10); } catch (e) { r = null; }
+
+		if (type(r) != 'object' || type(r.out) != 'string')
+			continue;
+
+		let lines = split(r.out, "\n");
+
+		for (let i = 0; i < length(lines); i++) {
+			let ln = trim(lines[i]);
+
+			if (length(ln) == 0)
+				continue;
+
+			let toks = sw__route_tokens(ln);
+			let spec = null;
+			let table = -1;
+
+			for (let k = 0; k < length(toks); k++) {
+				if (toks[k] == "fwmark" && (k + 1) < length(toks))
+					spec = toks[k + 1];
+
+				if ((toks[k] == "lookup" || toks[k] == "table") && (k + 1) < length(toks))
+					table = int(toks[k + 1]);
+			}
+
+			if (spec == null || table < tstart || table >= (tstart + count))
+				continue;
+
+			/* toks[0] 形如 "102:" */
+			let p0 = toks[0];
+			let prio = 0;
+
+			if (substr(p0, length(p0) - 1, 1) == ":")
+				prio = int(substr(p0, 0, length(p0) - 1));
+
+			if (!(prio > 0))
+				continue;
+
+			let cmd = sprintf("ip %srule del fwmark %s table %d priority %d", fams[f], spec, table, prio);
+
+			if (sw__exec_quiet(cmd, 10))
+				removed = removed + 1;
+		}
+	}
+
+	if (removed > 0) {
+		sw_logx("policy", "info", sprintf("已回收 %d 条遗留 ip rule（表号在本插件段 %d-%d 内、mask 或优先级已变）",
+		                       removed, tstart, tstart + count - 1));
+
+		if (type(removed_hint) == "array")
+			sw__push(removed_hint, "gc:" + removed);
+	}
+
+	return removed;
 }
 
 /*
@@ -480,7 +644,7 @@ function sw_route_apply(m, status) {
 	let res = { applied: [], errors: [], rule_priority: 0 };
 
 	if (type(m) != "object") {
-		sw_log("err", "sw_route_apply: 模型为空，拒绝下发");
+		sw_logx("run", "err", "sw_route_apply: 模型为空，拒绝下发");
 		sw__push(res["errors"], "模型为空");
 		return res;
 	}
@@ -502,16 +666,20 @@ function sw_route_apply(m, status) {
 	if (!(tstart > 0))
 		tstart = 100;
 
+	/* 先回收本表段内的遗留规则，否则旧 mask 的规则会继续抢在计划前面命中；
+	   同时它必须在优先级扫描之前跑，否则本插件自己的老规则会被当成"别人占用"而让基数漂移 */
+	sw__route_gc_rules(tstart, 16, null);
+
 	let scan = sw__route_prio_scan(maskstr, tstart);
 	let pick = sw__route_prio_pick(prio_base, 16, scan["occupied"]);
 	let rule_base = int(pick["base"]);
 
 	if (sw_bool(pick["failed"])) {
-		sw_log("warn", sprintf("ip rule 优先级 %d-%d 及其后的 %d 个窗口均被占用，回退原基数 %d（可能与其它插件同优先级）",
+		sw_logx("policy", "warn", sprintf("ip rule 优先级 %d-%d 及其后的 %d 个窗口均被占用，回退原基数 %d（可能与其它插件同优先级）",
 		                       prio_base, prio_base + 15, int(pick["tried"]), prio_base));
 	}
 	else if (rule_base != prio_base) {
-		sw_log("info", sprintf("检测到 ip rule 优先级 %d-%d 被占用（本插件之外共 %d 条规则），改用 %d-%d",
+		sw_logx("policy", "info", sprintf("检测到 ip rule 优先级 %d-%d 被占用（本插件之外共 %d 条规则），改用 %d-%d",
 		                       prio_base, prio_base + 15, int(scan["foreign"]), rule_base, rule_base + 15));
 	}
 
@@ -558,24 +726,24 @@ function sw_route_apply(m, status) {
 		};
 
 		if (l3["dev"] == null) {
-			sw_log("notice", sprintf("线路 %s（network %s）没有可用设备，不下发路由", name, f["network"]));
+			sw_logx("balance", "notice", sprintf("线路 %s（network %s）没有可用设备，不下发路由", name, f["network"]));
 		}
 		else if (want4 && l3["gw4"] == null && (!want6 || l3["gw6"] == null)) {
-			sw_log("notice", sprintf("线路 %s 未取得默认网关（可能未拨号/未就绪），不下发路由", name));
+			sw_logx("balance", "notice", sprintf("线路 %s 未取得默认网关（可能未拨号/未就绪），不下发路由", name));
 		}
 		else {
 			if (want4 && l3["gw4"] != null) {
 				entry["v4"] = { gw: l3["gw4"], src: l3["src4"], dev: l3["dev"] };
 			}
 			else if (want4) {
-				sw_log("notice", sprintf("线路 %s 缺少 IPv4 默认网关，仅下发 IPv6", name));
+				sw_logx("balance", "notice", sprintf("线路 %s 缺少 IPv4 默认网关，仅下发 IPv6", name));
 			}
 
 			if (want6 && l3["gw6"] != null) {
 				entry["v6"] = { gw: l3["gw6"], src: l3["gw6src"], dev: l3["dev"] };
 			}
 			else if (want6) {
-				sw_log("debug", sprintf("线路 %s 缺少 IPv6 默认网关，仅下发 IPv4", name));
+				sw_logx("balance", "debug", sprintf("线路 %s 缺少 IPv6 默认网关，仅下发 IPv4", name));
 			}
 		}
 
@@ -664,7 +832,7 @@ function sw_route_apply(m, status) {
 	if (!sw_write_json(path, state))
 		sw__push(res["errors"], "写入 " + path + " 失败");
 
-	sw_log("notice", sprintf("路由下发完成：%d 条线路，%d 个错误",
+	sw_logx("balance", "notice", sprintf("路由下发完成：%d 条线路，%d 个错误",
 	                         length(res["applied"]), length(res["errors"])));
 
 	return res;
@@ -702,7 +870,7 @@ function sw_route_cleanup(applied) {
 	}
 
 	if (length(res["removed"]) > 0)
-		sw_log("notice", sprintf("清理完成：%d 条历史线路状态", length(res["removed"])));
+		sw_logx("balance", "notice", sprintf("清理完成：%d 条历史线路状态", length(res["removed"])));
 
 	return res;
 }
@@ -729,12 +897,12 @@ function sw_route_flush_conntrack(mark) {
 			res["ok"] = true;
 			res["mode"] = "mark";
 
-			sw_log("info", "已清理 mark " + markstr + " 的会话");
+			sw_logx("balance", "info", "已清理 mark " + markstr + " 的会话");
 
 			return res;
 		}
 
-		sw_log("warn", sprintf("按 mark %s 清理会话失败(code %d)：%s，回退全清",
+		sw_logx("balance", "warn", sprintf("按 mark %s 清理会话失败(code %d)：%s，回退全清",
 		                       markstr, r["code"], sw__trim(r["out"])));
 	}
 
@@ -744,14 +912,14 @@ function sw_route_flush_conntrack(mark) {
 		res["ok"] = true;
 		res["mode"] = "all";
 
-		sw_log("notice", "已全量清理 conntrack 会话");
+		sw_logx("balance", "notice", "已全量清理 conntrack 会话");
 
 		return res;
 	}
 
 	let msg = sprintf("清理会话失败(code %d)：%s", r2["code"], sw__trim(r2["out"]));
 
-	sw_log("err", msg);
+	sw_logx("policy", "err", msg);
 	sw__push(res["errors"], msg);
 
 	return res;

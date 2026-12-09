@@ -93,9 +93,13 @@ let D = {
 	ring: [],
 	counters: null,
 	counters_at: 0,
+	counter_prev: {},      // 上一次读到的策略命中数（用于算增量并记日志）
+	counter_logged: {},    // 策略名 -> 上次记命中日志的时间（节流）
 	pending_reason: null,
 	reconf_timer: null,
 	hb_timer: null,
+	dns_timer: null,
+	last_dns_at: 0,
 	last_status_at: 0,
 	last_txn: null,        // 最近一次事务结果摘要（供 status/diag 参考）
 	watch: null,           // { timer, snapshot_id, pre_online, at }
@@ -142,11 +146,12 @@ function d_hms(t) {
 	return '';
 }
 
-// 记录日志：既写 logger（logread 可见），也进内存环形缓冲（logread 不可用时兜底）
-function d_log(level, msg) {
+// 记录日志：既写 logger（logread 可见），也进内存环形缓冲（logread 不可用时兜底）。
+// cat 是分类（run/balance/policy/health/geo），日志页按它筛选；文本里也会带上 [运行]/[负载]…
+function d_logc(cat, level, msg) {
 	let text = '' + msg;
-	try { sw_log(level, text); } catch (e) { }
-	D.ring[length(D.ring)] = { t: d_now(), level: level, msg: text };
+	try { sw_logx(cat, level, text); } catch (e) { }
+	D.ring[length(D.ring)] = { t: d_now(), level: level, cat: cat, msg: text };
 	if (length(D.ring) > D_LOG_RING) {
 		let keep = [];
 		let start = length(D.ring) - D_LOG_RING;
@@ -155,36 +160,61 @@ function d_log(level, msg) {
 	}
 }
 
+function d_log(level, msg) {
+	d_logc('run', level, msg);
+}
+
 /*
  * 可选模块（geo / snapshot / txn / proxy / diag）的函数一律"先查 D_MODS，再直接调用"。
  * 这里提供两个薄封装，只为统一 try/catch 与空值语义；真正的可用性判断在 D_MODS 上，
  * 不做任何动态函数名查找（ucode 里对未声明标识符的读取行为不宜依赖）。
+ *
+ * 注意：**异常必须留痕**。以前这里静默吞掉异常，于是某个模块里一个笔误
+ * （例如调用了这版 ucode 没有的 gethostname()）在外部只表现为
+ * 「未载入或缺失」，排查成本极高。现在按 tag 去重记一条 err 日志。
  */
-function d_try0(fn) {
+let d_try_seen = {};
+
+function d_try_note(tag, e) {
+	let key = '' + tag;
+
+	if (d_try_seen[key] == true) return;
+
+	d_try_seen[key] = true;
+
+	let stack = '';
+	try {
+		if (e != null && type(e) == 'object' && type(e.stack) == 'string') stack = ' @ ' + e.stack;
+	} catch (e2) { stack = ''; }
+
+	d_logc("run", 'err', '调用 ' + key + ' 时异常（已按此提示降级，最多记录一次）：' + ('' + e) + stack);
+}
+
+function d_try0(fn, tag) {
 	if (type(fn) != 'function') return null;
 	let r = null;
-	try { r = fn(); } catch (e) { r = null; }
+	try { r = fn(); } catch (e) { d_try_note(tag != null ? tag : 'd_try0', e); r = null; }
 	return r;
 }
 
-function d_try1(fn, a) {
+function d_try1(fn, a, tag) {
 	if (type(fn) != 'function') return null;
 	let r = null;
-	try { r = fn(a); } catch (e) { r = null; }
+	try { r = fn(a); } catch (e) { d_try_note(tag != null ? tag : 'd_try1', e); r = null; }
 	return r;
 }
 
-function d_try2(fn, a, b) {
+function d_try2(fn, a, b, tag) {
 	if (type(fn) != 'function') return null;
 	let r = null;
-	try { r = fn(a, b); } catch (e) { r = null; }
+	try { r = fn(a, b); } catch (e) { d_try_note(tag != null ? tag : 'd_try2', e); r = null; }
 	return r;
 }
 
-function d_try3(fn, a, b, c) {
+function d_try3(fn, a, b, c, tag) {
 	if (type(fn) != 'function') return null;
 	let r = null;
-	try { r = fn(a, b, c); } catch (e) { r = null; }
+	try { r = fn(a, b, c); } catch (e) { d_try_note(tag != null ? tag : 'd_try3', e); r = null; }
 	return r;
 }
 
@@ -338,7 +368,7 @@ function d_effective_model(m) {
 	let ifc = null;
 	try { ifc = sw_model_iface(m, D.override); } catch (e) { ifc = null; }
 	if (type(ifc) != 'object') {
-		d_log('warn', '覆盖线路 ' + D.override + ' 已不存在，清除覆盖');
+		d_logc("balance", 'warn', '覆盖线路 ' + D.override + ' 已不存在，清除覆盖');
 		D.override = null;
 		return m;
 	}
@@ -421,6 +451,83 @@ function d_online_count(m, states) {
 function d_counters_flush() {
 	D.counters = null;
 	D.counters_at = 0;
+	D.counter_prev = {};
+}
+
+/* 策略的实际出口（用于日志可读性）：target=线路时给 label，其余给 target 名 */
+function d_policy_target_text(p) {
+	if (type(p) != 'object') return '?';
+
+	if (p.kind == 'iface' && type(p.iface) == 'object') {
+		let lb = p.iface.label;
+		let nm = p.iface.name;
+		if (type(lb) == 'string' && length(lb) > 0) return lb;
+		if (type(nm) == 'string') return nm;
+	}
+
+	return (type(p.target) == 'string') ? p.target : '?';
+}
+
+/*
+ * 命中日志：策略计数器增长时记一条（同一策略 60 秒内最多一条）。
+ * 「域名分流到底生效没有、实际走了哪条线」以前只能靠计数器数字猜，
+ * 这里让它直接出现在 smartwan 日志里。
+ */
+function d_counters_log_hits(out) {
+	let pols = [];
+
+	/*
+	 * 必须用「nft 实际渲染用的那份策略表」（含 geo_cn / geo_not_cn 这些内置兜底规则），
+	 * 否则内置兜底规则的命中永远不会被记录 —— 它的名字只出现在 nft 注释里，
+	 * 而 m.policies 只有用户策略，两边根本对不上。
+	 */
+	if (type(sw__nft_ctx_last) == 'object' && type(sw__nft_ctx_last["policies"]) == "array")
+		pols = sw__nft_ctx_last["policies"];
+	else {
+		let m = D.model;
+
+		if (m != null && type(m.policies) == "array")
+			pols = m.policies;
+	}
+
+	let now = time();
+
+	for (let i = 0; i < length(pols); i++) {
+		let p = pols[i];
+
+		if (type(p) != 'object' || type(p.name) != 'string') continue;
+
+		let cur = out[p.name];
+
+		if (type(cur) != 'int' && type(cur) != 'double') continue;
+
+		let old = D.counter_prev[p.name];
+
+		if (type(old) != 'int' && type(old) != 'double') old = 0;
+
+		let delta = cur - old;
+
+		if (delta <= 0) continue;
+
+		let last = D.counter_logged[p.name];
+
+		if (type(last) == 'int' && (now - last) < 60) continue;
+
+		D.counter_logged[p.name] = now;
+
+		let extra = '';
+
+		if (type(p.domain) == 'array' && length(p.domain) > 0) {
+			let sn = sw__nft_setbase(p.name);
+			let el = sw__nft_set_elements(sn + '_v4');
+			let el6 = sw__nft_set_elements(sn + '_v6');
+			extra = sprintf('（域名策略，集合内 v4=%d/v6=%d 个地址）',
+			                length(el), length(el6));
+		}
+
+		d_logc("policy", 'info', sprintf('策略 %s 命中 %d 个包 → %s%s，累计 %d',
+		                      p.name, delta, d_policy_target_text(p), extra, cur));
+	}
 }
 
 // 策略命中计数：nft.uc 返回 { "<policy>": 命中包数 }。
@@ -442,8 +549,17 @@ function d_counters() {
 		if (type(v) == 'int' || type(v) == 'double') out[k] = v;
 	}
 
-	let m = D.model;
-	let policies = (m != null && type(m.policies) == 'array') ? m.policies : [];
+	let policies = [];
+
+	if (type(sw__nft_ctx_last) == 'object' && type(sw__nft_ctx_last["policies"]) == "array")
+		policies = sw__nft_ctx_last["policies"];
+	else {
+		let m = D.model;
+
+		if (m != null && type(m.policies) == "array")
+			policies = m.policies;
+	}
+
 	let agg = {};
 	for (let i = 0; i < length(policies); i++) {
 		let p = policies[i];
@@ -461,6 +577,32 @@ function d_counters() {
 
 	D.counters = out;
 	D.counters_at = now;
+
+	d_counters_log_hits(out);
+	D.counter_prev = out;
+
+	return out;
+}
+
+/* 自建域名解析：解析策略域名 → 写真实 IP 进集合（不依赖代理插件/dnsmasq 视图）
+ * force=true 忽略刷新周期（配置变更/手动触发）；返回 null 表示本版本没有这个能力。 */
+function d_dns_tick(m, force) {
+	if (type(sw_dns_self_refresh) != 'function')
+		return null;
+
+	let src = (type(m) == 'object') ? m : D.model;
+	let out = null;
+
+	try {
+		out = sw_dns_self_refresh(src, { force: force == true });
+	} catch (e) {
+		d_logc("dns", 'err', '自建解析异常：' + '' + e);
+
+		return null;
+	}
+
+	D.last_dns_at = sw_mono();
+
 	return out;
 }
 
@@ -483,6 +625,24 @@ function d_iface_public(ifc, hs, scheduled, global_on) {
 		state = enabled ? 'online' : 'disabled';
 	}
 
+	/*
+	 * 地址按线路的 family 过滤：IPv4-only 的线路不该把接口上的链路本地 IPv6
+	 * （PPPoE 口一定有一条 fe80::）当成「公网 IP」显示出来。
+	 * 链路本地地址一律不展示，另外给 UI 两个标志位说明地址性质：
+	 *   src4_public=false + src4_cgnat=true → 运营商大内网（地址不是真公网，查不到运营商正常）
+	 */
+	let fam = (type(ifc.family) == 'string') ? ifc.family : 'both';
+	let want4 = (fam == 'both' || fam == 'ipv4');
+	let want6 = (fam == 'both' || fam == 'ipv6');
+
+	let src4 = want4 ? st.src4 : null;
+	let gw4 = want4 ? st.gw4 : null;
+	let src6 = want6 ? st.src6 : null;
+	let gw6 = want6 ? st.gw6 : null;
+
+	if (type(src4) == 'string' && sw__is_link_local(src4)) src4 = null;
+	if (type(src6) == 'string' && sw__is_link_local(src6)) src6 = null;
+
 	let out = {
 		name: ifc.name,
 		label: ifc.label,
@@ -504,17 +664,26 @@ function d_iface_public(ifc, hs, scheduled, global_on) {
 		last_change: d_num(st.last_change, null),
 		probes: (type(st.probes) == 'array') ? st.probes : [],
 		dev: st.dev,
-		src4: st.src4,
-		gw4: st.gw4,
-		src6: st.src6,
-		gw6: st.gw6,
+		src4: src4,
+		gw4: gw4,
+		src6: src6,
+		gw6: gw6,
+		src4_public: (type(src4) == 'string') ? sw__is_public_ip(src4) : false,
+		src4_cgnat: (type(src4) == 'string') ? sw__is_cgnat(src4) : false,
+		src6_public: (type(src6) == 'string') ? sw__is_public_ip(src6) : false,
+		operator_cgnat: (ifc.operator_cgnat == true),
 		rx_bytes: d_num(st.rx_bytes, null),
 		tx_bytes: d_num(st.tx_bytes, null),
 		sample_time: d_num(st.sample_time, null),
 		managed: (global_on == false) ? false : (st.managed == true),
+		conns: (st.conns != null) ? st.conns : null,
 		scheduled: (scheduled == true),
 		operator: (type(ifc.operator_resolved) == 'string') ? ifc.operator_resolved
-		          : ((type(ifc.operator) == 'string') ? ifc.operator : null)
+		          : ((type(ifc.operator) == 'string') ? ifc.operator : null),
+		operator_source: (type(ifc.operator_source) == 'string') ? ifc.operator_source : null,
+		/* IPv4 线路走本线路实测 myip.ipip.net 得到的真实出口公网 IP 与归属运营商 */
+		operator_ipip_ip: (type(ifc.operator_ipip_ip) == 'string') ? ifc.operator_ipip_ip : null,
+		operator_ipip_org: (type(ifc.operator_ipip_org) == 'string') ? ifc.operator_ipip_org : null
 	};
 
 	return out;
@@ -562,6 +731,12 @@ function d_snapshot() {
 	for (let name in hs) {
 		let s = hs[name];
 		if (type(s) != 'object') continue;
+
+		/* 运营商识别结果来自模型（IPv4 走本线路实测 ipip，IPv6 用 GEO 库），
+		   一并写进 status.json，诊断报告与外部脚本都能直接看到 */
+		let ifc = null;
+		try { ifc = (type(D.model) == 'object') ? sw_model_iface(D.model, name) : null; } catch (e) { ifc = null; }
+
 		out.ifaces[name] = {
 			state: s.state,
 			score: s.score,
@@ -577,7 +752,15 @@ function d_snapshot() {
 			scheduled: s.scheduled,
 			managed: s.managed,
 			weight: s.weight,
-			standby: s.standby
+			standby: s.standby,
+			operator: (type(ifc) == 'object' && type(ifc.operator_resolved) == 'string')
+			          ? ifc.operator_resolved : null,
+			operator_source: (type(ifc) == 'object' && type(ifc.operator_source) == 'string')
+			          ? ifc.operator_source : null,
+			operator_ipip_ip: (type(ifc) == 'object' && type(ifc.operator_ipip_ip) == 'string')
+			          ? ifc.operator_ipip_ip : null,
+			operator_ipip_org: (type(ifc) == 'object' && type(ifc.operator_ipip_org) == 'string')
+			          ? ifc.operator_ipip_org : null
 		};
 	}
 
@@ -682,7 +865,7 @@ function d_legacy_apply(m_eff, states) {
 	if (type(nres) == 'object' && type(nres.errors) == 'array')
 		for (let i = 0; i < length(nres.errors); i++) res.errors[length(res.errors)] = 'nft: ' + '' + nres.errors[i];
 
-	if (!res.nft.ok) d_log('err', 'nft 规则下发未成功，检查 ' + D_RULESET + '（失败脚本另见 /var/run/smartwan/ruleset.last.nft）');
+	if (!res.nft.ok) d_logc("run", 'err', 'nft 规则下发未成功，检查 ' + D_RULESET + '（失败脚本另见 /var/run/smartwan/ruleset.last.nft）');
 
 	res.ok = res.nft.ok;
 	return res;
@@ -698,9 +881,9 @@ function d_txn_apply(m_eff, states, reason) {
 			norm.legacy = false;
 			return norm;
 		}
-		d_log('warn', 'sw_txn_apply 没有返回结果，退化为内置下发流程');
+		d_logc("run", 'warn', 'sw_txn_apply 没有返回结果，退化为内置下发流程');
 	} else {
-		d_log('warn', 'txn.uc 未载入，使用内置下发流程（无预检/无快照/无自动回滚）');
+		d_logc("run", 'warn', 'txn.uc 未载入，使用内置下发流程（无预检/无快照/无自动回滚）');
 	}
 
 	let legacy = d_legacy_apply(m_eff, states);
@@ -750,22 +933,22 @@ function d_watch_arm(reason, m, pre_online, snapshot_id) {
 	if (D.rb_guard) return false;
 	if (!d_auto_rollback_on(m)) return false;
 	if (pre_online <= 0) {
-		d_log('info', '自动回滚看门狗未启动：应用前没有在线线路，无法判定"改坏了"');
+		d_logc("balance", 'info', '自动回滚看门狗未启动：应用前没有在线线路，无法判定"改坏了"');
 		return false;
 	}
 	if (type(snapshot_id) != 'string' || length(snapshot_id) == 0) {
-		d_log('warn', '自动回滚看门狗未启动：本次没有快照可回滚');
+		d_logc("run", 'warn', '自动回滚看门狗未启动：本次没有快照可回滚');
 		return false;
 	}
 
 	let t = d_timer_new(D_WATCH_MS, d_watch_fire);
 	if (t == null) {
-		d_log('warn', '自动回滚看门狗未启动：uloop 定时器不可用');
+		d_logc("run", 'warn', '自动回滚看门狗未启动：uloop 定时器不可用');
 		return false;
 	}
 
 	D.watch = { timer: t, snapshot_id: snapshot_id, pre_online: pre_online, at: sw_mono() };
-	d_log('info', sprintf('自动回滚看门狗已启动：%d 秒后若在线线路全部掉线则回滚到快照 %s',
+	d_logc("balance", 'info', sprintf('自动回滚看门狗已启动：%d 秒后若在线线路全部掉线则回滚到快照 %s',
 	                      D_WATCH_MS / 1000, snapshot_id));
 	return true;
 }
@@ -782,32 +965,32 @@ function d_watch_fire() {
 	let online = d_online_count(m, states);
 
 	if (online > 0) {
-		d_log('info', sprintf('自动回滚看门狗：仍有 %d 条线路在线，不回滚（快照 %s 保留）',
+		d_logc("balance", 'info', sprintf('自动回滚看门狗：仍有 %d 条线路在线，不回滚（快照 %s 保留）',
 		                      online, w.snapshot_id));
 		return;
 	}
 
 	if (!D_MODS.snapshot) {
-		d_log('err', '自动回滚失败：snapshot.uc 未载入（缺 sw_snap_restore）');
+		d_logc("run", 'err', '自动回滚失败：snapshot.uc 未载入（缺 sw_snap_restore）');
 		return;
 	}
 
 	D.rb_guard = true;
-	d_log('err', sprintf('自动回滚触发：应用前有 %d 条在线线路，现在全部掉线；回滚到快照 %s',
+	d_logc("balance", 'err', sprintf('自动回滚触发：应用前有 %d 条在线线路，现在全部掉线；回滚到快照 %s',
 	                     w.pre_online, w.snapshot_id));
 
 	let r = d_try1(sw_snap_restore, w.snapshot_id);
 
 	if (type(r) == 'object' && r.ok == true) {
-		d_log('notice', '已恢复到快照 ' + w.snapshot_id + '，重新下发恢复后的配置');
+		d_logc("run", 'notice', '已恢复到快照 ' + w.snapshot_id + '，重新下发恢复后的配置');
 		D.override = null;
 		// no_watch：回滚后的这次下发不再启动看门狗，避免来回震荡
 		let res = d_apply('auto-rollback', { keep_override: true, no_watch: true });
-		d_log(res.ok ? 'notice' : 'err',
+		d_logc("run", res.ok ? 'notice' : 'err',
 		      '自动回滚后的重新下发' + (res.ok ? '成功' : '失败（见错误清单）'));
 	} else {
 		let errs = (type(r) == 'object' && type(r.errors) == 'array') ? join('; ', r.errors) : '未知原因';
-		d_log('err', '自动回滚失败：' + errs);
+		d_logc("run", 'err', '自动回滚失败：' + errs);
 	}
 
 	D.rb_guard = false;
@@ -854,7 +1037,7 @@ function d_geo_busy_clear() {
 	if (!D.geo_busy) return;
 	if ((sw_mono() - D.geo_busy_at) > D_GEO_BUSY_MAX) {
 		D.geo_busy = false;
-		d_log('warn', 'GEO 更新占用标记超时，已清除（上次 smartwan-geo 可能异常退出）');
+		d_logc("geo", 'warn', 'GEO 更新占用标记超时，已清除（上次 smartwan-geo 可能异常退出）');
 	}
 }
 
@@ -873,13 +1056,13 @@ function d_geo_spawn(why, extra) {
 	try { exists = (type(D_FS.stat(script)) == 'object'); } catch (e) { exists = false; }
 	if (!exists) exists = sw__exec_quiet('test -x ' + script, 10);
 	if (!exists) {
-		d_log('warn', 'GEO 更新跳过：不存在可执行的 ' + script + '（' + why + '）');
+		d_logc("geo", 'warn', 'GEO 更新跳过：不存在可执行的 ' + script + '（' + why + '）');
 		return false;
 	}
 
 	d_geo_busy_clear();
 	if (D.geo_busy) {
-		d_log('info', 'GEO 更新已在进行，跳过本次触发（' + why + '）');
+		d_logc("geo", 'info', 'GEO 更新已在进行，跳过本次触发（' + why + '）');
 		return false;
 	}
 
@@ -892,7 +1075,7 @@ function d_geo_spawn(why, extra) {
 	let p = null;
 	try { p = D_FS.popen(cmd + ' >/dev/null 2>&1 &', 'r'); } catch (e) { p = null; }
 	if (p == null) {
-		d_log('warn', 'GEO 更新启动失败：popen 失败（' + why + '）');
+		d_logc("geo", 'warn', 'GEO 更新启动失败：popen 失败（' + why + '）');
 		return false;
 	}
 
@@ -902,7 +1085,7 @@ function d_geo_spawn(why, extra) {
 
 	D.geo_busy = true;
 	D.geo_busy_at = sw_mono();
-	d_log('notice', '已在后台启动 GEO 数据更新（' + cmd + '，' + why + '）');
+	d_logc("geo", 'notice', '已在后台启动 GEO 数据更新（' + cmd + '，' + why + '）');
 	return true;
 }
 
@@ -916,7 +1099,7 @@ function d_geo_timer_start() {
 	let g = d_geo_conf();
 
 	if (!g.enabled || !g.auto_update) {
-		d_log('info', 'GEO 自动更新未启用（enabled/auto_update），不启动定时器');
+		d_logc("geo", 'info', 'GEO 自动更新未启用（enabled/auto_update），不启动定时器');
 		return false;
 	}
 
@@ -927,13 +1110,13 @@ function d_geo_timer_start() {
 	let ms = int(hours * 3600 * 1000);
 	let t = d_timer_new(ms, d_geo_tick);
 	if (t == null) {
-		d_log('warn', 'GEO 自动更新定时器创建失败（uloop 不可用）');
+		d_logc("geo", 'warn', 'GEO 自动更新定时器创建失败（uloop 不可用）');
 		return false;
 	}
 
 	d_geo_timer_kill();
 	D.geo_timer = t;
-	d_log('info', sprintf('GEO 自动更新：每 %d 小时执行一次 smartwan-geo --quiet', hours));
+	d_logc("geo", 'info', sprintf('GEO 自动更新：每 %d 小时执行一次 smartwan-geo --quiet', hours));
 	return true;
 }
 
@@ -979,7 +1162,7 @@ function d_teardown(reason, errors) {
 	D.dns_ok = false;
 	D.generation++;
 	d_counters_flush();
-	d_log('notice', '总开关已关闭，数据面已清理（' + reason + '）');
+	d_logc("run", 'notice', '总开关已关闭，数据面已清理（' + reason + '）');
 	d_write_status(reason);
 
 	return { ok: true, errors: errors, reason: reason, generation: D.generation, changed: true };
@@ -998,7 +1181,7 @@ function d_apply_inner(reason, opts) {
 	}
 	if (type(m) != 'object') {
 		// 配置完全读不出来：保留上一次下发的规则，避免断网
-		d_log('err', '模型加载失败，保留上一次下发结果（' + reason + '）');
+		d_logc("run", 'err', '模型加载失败，保留上一次下发结果（' + reason + '）');
 		return { ok: false, errors: errors, reason: reason, generation: D.generation, changed: false };
 	}
 	D.model = m;
@@ -1022,7 +1205,7 @@ function d_apply_inner(reason, opts) {
 				why += '（缺少 /usr/share/smartwan/data/sets.json，尚未下载过 GEO 数据）';
 			why += '。请到「GEO 库」页执行「立即更新」后再启用。';
 
-			d_log('warn', why);
+			d_logc("run", 'warn', why);
 			errors[length(errors)] = why;
 
 			/* 保持数据面为“未下发”，避免用坏数据接管流量 */
@@ -1074,7 +1257,7 @@ function d_apply_inner(reason, opts) {
 		errors[length(errors)] = 'txn: ' + txn.errors[i];
 
 	if (txn.rolled_back)
-		d_log('warn', '本次下发失败已自动回滚到事务前快照（' + reason + '）');
+		d_logc("run", 'warn', '本次下发失败已自动回滚到事务前快照（' + reason + '）');
 
 	// 4) 域名分流（dnsmasq nftset 段，写 uci /etc/config/dhcp 的 ipset 段）
 	//    必须在 nft 表建立之后：集合要先存在，dnsmasq reload 才有写入目标（design.md 4.4）
@@ -1090,9 +1273,22 @@ function d_apply_inner(reason, opts) {
 		errors[length(errors)] = '域名分流同步失败: ' + '' + e;
 	}
 
+	/*
+	 * 4b) 自建域名解析：自己查公共 DNS，把**真实 IP** 写进 d_<策略>_v4/_v6 集合。
+	 *     必须在 nft 表建好之后（集合要先存在）。代理在场时这一步是域名策略能命中的关键：
+	 *     dnsmasq 那条路拿到的是 FakeIP，写进集合也匹配不到真实流量。
+	 *     解析失败只记日志，绝不影响本次下发结果。
+	 */
+	let dself = d_dns_tick(m, true);
+
+	if (type(dself) == 'object' && dself.ok != true && type(dself.errors) == 'array') {
+		for (let i = 0; i < length(dself.errors) && i < 4; i++)
+			warnings[length(warnings)] = 'dns-self: ' + '' + dself.errors[i];
+	}
+
 	D.generation++;
 	d_counters_flush();
-	d_log(txn.ok ? 'notice' : 'warn', '已下发（' + reason + '，第 ' + D.generation + ' 代）');
+	d_logc("run", txn.ok ? 'notice' : 'warn', '已下发（' + reason + '，第 ' + D.generation + ' 代）');
 	d_write_status(reason);
 
 	// 5) 自动回滚看门狗（只在"改配置/改线路"类原因、且事务真的成功时才起表）
@@ -1105,7 +1301,7 @@ function d_apply_inner(reason, opts) {
 	if (d_watch_reason_ok(reason) || reason == 'state-change') {
 		let pr = D_MODS.snapshot ? d_try1(sw_snap_prune, D_SNAP_KEEP) : null;
 		if (type(pr) == 'object' && type(pr.errors) == 'array' && length(pr.errors) > 0)
-			d_log('warn', '快照清理有问题：' + join('; ', pr.errors));
+			d_logc("run", 'warn', '快照清理有问题：' + join('; ', pr.errors));
 	}
 
 	return {
@@ -1126,7 +1322,7 @@ function d_apply(reason, opts) {
 	if (type(opts) != 'object') opts = {};
 	if (D.busy) {
 		// 单线程 uloop 下不会真正并发，这里只做防御
-		d_log('warn', '正在下发中，忽略本次请求（' + reason + '）');
+		d_logc("run", 'warn', '正在下发中，忽略本次请求（' + reason + '）');
 		return { ok: false, errors: [ '正在下发中' ], reason: reason, generation: D.generation };
 	}
 
@@ -1137,7 +1333,7 @@ function d_apply(reason, opts) {
 	try {
 		out = d_apply_inner(reason, opts);
 	} catch (e) {
-		d_log('err', '下发异常（' + reason + '）: ' + '' + e);
+		d_logc("run", 'err', '下发异常（' + reason + '）: ' + '' + e);
 		out = { ok: false, errors: [ '下发异常: ' + '' + e ], reason: reason, generation: D.generation };
 	}
 
@@ -1149,7 +1345,7 @@ function d_apply(reason, opts) {
 		out.ok = false;
 		let shown = [];
 		for (let i = 0; i < length(out.errors) && i < 8; i++) shown[length(shown)] = out.errors[i];
-		d_log('warn', '下发有 ' + length(out.errors) + ' 个问题: ' + join('; ', shown));
+		d_logc("run", 'warn', '下发有 ' + length(out.errors) + ' 个问题: ' + join('; ', shown));
 	}
 
 	return out;
@@ -1171,12 +1367,12 @@ function swd_on_health_change(name, old_state, new_state) {
 			if (mode == 'fast') {
 				try {
 					sw_route_flush_conntrack(ifc.mark);
-					d_log('notice', '线路 ' + name + ' 下线，已清理其会话（switch_mode=fast）');
+					d_logc("balance", 'notice', '线路 ' + name + ' 下线，已清理其会话（switch_mode=fast）');
 				} catch (e) {
-					d_log('warn', '清理线路 ' + name + ' 会话失败: ' + '' + e);
+					d_logc("balance", 'warn', '清理线路 ' + name + ' 会话失败: ' + '' + e);
 				}
 			} else {
-				d_log('info', '线路 ' + name + ' 下线，保留既有会话（switch_mode=secured）');
+				d_logc("balance", 'info', '线路 ' + name + ' 下线，保留既有会话（switch_mode=secured）');
 			}
 		}
 	}
@@ -1234,8 +1430,98 @@ function d_schedule_reconfigure(delay_ms, reason) {
 // 日志读取
 // ---------------------------------------------------------------------------
 
-function d_read_log(n) {
-	let lines = [];
+/* 日志分类标签（文本里的 [运行]/[负载]/[策略]/[健康]/[GEO]）→ 分类 id */
+let d_log_cat_tags = [
+	{ tag: '[运行] ', cat: 'run' },
+	{ tag: '[负载] ', cat: 'balance' },
+	{ tag: '[策略] ', cat: 'policy' },
+	{ tag: '[健康] ', cat: 'health' },
+	{ tag: '[GEO] ', cat: 'geo' },
+	{ tag: '[解析] ', cat: 'dns' }
+];
+
+/* 把一行 syslog 拆成 { t, level, cat, msg }（识别不出来就按 run/info 处理）。
+ *
+ * 实际行有两种形态（都以 smartwan 为 ident）：
+ *   Wed Dec  9 22:03:32 2026 daemon.info ucode[13688]: [smartwan] warn: [健康] 线路 wan16 ...
+ *   Wed Dec  9 22:03:32 2026 user.notice smartwan: [负载] 线路 wan ...
+ * 所以先按空白切词取时间戳与 syslog 级别，再找 [smartwan] 标记取正文，
+ * 正文里可能还有 "<级别>: " 与分类标签。
+ */
+let d_log_marker = '[smartwan] ';
+
+function d_log_parse(line) {
+	let raw = '' + line;
+	let t = '';
+	let level = 'info';
+	let cat = 'run';
+	let msg = raw;
+
+	let toks = sw__split_ws(raw);
+
+	if (length(toks) >= 5) {
+		t = toks[0] + ' ' + toks[1] + ' ' + toks[2] + ' ' + toks[3];
+
+		/* toks[4] 形如 daemon.info / user.notice / kern.warning */
+		let sev = toks[4];
+		let dot = rindex(sev, '.');
+
+		if (dot >= 0 && (dot + 1) < length(sev))
+			level = substr(sev, dot + 1);
+
+		if (level == 'warning')
+			level = 'warn';
+
+		if (level == 'error')
+			level = 'err';
+	}
+
+	let mi = index(raw, d_log_marker);
+
+	if (mi >= 0) {
+		msg = substr(raw, mi + length(d_log_marker));
+
+		/* 去掉正文前的 "<级别>: "（ucode 的 log 模块会加） */
+		let colon = index(msg, ': ');
+
+		if (colon > 0 && colon <= 12) {
+			let lv = trim(substr(msg, 0, colon));
+
+			if (length(lv) > 0 && length(lv) <= 10 && index(lv, ' ') < 0) {
+				level = lv;
+				msg = substr(msg, colon + 2);
+			}
+		}
+	}
+
+	/* 分类标签（可能存在，也可能没有——老日志/其它来源） */
+	for (let i = 0; i < length(d_log_cat_tags); i++) {
+		let it = d_log_cat_tags[i];
+		let p = index(msg, it.tag);
+
+		if (p >= 0) {
+			cat = it.cat;
+			msg = substr(msg, 0, p) + substr(msg, p + length(it.tag));
+			break;
+		}
+	}
+
+	return { t: t, level: level, cat: cat, msg: trim(msg) };
+}
+
+/* 分类是否匹配筛选条件；"error" 是跨分类的错误视图 */
+function d_log_match(e, want) {
+	if (want == null || want == '' || want == 'all') return true;
+
+	if (want == 'error')
+		return (e.level == 'err' || e.level == 'warn' || e.level == 'crit'
+		        || e.level == 'alert' || e.level == 'emerg' || e.level == 'error');
+
+	return (e.cat == want);
+}
+
+function d_read_log(n, want) {
+	let entries = [];
 
 	let raw = null;
 	try { raw = sw_run('logread', 8); } catch (e) { raw = null; }
@@ -1245,25 +1531,57 @@ function d_read_log(n) {
 			let l = trim(all[i]);
 			if (length(l) == 0) continue;
 			if (index(l, 'smartwan') < 0) continue;
-			lines[length(lines)] = l;
+			entries[length(entries)] = d_log_parse(l);
 		}
 	}
 
-	if (length(lines) == 0) {
+	if (length(entries) == 0) {
 		// 兜底：守护进程内存环形缓冲
 		for (let i = 0; i < length(D.ring); i++) {
 			let e = D.ring[i];
 			if (type(e) != 'object') continue;
-			let ts = d_hms(e.t);
-			lines[length(lines)] = (length(ts) > 0 ? ts + ' ' : '') + '[' + e.level + '] ' + e.msg;
+			entries[length(entries)] = {
+				t: d_hms(e.t),
+				level: (type(e.level) == 'string') ? e.level : 'info',
+				cat: (type(e.cat) == 'string') ? e.cat : 'run',
+				msg: (type(e.msg) == 'string') ? e.msg : ('' + e.msg)
+			};
 		}
 	}
 
-	if (length(lines) <= n) return lines;
+	let kept = [];
+	let cats = { run: 0, balance: 0, policy: 0, health: 0, geo: 0, dns: 0 };
+	let errs = 0;
 
-	let tail = [];
-	for (let i = length(lines) - n; i < length(lines); i++) tail[length(tail)] = lines[i];
-	return tail;
+	for (let i = 0; i < length(entries); i++) {
+		let e = entries[i];
+
+		if (cats[e.cat] != null) cats[e.cat] = cats[e.cat] + 1;
+		if (d_log_match(e, 'error')) errs = errs + 1;
+		if (d_log_match(e, want)) kept[length(kept)] = e;
+	}
+
+	let sliced = kept;
+
+	if (length(kept) > n) {
+		sliced = [];
+		for (let i = length(kept) - n; i < length(kept); i++) sliced[length(sliced)] = kept[i];
+	}
+
+	/* lines 保持字符串数组（老接口兼容），entries 给日志页做分类着色 */
+	let lines = [];
+	for (let i = 0; i < length(sliced); i++) {
+		let e = sliced[i];
+		lines[length(lines)] = sprintf('%s[%s] %s', (length(e.t) > 0 ? e.t + ' ' : ''), e.cat, e.msg);
+	}
+
+	return {
+		entries: sliced,
+		lines: lines,
+		counts: { run: cats.run, balance: cats.balance, policy: cats.policy, health: cats.health,
+		          geo: cats.geo, dns: cats.dns, error: errs },
+		total: length(entries)
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -1305,6 +1623,10 @@ function swd_method_status(req, msg) {
 		ifaces: ifaces,
 		balance: d_balance_info(m, snap, scheduled),
 		counters: d_counters(),
+		conns: {
+			total: (type(snap) == 'object' && snap.conns_total != null) ? snap.conns_total : null,
+			available: (type(snap) == 'object' && snap.conns_available == true)
+		},
 		dns: { nftset: d_dns_nftset(), ok: D.dns_ok },
 		mode: (m != null && type(m.settings) == 'object' && type(m.settings.mode) == 'string')
 		      ? m.settings.mode : 'router',
@@ -1314,11 +1636,101 @@ function swd_method_status(req, msg) {
 		          : { active: false },
 		last_txn: D.last_txn,
 		geo_ready: d_geo_ready(),
+		dns: d_dns_public(),
 		updated: d_now()
 	};
 
 	if (want != null && ifaces[want] == null) out.error = '未知线路: ' + want;
 	return out;
+}
+
+/* 自建解析的对外摘要（status / dns_status 共用），不把整个域名表塞进 status */
+function d_dns_public() {
+	let conf = { mode: 'off', enabled: false, servers: [], refresh: 300, line: 'auto' };
+
+	if (type(D.model) == 'object' && type(D.model.settings) == 'object'
+	    && type(D.model.settings.dns) == 'object') {
+		let d = D.model.settings.dns;
+
+		conf.mode = (type(d.mode) == 'string') ? d.mode : 'off';
+		conf.enabled = (d.enabled == true);
+		conf.servers = (type(d.servers) == 'array') ? d.servers : [];
+		conf.refresh = (type(d.refresh) == 'int') ? d.refresh : 300;
+		conf.line = (type(d.line) == 'string') ? d.line : 'auto';
+	}
+
+	let st = null;
+
+	try { st = sw_dns_self_status(); } catch (e) { st = null; }
+
+	let domains = (type(st) == 'object' && type(st.domains) == 'object') ? st.domains : {};
+	let okn = 0, badn = 0, v4 = 0, v6 = 0;
+	let names = [];
+
+	for (let k in domains) {
+		let d = domains[k];
+
+		sw__push(names, k);
+
+		if (type(d) != 'object') continue;
+		if (d.ok == true) okn = okn + 1; else badn = badn + 1;
+		if (type(d.v4) == 'array') v4 = v4 + length(d.v4);
+		if (type(d.v6) == 'array') v6 = v6 + length(d.v6);
+	}
+
+	return {
+		mode: conf.mode,
+		enabled: conf.enabled,
+		servers: conf.servers,
+		refresh: conf.refresh,
+		line: conf.line,
+		at: (type(st) == 'object' && type(st.at) == 'int') ? st.at : 0,
+		sets: (type(st) == 'object' && type(st.sets) == 'int') ? st.sets : 0,
+		stale: (type(st) == 'object' && type(st.stale) == 'int') ? st.stale : 0,
+		elements: (type(st) == 'object' && type(st.elements) == 'int') ? st.elements : 0,
+		domains: length(names),
+		ok_domains: okn,
+		bad_domains: badn,
+		v4_addrs: v4,
+		v6_addrs: v6,
+		errors: (type(st) == 'object' && type(st.errors) == 'array') ? st.errors : []
+	};
+}
+
+function swd_method_dns_status(req, msg) {
+	let st = null;
+
+	try { st = sw_dns_self_status(); } catch (e) { st = null; }
+
+	let out = d_dns_public();
+
+	out.ok = true;
+	out.detail = (type(st) == 'object') ? st : null;
+
+	return out;
+}
+
+function swd_method_dns_resolve(req, msg) {
+	let m = D.model;
+
+	if (type(m) != 'object') {
+		try { m = sw_model_load(); } catch (e) { m = null; }
+	}
+
+	let r = d_dns_tick(m, true);
+
+	if (type(r) != 'object')
+		return { ok: false, error: '当前版本不支持自建解析' };
+
+	return {
+		ok: (r.ok == true),
+		skipped: (r.skipped == true),
+		reason: r.reason,
+		domains: length((type(r.domains) == 'array') ? r.domains : []),
+		sets: r.sets,
+		elements: r.elements,
+		errors: (type(r.errors) == 'array') ? r.errors : []
+	};
 }
 
 function swd_method_interfaces(req, msg) {
@@ -1369,7 +1781,7 @@ function swd_method_switch(req, msg) {
 	if (type(ifc) != 'object') return { ok: false, error: '未知线路: ' + name };
 
 	D.override = name;
-	d_log('notice', '临时只走线路 ' + name + '（reconfigure 或重启后自动清除）');
+	d_logc("balance", 'notice', '临时只走线路 ' + name + '（reconfigure 或重启后自动清除）');
 
 	let res = d_apply('switch', { keep_override: true });
 	return {
@@ -1416,7 +1828,7 @@ function swd_method_flush(req, msg) {
 	}
 
 	if (length(targets) == 0) errors[length(errors)] = '没有可清理的线路';
-	if (flushed > 0) d_log('notice', '已清理 ' + flushed + ' 条线路的会话');
+	if (flushed > 0) d_logc("balance", 'notice', '已清理 ' + flushed + ' 条线路的会话');
 
 	return { ok: (length(errors) == 0), flushed: flushed, errors: errors };
 }
@@ -1451,7 +1863,7 @@ function swd_method_notify(req, msg) {
 			matched[length(matched)] = ifc.name;
 	}
 
-	d_log('info', 'hotplug 事件: ' + action + ' ' + net +
+	d_logc("policy", 'info', 'hotplug 事件: ' + action + ' ' + net +
 	      (length(matched) > 0 ? '（命中线路 ' + join(',', matched) + '）' : '（与本插件无关）'));
 
 	if (length(matched) > 0) {
@@ -1468,8 +1880,18 @@ function swd_method_log(req, msg) {
 	if (n == null) n = 200;
 	if (n < 1) n = 1;
 	if (n > 1000) n = 1000;
-	let lines = d_read_log(n);
-	return { lines: lines, count: length(lines) };
+
+	let want = (type(msg.cat) == 'string' && length(msg.cat) > 0) ? msg.cat : 'all';
+	let r = d_read_log(n, want);
+
+	return {
+		lines: r.lines,
+		entries: r.entries,
+		counts: r.counts,
+		total: r.total,
+		filter: want,
+		count: length(r.lines)
+	};
 }
 
 /* ---- v2: GEO ---- */
@@ -1576,7 +1998,7 @@ function swd_method_geo_reload(req, msg) {
 	let g = D_MODS.geo ? d_try0(sw_geo_status) : null;
 	let last = (type(g) == 'object' && type(g.last_update) == 'string') ? g.last_update : null;
 
-	d_log('notice', 'GEO 数据已更新' + ((last == null) ? '' : '（last_update=' + last + '）') +
+	d_logc("geo", 'notice', 'GEO 数据已更新' + ((last == null) ? '' : '（last_update=' + last + '）') +
 	                '，开始按新数据重下发');
 
 	/* 安装时因为没有 GEO 数据被临时停用的插件：数据到位后按原意图恢复启用。
@@ -1595,7 +2017,7 @@ function swd_method_geo_reload(req, msg) {
 			               'uci -q delete smartwan.settings.pending_enable && ' +
 			               'uci -q commit smartwan', 15);
 			resumed = true;
-			d_log('notice', 'GEO 数据已就绪，按安装前的设置自动恢复启用插件');
+			d_logc("geo", 'notice', 'GEO 数据已就绪，按安装前的设置自动恢复启用插件');
 		}
 	}
 
@@ -1717,7 +2139,7 @@ function d_deps_spawn() {
 		ok = sw__exec_quiet('test -x ' + p, 10);
 
 	if (!ok) {
-		d_log('warn', '依赖安装跳过：不存在可执行的 ' + p);
+		d_logc("run", 'warn', '依赖安装跳过：不存在可执行的 ' + p);
 		return false;
 	}
 
@@ -1725,14 +2147,14 @@ function d_deps_spawn() {
 	try { h = D_FS.popen('setsid ' + p + ' --install >/dev/null 2>&1 &', 'r'); } catch (e) { h = null; }
 
 	if (h == null) {
-		d_log('warn', '依赖安装启动失败：popen 失败');
+		d_logc("run", 'warn', '依赖安装启动失败：popen 失败');
 		return false;
 	}
 
 	try { h.read('all'); } catch (e) { }
 	try { h.close(); } catch (e) { }
 
-	d_log('notice', '已启动依赖一键安装（' + p + ' --install）');
+	d_logc("run", 'notice', '已启动依赖一键安装（' + p + ' --install）');
 	return true;
 }
 
@@ -1844,7 +2266,7 @@ function d_update_state() {
 /* mode: 'check' | 'install' */
 function d_update_spawn(mode, why) {
 	if (!d_update_script_ok()) {
-		d_log('warn', '在线更新跳过：不存在可执行的 ' + d_update_script() + '（' + why + '）');
+		d_logc("balance", 'warn', '在线更新跳过：不存在可执行的 ' + d_update_script() + '（' + why + '）');
 		return false;
 	}
 
@@ -1857,14 +2279,14 @@ function d_update_spawn(mode, why) {
 	try { p = D_FS.popen(cmd, 'r'); } catch (e) { p = null; }
 
 	if (p == null) {
-		d_log('warn', '在线更新启动失败：popen 失败（' + why + '）');
+		d_logc("balance", 'warn', '在线更新启动失败：popen 失败（' + why + '）');
 		return false;
 	}
 
 	try { p.read('all'); } catch (e) { }
 	try { p.close(); } catch (e) { }
 
-	d_log('notice', '已启动在线更新（' + arg + '，' + why + '）');
+	d_logc("balance", 'notice', '已启动在线更新（' + arg + '，' + why + '）');
 	return true;
 }
 
@@ -2038,7 +2460,7 @@ function swd_method_snapshot(req, msg) {
 	if (r.ok == true) {
 		let pr = D_MODS.snapshot ? d_try1(sw_snap_prune, D_SNAP_KEEP) : null;
 		let pruned = (type(pr) == 'object' && type(pr.removed) == 'array') ? pr.removed : [];
-		d_log('notice', '手动创建快照 ' + r.id + '（保留最近 ' + D_SNAP_KEEP + ' 份）');
+		d_logc("run", 'notice', '手动创建快照 ' + r.id + '（保留最近 ' + D_SNAP_KEEP + ' 份）');
 
 		return { ok: true, ts: r.ts, id: r.id, size: (r.size == null) ? 0 : r.size,
 		         pruned: pruned, warnings: (type(r.warnings) == 'array') ? r.warnings : [],
@@ -2078,7 +2500,7 @@ function swd_method_rollback(req, msg) {
 		for (let i = 0; i < length(re.errors); i++) errors[length(errors)] = '重下发: ' + re.errors[i];
 	}
 
-	d_log('notice', '已回滚到快照 ' + r.id + (re.ok ? '，并完成重下发' : '，但重下发有问题'));
+	d_logc("run", 'notice', '已回滚到快照 ' + r.id + (re.ok ? '，并完成重下发' : '，但重下发有问题'));
 
 	return {
 		ok: (re.ok == true),
@@ -2094,10 +2516,21 @@ function swd_method_rollback(req, msg) {
 /* ---- v2: 诊断 ---- */
 
 function swd_method_diag(req, msg) {
-	let text = D_MODS.diag ? d_try0(sw_diag) : null;
+	if (!D_MODS.diag)
+		return { text: '', errors: [ 'diag.uc 未载入（D_MODS.diag=false）' ] };
+
+	/* 这里必须自己 try/catch：d_try0 会把异常吞成 null，外部只能看到
+	   「未载入或缺失」这种误导性提示（曾经因为 diag.uc 调用了不存在的
+	   gethostname() 而长期整个诊断不可用）。 */
+	let text = null;
+	let err = null;
+
+	try { text = sw_diag(); } catch (e) { err = '' + e; }
 
 	if (type(text) != 'string') {
-		return { text: '', errors: [ 'diag.uc 未载入或 sw_diag() 缺失' ] };
+		if (err != null) d_logc("run", 'err', 'sw_diag() 执行失败：' + err);
+
+		return { text: '', errors: [ 'sw_diag() 执行失败：' + ((err != null) ? err : '返回值不是文本') ] };
 	}
 
 	return { text: text, updated: d_now() };
@@ -2139,7 +2572,7 @@ function d_method_wrap(fn, name, args) {
 			}
 			catch (e) {
 				res = { ok: false, error: '处理异常（' + name + '）：' + '' + e };
-				d_log('err', 'ubus 方法 ' + name + ' 抛异常：' + '' + e);
+				d_logc("run", 'err', 'ubus 方法 ' + name + ' 抛异常：' + '' + e);
 			}
 
 			if (res == null)
@@ -2161,6 +2594,12 @@ function d_methods() {
 		flush: d_method_wrap(swd_method_flush, 'flush', { interface: 'string' }),
 		probe: d_method_wrap(swd_method_probe, 'probe', { interface: 'string' }),
 		notify: d_method_wrap(swd_method_notify, 'notify', { action: 'string', interface: 'string' }),
+		/*
+		 * 只声明 lines 一个字段：真机实测（Kwrt 25.12 / ucode b885dd0f）里，
+		 * 一旦在这里多声明一个字符串字段（如 cat: 'string'），整次调用会直接被
+		 * ubus 以 Invalid argument 拒掉；写成 cat: 0 又会被当成未声明字段丢掉。
+		 * 所以分类筛选放在前端（log.js 本地筛选），这里仍兼容性地读 msg.cat。
+		 */
 		log: d_method_wrap(swd_method_log, 'log', { lines: 0 }),
 		geo_status: d_method_wrap(swd_method_geo_status, 'geo_status', {}),
 		// 注意：args 的值必须是 ucode 原生类型（true/false→INT8，整数→INT32），
@@ -2171,7 +2610,9 @@ function d_methods() {
 		snapshots: d_method_wrap(swd_method_snapshots, 'snapshots', {}),
 		snapshot: d_method_wrap(swd_method_snapshot, 'snapshot', { reason: 'string' }),
 		rollback: d_method_wrap(swd_method_rollback, 'rollback', { ts: 'string' }),
-		diag: d_method_wrap(swd_method_diag, 'diag', {}),
+		dns_status: d_method_wrap(swd_method_dns_status, 'dns_status', {}),
+	dns_resolve: d_method_wrap(swd_method_dns_resolve, 'dns_resolve', {}),
+	diag: d_method_wrap(swd_method_diag, 'diag', {}),
 		version: d_method_wrap(swd_method_version, 'version', {}),
 		update_check: d_method_wrap(swd_method_update_check, 'update_check', {}),
 		update_status: d_method_wrap(swd_method_update_status, 'update_status', {}),
@@ -2197,6 +2638,13 @@ function d_heartbeat() {
 	d_lock_beat();
 
 	let now = sw_mono();
+
+	/* 自建解析：每 30 秒探一次，是否真的解析由 settings.dns.refresh 决定 */
+	if ((now - D.last_dns_at) >= 30000) {
+		D.last_dns_at = now;
+		d_try2(d_dns_tick, null, false, 'dns-tick');
+	}
+
 	if (D.dirty || (now - D.last_status_at) >= D_STATUS_EVERY) {
 		D.dirty = false;
 		d_write_status('tick');
@@ -2246,7 +2694,7 @@ function d_main() {
 	}
 	D.obj = obj;
 
-	d_log('notice', 'smartwand 启动（配置 ' + D_CONF + '）');
+	d_logc("run", 'notice', 'smartwand 启动（配置 ' + D_CONF + '）');
 
 	d_heartbeat_start();
 
@@ -2261,13 +2709,13 @@ function d_main() {
 	try {
 		D_ULOOP.run();
 	} catch (e) {
-		d_log('err', 'uloop 主循环异常退出: ' + '' + e);
+		d_logc("run", 'err', 'uloop 主循环异常退出: ' + '' + e);
 	}
 
 	d_geo_timer_kill();
 	d_watch_cancel();
 	d_lock_release();
-	d_log('notice', 'smartwand 退出');
+	d_logc("run", 'notice', 'smartwand 退出');
 }
 
 d_main();

@@ -42,6 +42,12 @@
 | `reserved_marks` | list | `0x2024` | 代理内核（sing-box/mihomo）自身出站 mark：`pre`/`out` 链最前面生成 `meta mark <M> return`，**绝不改写**（改写会让代理出站被重新劫持） |
 | `fakeip_cidr` | string | `198.19.0.0/16` | FakeIP 网段（可空＝关闭）：该网段目标不打 mark、交给代理内核 TUN；支持空格/逗号分隔多个（v4/v6） |
 | `auto_rollback` | bool | `1` | 应用后若「原本至少一条在线，1 分钟内全部掉线」则自动回滚到上一个快照 |
+| `dns_mode` | enum | `self` | 域名解析来源：`off`=只用 dnsmasq nftset；`self`=自建解析优先且不再让 dnsmasq 写这些域名的 nftset；`both`=两套并存；`own`=self + 顺带缓存线路探测域名（完全自给自足） |
+| `dns_servers` | list | `223.5.5.5` `119.29.29.29` | 自建解析用的上游 DNS，按顺序尝试 |
+| `dns_refresh` | int | `300` | 重新解析周期（秒，60~86400） |
+| `dns_ttl` | int | `600` | 解析结果缓存有效期（秒，展示用；实际刷新以 `dns_refresh` 为准） |
+| `dns_line` | string | `auto` | 解析请求从哪条线路出去：`auto`=第一条可调度线路；`none`=不打标（走主路由）；也可填线路名。作用是绕过代理的 DNS 劫持 |
+| `dns_max_ips` | int | `16` | 单个域名最多写入集合的地址数 |
 
 ### 2.2 `config interface` 追加
 
@@ -88,6 +94,83 @@ list source 'cernet:cidr:https://raw.githubusercontent.com/gaoyifan/china-operat
 新建策略的默认 priority 递增，内置分流规则使用 `priority=50/60`（比用户默认 100 靠前，但用户可插入更小值覆盖）。
 
 ---
+
+### 2.6 自建域名解析（`dns_mode` / `dns_servers` / `dns_refresh` / `dns_ttl` / `dns_line` / `dns_max_ips`）
+
+**要解决的问题**：域名策略要在「代理之前」选好线路，集合 `d_<策略>_v4/_v6` 里就必须是**真实 IP**。
+代理插件（Open-Box/sing-box 等）在场时，dnsmasq 对被代理的域名返回 **FakeIP**（198.18.x.x），
+`nftset` 把 FakeIP 填进集合等于没填：既匹配不到真实流量，也看不出域名到底解析到了哪。
+更糟的是代理常常把 53 端口整体劫持（TPROXY/redirect），本机自己发 DNS 查询也会被带走。
+
+**做法**：`dns.uc` 里新增一套自建解析（`sw_dns_self_refresh()` / `sw_dns_self_status()`）：
+
+1. 上游：`dns_servers`（默认 `223.5.5.5` / `119.29.29.29`），按顺序尝试，第一个拿到地址的就用；
+2. 查询：设备自带的 `nslookup`（不引入任何新依赖），A 与 AAAA 各查一次；
+3. 出接口：`nft.uc` 在 `out` 链**最前面**生成守卫规则
+   `ip daddr { <上游> } meta mark 0x0 meta l4proto { tcp, udp } th dport 53 meta mark set <线路 mark> return`，
+   让解析请求从 `dns_line` 指定线路出去（`auto`=第一条可调度线路，`none`=不打标，也可写线路名），
+   从而绕过代理的 DNS 劫持。只对 mark 仍为 0 的报文生效，代理的保留 mark（0x2023/0x2024）绝不覆盖；
+4. 过滤：丢掉 FakeIP 段、私网/回环/链路本地/保留段，只保留公网地址（含 CGNAT），
+   单域名最多 `dns_max_ips` 个；
+5. 写集合：对每个策略用 `nft flush set` + `nft add element` **整体替换** `d_<策略>_v4/_v6`
+   （只增不删会让集合无限膨胀，而且过期地址会一直把流量导到不通的线路）；
+6. 节流：守护进程每 30 秒探一次，真正解析由 `dns_refresh` 决定；下发成功后强制刷新一次；
+7. 落盘：`/var/run/smartwan/dns.json`（域名 → v4/v6/上游/时间/是否成功/错误），重启后可直接展示。
+
+**与 dnsmasq 的关系**（`dns_mode`）：
+
+| 值 | dnsmasq nftset | 自建解析 | 适用 |
+|---|---|---|---|
+| `off` | 写 | 不跑 | 没有代理插件的老环境 |
+| `self` | **不再写这些域名**（并清理旧段） | 跑（策略域名） | 代理环境（默认） |
+| `both` | 写 | 跑 | 想两套兜底（集合里可能混进 FakeIP） |
+| `own` | 不再写 | 跑（策略域名 + 线路探测目标域名） | 完全自给自足，不依赖 dnsmasq |
+
+`self`/`own` 通过 `sdf_desired()` 返回空表实现：`sw_dns_sync()` 因此会把上次写的
+`config ipset` 段清掉并 `reload dnsmasq`，不会在集合里留下 FakeIP。
+
+**健壮性**（真机踩出来的，都很要紧）：
+
+| 问题 | 现象 | 处理 |
+|---|---|---|
+| 上游不可达时 `nslookup` 一直等 | 6 域名 × 2 记录 × 10 秒 ≈ 2 分钟，守护进程是单线程 uloop，期间 ubus/LuCI 全部超时 | 单次查询 `SDS_QUERY_TIMEOUT=2` 秒；整轮预算 `SDS_ROUND_BUDGET=8` 秒，超预算的域名留到下一轮 |
+| 死上游每轮都要先等一遍 | 每轮都卡在同一个坏上游上 | 连续失败 2 次进入退避 `SDS_BAD_COOLDOWN=120` 秒；退避中的上游这轮直接跳过，全部退避则立即返回原因 |
+| 上游抖一下就把集合清空 | 域名策略瞬间失效（集合空了） | 本轮失败的域名**沿用上次解析到的地址**（记 `stale`，可跨轮链式沿用）；日志写明「沿用上次结果」 |
+
+**可观测性**：ubus `dns_status`（含逐域名明细 + `stale` 计数）/ `dns_resolve`（立即解析）；
+`status.dns` 摘要；诊断报告第 11 段列出每个域名的解析结果、`（沿用上次结果）` 标记与集合实际元素；
+日志新分类「解析」（`dns`）。
+
+## 3. nft 结构变更
+### 2.7 IPv4 运营商识别：走本线路实测 `myip.ipip.net`
+
+**问题**：GEO 库靠「线路的公网地址」查运营商，但 PPPoE 线路拿到的常常是运营商大内网
+（CGNAT `100.64/10`）地址 —— 这类地址不在任何运营商库里，识别结果永远 `unknown`
+（真机：两条 100.x 线路 `operator_source=no_public_ip`）。
+
+**做法**（`model.uc`，`sw_model_operator_ipip()` / `sw_model_operator_line4()`）：
+
+| 步骤 | 说明 |
+|---|---|
+| 触发条件 | 线路 `family` 不是 `ipv6` **且**确实有 IPv4 地址；IPv6-only 线路原样走 GEO 库 |
+| 解析接口域名 | 用自建解析的上游（`settings.dns_servers[0]`）查 `myip.ipip.net` 的 A 记录，绕开可能返回 FakeIP 的 dnsmasq |
+| 走指定线路 | ① `curl --interface <dev>`（SO_BINDTODEVICE，不动全局路由）；② 兜底：临时 `ip rule to <ip>/32 lookup <线路表> priority 1`，请求完立刻删 |
+| 解析结果 | `data.ip` = 该线路真实出口公网 IP；`data.location` 最后一个非空元素 = 归属运营商 |
+| 枚举映射 | 电信/天翼→`telecom`、联通/网通→`unicom`、移动/铁通→`mobile`、教育/赛尔→`cernet`、其它→`other` |
+| 缓存 | `/var/run/smartwan/operator.json`，成功 6 小时、失败 10 分钟（避免网络未就绪时每次下发都白等） |
+| 回退 | 请求失败 → 记一条 warn，继续用原来的 GEO 库流程，行为与旧版本一致 |
+
+**新增字段**（模型 / `status.dns` 之外）：
+
+| 字段 | 位置 | 含义 |
+|---|---|---|
+| `operator_source = "ipip"` | `ifaces[]`、`status.ifaces[]` | 由实测得到（旧值 `geo` / `manual` / `geo_disabled` / `geo_missing` / `no_public_ip` / `geo_miss` 保留） |
+| `operator_ipip_ip` | 同上 | 该线路实测到的出口公网 IPv4（CGNAT 线路也有值） |
+| `operator_ipip_org` | 同上 | ipip 返回的运营商原文（如 `联通`、`移动`） |
+
+**可观测**：日志分类「策略」里一条 `运营商识别（IPv4 走本线路访问 ipip）：线路 wan 出口 183.252.217.120 → 移动（mobile）`；
+诊断报告 `[1]` 段每条线路一行 `运营商= / 来源= / 实测出口=`；LuCI 线路页「公网 IP」列优先显示实测出口地址，
+「运营商」列表头 tooltip 说明识别来源。
 
 ## 3. nft 结构变更
 

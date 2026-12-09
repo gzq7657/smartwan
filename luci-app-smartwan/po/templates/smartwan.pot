@@ -1,4 +1,4 @@
-﻿# smartwan LuCI 界面文案模板（源语言：简体中文）
+# smartwan LuCI 界面文案模板（源语言：简体中文）
 # This file is distributed under the same license as the luci-app-smartwan package.
 # 源码中直接使用中文原文调用 _()，翻译目标为其他语言。
 #
@@ -140,7 +140,7 @@ msgid "fwmark 掩码"
 msgstr ""
 
 #: htdocs/luci-static/resources/view/smartwan/overview.js:353
-msgid "十六进制字符串，例如 0xff0000，必须与基址所在位对齐。"
+msgid "十六进制字符串，必须覆盖「基址 + i*0x1000」的全部变化位；默认 0x1f000 覆盖 16 条线路。写成无法区分线路的值会被插件自动纠正。"
 msgstr ""
 
 #: htdocs/luci-static/resources/view/smartwan/overview.js:357
@@ -861,10 +861,6 @@ msgstr ""
 
 #: htdocs/luci-static/resources/view/smartwan/domains.js:198
 msgid "域名分流"
-msgstr ""
-
-#: htdocs/luci-static/resources/view/smartwan/domains.js:200
-msgid "这里汇总所有策略上的目的域名（dst_domain），并按策略分组显示。域名分流依赖 dnsmasq 的 nftset 支持（需要安装 dnsmasq-full），否则域名规则只会被忽略。"
 msgstr ""
 
 #: htdocs/luci-static/resources/view/smartwan/domains.js:205
@@ -1704,7 +1700,7 @@ msgid "公网 IP"
 msgstr ""
 
 #: htdocs/luci-static/resources/view/smartwan/interfaces.js:357
-msgid "取自 ubus status 的线路地址，WAN 口即为公网地址"
+msgid "优先显示走本线路实测到的出口公网 IP；括号里是接口自身的地址"
 msgstr ""
 
 #: htdocs/luci-static/resources/view/smartwan/interfaces.js:362
@@ -1720,7 +1716,7 @@ msgid "运营商（手动指定）"
 msgstr ""
 
 #: htdocs/luci-static/resources/view/smartwan/interfaces.js:375
-msgid "auto 表示按 GEO 库自动识别；手动指定会覆盖识别结果，用于识别错误或特殊线路。"
+msgid "auto 表示自动识别：IPv4 线路走本线路访问 myip.ipip.net 实测，IPv6 线路查 GEO 库；手动指定会覆盖识别结果，用于识别错误或特殊线路。"
 msgstr ""
 
 #: htdocs/luci-static/resources/view/smartwan/interfaces.js:570
@@ -2142,3 +2138,305 @@ msgid "界面版本"
 msgstr ""
 msgid "界面与内核版本不一致，建议用同一个版本的安装包重新安装"
 msgstr ""
+
+msgid "未识别（实测失败，GEO 库里也没有该地址段）"
+msgstr "未识别（实测失败，GEO 库里也没有该地址段）"
+
+msgid "降级（质量差）"
+msgstr "降级（质量差）"
+
+msgid "连通中"
+msgstr "连通中"
+
+msgid "断开中"
+msgstr "断开中"
+
+msgid "未启用/无路由"
+msgstr "未启用/无路由"
+
+msgid "（运营商大内网）"
+msgstr "（运营商大内网）"
+
+msgid "（内网地址）"
+msgstr "（内网地址）"
+
+msgid "延迟 / 丢包"
+msgstr "延迟 / 丢包"
+
+msgid "没有探测目标时不需要探测，状态按在线处理"
+msgstr "没有探测目标时不需要探测，状态按在线处理"
+
+msgid "（未探测）"
+msgstr "（未探测）"
+
+msgid "探测器每秒/每轮结果：延迟取成功目标的平均值，丢包按发包数计算"
+msgstr "探测器每秒/每轮结果：延迟取成功目标的平均值，丢包按发包数计算"
+
+msgid "会话数"
+msgstr "会话数"
+
+msgid "该线路 mark 上当前的 conntrack 会话条数（每 10 秒统计一次）"
+msgstr "该线路 mark 上当前的 conntrack 会话条数（每 10 秒统计一次）"
+
+msgid "日志类别"
+msgstr "日志类别"
+
+msgid "暂无该类日志"
+msgstr "暂无该类日志"
+
+msgid "共"
+msgstr "共"
+
+msgid "运行"
+msgstr "运行"
+
+msgid "健康"
+msgstr "健康"
+
+msgid "错误/告警"
+msgstr "错误/告警"
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "域名解析"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "自建解析让域名策略在代理之前就能命中真实 IP：smartwan 直接向上游 DNS 解析策略里的域名，把真实 IP 写进 nft 集合，不再依赖 dnsmasq 的 nftset。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "解析模式"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "off 只用 dnsmasq nftset（老行为）；self 自建解析优先，并且不再让 dnsmasq 为这些域名写 nftset（推荐，代理环境）；both 两套并存；own 在 self 基础上顺带解析线路探测目标域名，完全自给自足。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "off（只用 dnsmasq nftset）"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "self（自建解析优先，推荐）"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "both（两套并存）"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "own（完全自给自足）"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "上游 DNS"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "按顺序尝试，第一个能返回地址的就用；默认 223.5.5.5 / 119.29.29.29。这里只能填 IP，填域名会被忽略。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "重新解析周期（秒）"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "守护进程每 30 秒检查一次，真正重新解析由这个周期决定；范围 60-86400。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "解析结果缓存有效期（秒）"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "展示用的缓存有效期，范围 60-86400；实际刷新以「重新解析周期」为准。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "单域名最多写入地址数"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "单个域名最多写进集合的地址数，范围 1-128；防止多 CDN 域名把集合撑爆。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "解析请求出口线路"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "解析请求从哪条线路出去：auto 用第一条可调度线路，none 不打标走主路由表，也可以直接选一条具体线路。作用是绕过代理对 DNS 的劫持，让集合里填进真实 IP。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "auto（第一条可调度线路）"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "none（不打标，走主路由表）"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "没有读到线路列表，可以直接填写：auto（第一条可调度线路）、none（不打标，走主路由表）或具体线路名。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "这里汇总所有策略上的目的域名（dst_domain），并按策略分组显示。域名集合既可以由 dnsmasq 的 nftset 填充（需要 dnsmasq-full），也可以由 smartwan 自建解析写入真实 IP，两者写的是同一个集合；当前状态见下方「自建解析状态」。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "立即解析"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "自建解析状态"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "smartwan 自己向上游 DNS 解析策略里的域名，把真实 IP 写进 nft 集合（d_<策略名>_v4 / d_<策略名>_v6），域名策略因此在代理之前就能命中真实 IP，不再依赖 dnsmasq 的 nftset。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "无法获取自建解析状态：smartwand 可能未运行，或 ubus 方法 dns_status 不可用。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "未启用自建解析（dns_mode=off），域名集合由 dnsmasq nftset 填充"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "只用 dnsmasq nftset（不做自建解析）"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "自建解析优先（不写 dnsmasq nftset）"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "自建解析与 dnsmasq nftset 并存"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "完全自给自足（含线路探测域名）"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "未配置"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "刷新周期"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "出口线路"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "最近解析"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "写入集合"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "个集合"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "个元素"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "成功"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "失败"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "地址数"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "解析错误"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "还没有解析结果。点下面的「立即解析」立刻解析一次。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "策略"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "v4 地址"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "v6 地址"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "上游"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "解析时间"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "正在解析…"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "本次没有解析："
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "解析失败，详情见下方错误列表"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "已重新解析"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "个域名，写入"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "解析错误："
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/domains.js
+msgid "解析失败："
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/log.js
+msgid "解析"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/log.js
+msgid "日志按类别分开记录：插件运行、负载均衡（选线与线路上下线）、策略路由（分流规则与命中）、健康探测、GEO 数据、域名解析（自建解析的成功与失败）。「错误」是跨类别的 warn/err 汇总视图。线路上下线、重新下发、策略命中等事件都会记录在这里。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/interfaces.js
+msgid "走本线路访问 myip.ipip.net 实测得到的出口运营商；IPv6 线路仍用 GEO 库"
+msgstr "走本线路访问 myip.ipip.net 实测得到的出口运营商；IPv6 线路仍用 GEO 库"
+
+#: htdocs/luci-static/resources/view/smartwan/interfaces.js
+msgid "手动指定，不做自动识别"
+msgstr "手动指定，不做自动识别"
+
+#: htdocs/luci-static/resources/view/smartwan/interfaces.js
+msgid "IPv4 线路走本线路实测 myip.ipip.net，IPv6 线路查 GEO 库；手动指定优先"
+msgstr "IPv4 线路走本线路实测 myip.ipip.net，IPv6 线路查 GEO 库；手动指定优先"
+
+#: htdocs/luci-static/resources/view/smartwan/interfaces.js
+msgid "（实测出口）"
+msgstr "（实测出口）"
+

@@ -368,6 +368,29 @@ function sw__log_emit(level, msg) {
 }
 
 function sw_log(level, msg) {
+	sw_logx("run", level, msg);
+}
+
+/*
+ * 带分类的日志。分类同时写进文本（logread 里一眼可辨、可直接 grep），
+ * 并随守护进程的内存环形缓冲结构化保存，日志页据此分「错误 / 运行 / 负载均衡 / 策略路由」筛选。
+ *
+ *   run     插件运行（启动、下发、快照、GEO 更新、依赖安装……）
+ *   balance 负载均衡（调度成员、线路上下线、健康探测、临时切换线路）
+ *   policy  策略路由（分流规则生成顺序、策略命中、路由表与 ip rule 下发）
+ *   health  健康探测细节（探测器缺失、输出解析失败等）
+ *   geo     GEO 数据（下载/校验/集合就绪）
+ */
+let sw__log_cat_names = {
+	run: "运行",
+	balance: "负载",
+	policy: "策略",
+	health: "健康",
+	geo: "GEO",
+	dns: "解析"
+};
+
+function sw_logx(cat, level, msg) {
 	let m = msg;
 
 	if (type(m) != "string") {
@@ -381,7 +404,38 @@ function sw_log(level, msg) {
 		m = (type(s) == "string") ? s : "?";
 	}
 
+	let c = sw__log_cat_names[cat];
+
+	if (c != null)
+		m = "[" + c + "] " + m;
+
 	sw__log_emit((type(level) == "string") ? level : "info", m);
+}
+
+/* 按空白（空格/制表符/回车）切词，空段丢弃：解析 ip rule show / logread 输出用 */
+function sw__split_ws(ln) {
+	let out = [];
+	let cur = '';
+	let n = length(ln);
+
+	for (let i = 0; i < n; i++) {
+		let ch = substr(ln, i, 1);
+
+		if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+			if (length(cur) > 0) {
+				sw__push(out, cur);
+				cur = '';
+			}
+			continue;
+		}
+
+		cur = cur + ch;
+	}
+
+	if (length(cur) > 0)
+		sw__push(out, cur);
+
+	return out;
 }
 
 /* ------------------------------------------------------------------ 通用转换 */
@@ -1022,6 +1076,121 @@ function sw__norm_v6(addr) {
 		return null;
 
 	return a;
+}
+
+/* ------------------------------------------------------------------ 地址分类
+
+ * 为什么需要：运营商 GEO 库里只有**公网**段。拿 CGNAT（100.64.0.0/10）、私网、
+ * 链路本地地址去查必然查不到，而「查不到」和「运营商是其他」是两件事 ——
+ * 前者是地址本身不可查（尤其 PPPoE 大内网），后者是查到了但不在四大运营商里。
+ * 以前两者混为一谈，导致大内网线路一直显示「其他」，看起来像识别失败。
+ */
+
+/* 返回 "loopback" / "linklocal" / "private" / "cgnat" / "reserved" / "public" */
+function sw__v4_class(addr) {
+	let s = sw__norm_v4(addr);
+
+	if (s == null)
+		return null;
+
+	let p = sw__split(s, ".");
+	let a = int(p[0], 10);
+	let b = int(p[1], 10);
+	let c = int(p[2], 10);
+
+	if (a == 127)
+		return "loopback";
+
+	if (a == 0)
+		return "reserved";
+
+	if (a == 10)
+		return "private";
+
+	if (a == 172 && b >= 16 && b <= 31)
+		return "private";
+
+	if (a == 192 && b == 168)
+		return "private";
+
+	if (a == 169 && b == 254)
+		return "linklocal";
+
+	if (a == 100 && b >= 64 && b <= 127)
+		return "cgnat";          /* 运营商级 NAT（大内网），最常见的「假公网 IP」 */
+
+	if (a >= 224)
+		return "reserved";       /* 组播 / 保留段 */
+
+	if (a == 198 && (b == 18 || b == 19))
+		return "reserved";       /* 代理插件 FakeIP 常用段 */
+
+	/* 文档/测试网段，出现在真实出口上说明取错了地址 */
+	if ((a == 192 && b == 0 && c == 0) || (a == 198 && b == 51 && c == 100)
+	    || (a == 203 && b == 0 && c == 113) || (a == 192 && b == 0 && c == 2))
+		return "reserved";
+
+	return "public";
+}
+
+/* 返回 "loopback" / "linklocal" / "ula" / "reserved" / "public" */
+function sw__v6_class(addr) {
+	let s = sw__norm_v6(addr);
+
+	if (s == null)
+		return null;
+
+	if (s == "::" || s == "::1")
+		return "loopback";
+
+	let c = sw__index_of(s, ":");
+	let g = (c > 0) ? substr(s, 0, c) : "";
+
+	if (length(g) == 0)
+		return "reserved";       /* ::x 形式（含 ::ffff:v4），不参与运营商识别 */
+
+	let n = int(g, 16);
+
+	if (n < 0)
+		return null;
+
+	if (n >= 0xfe80 && n <= 0xfebf)
+		return "linklocal";
+
+	if (n >= 0xfc00 && n <= 0xfdff)
+		return "ula";
+
+	if (n >= 0xff00)
+		return "reserved";       /* 组播 */
+
+	return "public";
+}
+
+/* 是否公网单播地址（只有公网地址才值得拿去 GEO 库查运营商） */
+function sw__is_public_ip(addr) {
+	let c4 = sw__v4_class(addr);
+
+	if (c4 != null)
+		return c4 == "public";
+
+	return sw__v6_class(addr) == "public";
+}
+
+/* 是否运营商大内网（CGNAT）：地址本身不是真公网，查不到运营商属正常 */
+function sw__is_cgnat(addr) {
+	return sw__v4_class(addr) == "cgnat";
+}
+
+/* 是否链路本地：这类地址永远不该当作「公网 IP」展示或拿去查询 */
+function sw__is_link_local(addr) {
+	let c4 = sw__v4_class(addr);
+
+	if (c4 != null)
+		return c4 == "linklocal";
+
+	let c6 = sw__v6_class(addr);
+
+	return c6 == "linklocal";
 }
 
 function sw__parse_cidr(s) {

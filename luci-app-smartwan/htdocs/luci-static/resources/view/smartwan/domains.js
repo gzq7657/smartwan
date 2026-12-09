@@ -6,23 +6,18 @@
 
 
 /*
- * rpcd 的 uci.apply() 在「没有待提交变更」时返回 ubus code 5 (NO_DATA)，
- * 而 LuCI 的 uci.apply() 用 reject:true，会把它抛成「保存或应用失败：... code 5」。
- * 常见触发：点「保存并应用」但值没变、或 map.save() 未产生 diff。
- * 先查 uci.changes()，干净就跳过 apply，避免误报。
+ * 提交 smartwan 配置。
+ *
+ * 不用 uci.apply()：它内部调 callApply(timeout, true)（rollback=true），
+ * rpcd 在 savedir 状态不一致时会返回 ubus code 6 (PERMISSION_DENIED)，
+ * 表现为「调整顺序失败 / 保存或应用失败：没有权限」。
+ * 改用 uci.commit('smartwan')：只写 /etc/config/smartwan，不触发 rollback
+ * 快照机制，也不需要 confirm；后续由 callReconfigure() 让守护进程重新下发。
  */
 function safeApply() {
 	return uci.changes().then(function(changes) {
-		var clean = true;
-
-		for (var cfg in changes) {
-			if (changes[cfg] && changes[cfg].length) {
-				clean = false;
-				break;
-			}
-		}
-
-		return clean ? true : uci.apply();
+		var dirty = changes && changes.smartwan && changes.smartwan.length;
+		return dirty ? uci.commit('smartwan') : true;
 	});
 }
 
@@ -33,13 +28,26 @@ function safeApply() {
  * 只读汇总各策略上的 dst_domain，并按策略分组显示；
  * 支持把一段文本批量导入（追加/覆盖）到指定策略的 dst_domain 列表。
  *
- * 域名匹配依赖 dnsmasq 的 nftset 支持（dnsmasq-full），
- * 下发流程见 docs/design.md 4.4。
+ * 页面顶部是「自建解析状态」面板：smartwan 自己向上游 DNS 解析这些域名，
+ * 把真实 IP 写进 nft 集合（d_<策略名>_v4 / _v6），这样域名策略在代理之前就能命中真实 IP，
+ * 不依赖 dnsmasq 的 nftset（dnsmasq-full），下发流程见 docs/design-v2.md 2.6。
  */
 
 var callReconfigure = rpc.declare({
 	object: 'smartwan',
 	method: 'reconfigure',
+	reject: true
+});
+
+var callDnsStatus = rpc.declare({
+	object: 'smartwan',
+	method: 'dns_status',
+	reject: true
+});
+
+var callDnsResolve = rpc.declare({
+	object: 'smartwan',
+	method: 'dns_resolve',
 	reject: true
 });
 
@@ -112,6 +120,61 @@ function toArray(v) {
 	return [ String(v) ];
 }
 
+function pad2(n) {
+	return (n < 10) ? '0' + n : String(n);
+}
+
+/* 解析时间戳（秒或毫秒都兼容）转成本地时间字符串 */
+function fmtTime(v) {
+	if (v == null || v === '')
+		return '—';
+
+	var n = Number(v);
+
+	if (isNaN(n) || n <= 0)
+		return '—';
+
+	var ms = (n < 1e11) ? n * 1000 : n;
+	var d = new Date(ms);
+
+	if (isNaN(d.getTime()))
+		return '—';
+
+	return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
+		' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+}
+
+/* dns_mode 的四种取值 → 中文说明（与设置页下拉保持一致） */
+var DNS_MODE_TEXT = {
+	off: '只用 dnsmasq nftset（不做自建解析）',
+	self: '自建解析优先（不写 dnsmasq nftset）',
+	both: '自建解析与 dnsmasq nftset 并存',
+	own: '完全自给自足（含线路探测域名）'
+};
+
+function modeText(id) {
+	var key = String(id == null ? '' : id);
+	var text = DNS_MODE_TEXT[key];
+
+	if (text)
+		return _(text);
+
+	return key ? key : '—';
+}
+
+/* 出口线路：auto / none 有固定含义，其余就是具体线路名 */
+function lineText(id) {
+	var line = String(id == null ? 'auto' : id);
+
+	if (line === 'auto')
+		return _('auto（第一条可调度线路）');
+
+	if (line === 'none')
+		return _('none（不打标，走主路由表）');
+
+	return line;
+}
+
 function orderedPolicies() {
 	var list = [];
 
@@ -170,18 +233,34 @@ return view.extend({
 	load: function() {
 		loadCSS();
 
-		return uci.load('smartwan');
+		return Promise.all([
+			uci.load('smartwan'),
+			safe(callDnsStatus(), null)
+		]);
 	},
 
 	handleSave: null,
 	handleSaveApply: null,
 	handleReset: null,
 
-	render: function() {
+	render: function(data) {
 		var self = this;
+
+		this.dns = (data && data[1]) || null;
 
 		this.summaryNode = E('div', {}, []);
 		this.updateSummary();
+
+		this.dnsNode = E('div', {}, []);
+		this.resolveBtn = E('button', {
+			'type': 'button',
+			'class': 'cbi-button cbi-button-apply',
+			'click': function(ev) {
+				return self.handleResolve(ev);
+			}
+		}, [ _('立即解析') ]);
+
+		this.updateDnsPanel();
 
 		this.select = E('select', { 'class': 'cbi-input-select' }, []);
 		this.textarea = E('textarea', {
@@ -220,10 +299,11 @@ return view.extend({
 			E('div', { 'class': 'cbi-map' }, [
 				E('h2', {}, [ _('域名分流') ]),
 				E('div', { 'class': 'cbi-map-descr' }, [
-					_('这里汇总所有策略上的目的域名（dst_domain），并按策略分组显示。域名分流依赖 dnsmasq 的 nftset 支持（需要安装 dnsmasq-full），否则域名规则只会被忽略。')
+					_('这里汇总所有策略上的目的域名（dst_domain），并按策略分组显示。域名集合既可以由 dnsmasq 的 nftset 填充（需要 dnsmasq-full），也可以由 smartwan 自建解析写入真实 IP，两者写的是同一个集合；当前状态见下方「自建解析状态」。')
 				]),
 				this.summaryNode
 			]),
+			this.renderDnsPanel(),
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, [ _('批量导入') ]),
 				E('div', { 'class': 'cbi-section-descr' }, [
@@ -245,6 +325,193 @@ return view.extend({
 				actions
 			])
 		]);
+	},
+
+	/* --------------------------------------------------------------- */
+	/* 自建解析状态                                                    */
+	/* --------------------------------------------------------------- */
+
+	renderDnsPanel: function() {
+		return E('div', { 'class': 'cbi-section' }, [
+			E('h3', {}, [ _('自建解析状态') ]),
+			E('div', { 'class': 'cbi-section-descr' }, [
+				_('smartwan 自己向上游 DNS 解析策略里的域名，把真实 IP 写进 nft 集合（d_<策略名>_v4 / d_<策略名>_v6），域名策略因此在代理之前就能命中真实 IP，不再依赖 dnsmasq 的 nftset。')
+			]),
+			this.dnsNode,
+			E('div', { 'class': 'sw-actions' }, [ this.resolveBtn ])
+		]);
+	},
+
+	dnsRow: function(label, value) {
+		return E('tr', { 'class': 'tr' }, [
+			E('td', { 'class': 'td sw-label' }, [ label ]),
+			E('td', { 'class': 'td' }, [ value ])
+		]);
+	},
+
+	updateDnsPanel: function() {
+		var st = this.dns;
+		var nodes = [];
+
+		if (!st) {
+			nodes.push(E('div', { 'class': 'alert-message warning' }, [
+				_('无法获取自建解析状态：smartwand 可能未运行，或 ubus 方法 dns_status 不可用。')
+			]));
+			replaceChildren(this.dnsNode, nodes);
+			return;
+		}
+
+		/* dns_mode=off 时后端不解析，集合只能靠 dnsmasq nftset；按钮仍然可点，
+		   dns_resolve 会返回 skipped + reason，页面上把原因显示出来 */
+		if (st.enabled !== true) {
+			nodes.push(E('div', { 'class': 'alert-message warning' }, [
+				_('未启用自建解析（dns_mode=off），域名集合由 dnsmasq nftset 填充')
+			]));
+		}
+
+		var detail = (st.detail != null) ? st.detail : {};
+		var servers = toArray(st.servers);
+
+		nodes.push(E('table', { 'class': 'table' }, [
+			this.dnsRow(_('解析模式'), modeText(st.mode)),
+			this.dnsRow(_('上游 DNS'), servers.length ? servers.join('、') : _('未配置')),
+			this.dnsRow(_('刷新周期'), String(toInt(st.refresh, 0)) + ' ' + _('秒')),
+			this.dnsRow(_('出口线路'), lineText(st.line)),
+			this.dnsRow(_('最近解析'), fmtTime(st.at)),
+			this.dnsRow(_('写入集合'),
+				String(toInt(st.sets, 0)) + ' ' + _('个集合') + ' · ' +
+				String(toInt(st.elements, 0)) + ' ' + _('个元素')),
+			this.dnsRow(_('域名'),
+				_('成功') + ' ' + String(toInt(st.ok_domains, 0)) + ' · ' +
+				_('失败') + ' ' + String(toInt(st.bad_domains, 0)) + ' · ' +
+				_('共') + ' ' + String(toInt(st.domains, 0))),
+			this.dnsRow(_('地址数'),
+				'v4 ' + String(toInt(st.v4_addrs, 0)) + ' · v6 ' + String(toInt(st.v6_addrs, 0)))
+		]));
+
+		var errors = toArray(st.errors);
+
+		if (errors.length) {
+			var errNodes = [ E('strong', {}, [ _('解析错误') ]) ];
+
+			for (var i = 0; i < errors.length; i++)
+				errNodes.push(E('div', {}, [ '· ' + String(errors[i]) ]));
+
+			nodes.push(E('div', { 'class': 'alert-message danger' }, errNodes));
+		}
+
+		var domains = (detail.domains != null) ? detail.domains : {};
+		var names = [];
+
+		for (var name in domains) {
+			if (Object.prototype.hasOwnProperty.call(domains, name))
+				names.push(name);
+		}
+
+		names.sort();
+
+		if (!names.length) {
+			nodes.push(E('div', { 'class': 'alert-message' }, [
+				_('还没有解析结果。点下面的「立即解析」立刻解析一次。')
+			]));
+		}
+		else {
+			var rows = [
+				E('tr', { 'class': 'tr' }, [
+					E('th', { 'class': 'th' }, [ _('域名') ]),
+					E('th', { 'class': 'th' }, [ _('策略') ]),
+					E('th', { 'class': 'th' }, [ _('v4 地址') ]),
+					E('th', { 'class': 'th' }, [ _('v6 地址') ]),
+					E('th', { 'class': 'th' }, [ _('上游') ]),
+					E('th', { 'class': 'th' }, [ _('状态') ]),
+					E('th', { 'class': 'th' }, [ _('解析时间') ])
+				])
+			];
+
+			for (var j = 0; j < names.length; j++) {
+				var key = names[j];
+				var info = (domains[key] != null) ? domains[key] : {};
+				var v4 = toArray(info.v4);
+				var v6 = toArray(info.v6);
+				var state = (info.ok === true)
+					? _('成功')
+					: _('失败') + ((info.error != null && String(info.error) !== '') ? '：' + String(info.error) : '');
+
+				rows.push(E('tr', { 'class': 'tr' }, [
+					E('td', { 'class': 'td' }, [ E('code', {}, [ key ]) ]),
+					E('td', { 'class': 'td' }, [
+						(info.policy != null && String(info.policy) !== '') ? String(info.policy) : '—'
+					]),
+					E('td', { 'class': 'td' }, [ v4.length ? v4.join(', ') : '—' ]),
+					E('td', { 'class': 'td' }, [ v6.length ? v6.join(', ') : '—' ]),
+					E('td', { 'class': 'td' }, [
+						(info.server != null && String(info.server) !== '') ? String(info.server) : '—'
+					]),
+					E('td', { 'class': 'td' }, [ state ]),
+					E('td', { 'class': 'td' }, [ fmtTime(info.at) ])
+				]));
+			}
+
+			nodes.push(E('table', { 'class': 'table' }, rows));
+		}
+
+		replaceChildren(this.dnsNode, nodes);
+	},
+
+	refreshDns: function() {
+		var self = this;
+
+		return safe(callDnsStatus(), null).then(function(res) {
+			if (res) {
+				self.dns = res;
+				self.updateDnsPanel();
+			}
+
+			return res;
+		});
+	},
+
+	setBusy: function(btn, busy, text) {
+		if (!btn)
+			return;
+
+		btn.disabled = !!busy;
+		btn.textContent = text;
+	},
+
+	/* 「立即解析」：强制重新解析一次，期间禁用按钮，结束后刷新面板并提示错误 */
+	handleResolve: function(ev) {
+		var self = this;
+
+		this.setBusy(this.resolveBtn, true, _('正在解析…'));
+
+		return Promise.resolve(callDnsResolve()).then(function(res) {
+			var errors = toArray(res && res.errors);
+
+			if (res && res.skipped === true) {
+				self.notify(_('本次没有解析：') + ((res.reason != null) ? String(res.reason) : _('未知原因')), 'warning');
+			}
+			else if (res && res.ok !== true) {
+				self.notify(_('解析失败，详情见下方错误列表'), 'danger');
+			}
+			else {
+				self.notify(_('已重新解析') + ' ' + String(toInt(res && res.domains, 0)) + ' ' +
+					_('个域名，写入') + ' ' + String(toInt(res && res.sets, 0)) + ' ' + _('个集合'), 'info');
+			}
+
+			for (var i = 0; i < errors.length; i++)
+				self.notify(_('解析错误：') + String(errors[i]), 'warning');
+
+			return self.refreshDns();
+		}).catch(function(err) {
+			self.notify(_('解析失败：') + errText(err), 'danger');
+
+			return self.refreshDns();
+		}).then(function() {
+			self.setBusy(self.resolveBtn, false, _('立即解析'));
+
+			return null;
+		});
 	},
 
 	/* --------------------------------------------------------------- */
