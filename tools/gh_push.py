@@ -46,7 +46,9 @@ SKIP_SUFFIX = (".pyc", ".pyo", ".ipk", ".apk", ".tar.gz", ".log")
 # 本地脚本：可能带令牌，或只是用完就删的临时文件
 SKIP_FILES = {"push.bat", "push_now.py", "run_push.bat", "push_new_token.bat",
               "watch_ci.py", "getlog.py", "getlog2.py", "g2.py", "push_fix.py",
-              "tag_release.py"}
+              "tag_release.py",
+              # 读取本机令牌再调用本脚本的发布包装器：绝不能进仓库
+              "_publish.py"}
 # 仓库推送前的最后一道闸：任何文件里出现 GitHub 令牌/常见密钥形态就整批拒绝。
 # 理由：GitHub 的 push protection 会在 **blob 上传**阶段就 422 拒绝整次推送
 # （提示 "Secret detected in content"），排错时很难看出是哪个文件，
@@ -137,8 +139,18 @@ def collect_files():
     """
     out = []
     leaked = []
+    # .gitignore 里不带通配符的条目一并尊重：本仓库工作区还放着与插件无关的产物
+    # （deliverables/ 下的浏览器缓存等），体积大且可能带隐私数据，不该进仓库。
+    ignore_dirs, ignore_files = read_gitignore()
     for dirpath, dirnames, filenames in os.walk(ROOT):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        rel_dir = os.path.relpath(dirpath, ROOT).replace("\\", "/")
+        if rel_dir == ".":
+            rel_dir = ""
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in SKIP_DIRS
+            and (rel_dir + "/" + d if rel_dir else d) not in ignore_dirs
+        )
         for name in sorted(filenames):
             if name.endswith(SKIP_SUFFIX):
                 continue
@@ -147,6 +159,8 @@ def collect_files():
             full = os.path.join(dirpath, name)
             rel = os.path.relpath(full, ROOT).replace("\\", "/")
             if rel.startswith(".git/"):
+                continue
+            if rel in ignore_files:
                 continue
             with open(full, "rb") as fh:
                 data = fh.read()
@@ -160,6 +174,39 @@ def collect_files():
         for rel in leaked:
             print("   - " + rel, file=sys.stderr)
     return out
+
+
+def read_gitignore():
+    """从 .gitignore 抽出可直接套用的排除项：(目录相对路径集合, 文件相对路径集合)。
+
+    只处理「写死路径」这一类（`foo/`、`tools/.syntax-tmp/`、`foo/bar.txt`）。
+    通配符规则（`*.pyc`、`data/*.nft`）的语义自己实现容易出错，交给 SKIP_SUFFIX 等
+    既有机制 —— 宁可少排除，也不能误判成目录前缀，否则会把 entire tools/ 之类
+    本来在仓库里的目录从推送树里去掉，等于在远端删文件。
+    """
+    dirs, files = set(), set()
+    try:
+        with open(os.path.join(ROOT, ".gitignore"), "r", encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return dirs, files
+
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("!"):
+            continue
+        if any(ch in line for ch in "*?["):
+            continue
+        is_dir = line.endswith("/")
+        line = line.strip("/")
+        if not line:
+            continue
+        if is_dir or "/" in raw.strip().rstrip("/"):
+            # 目录条目统一按「整条相对路径」记，不能只取第一段
+            (dirs if is_dir else files).add(line)
+        else:
+            files.add(line)
+    return dirs, files
 
 
 def is_text(data):
@@ -195,6 +242,28 @@ def build_tree(files):
     return tree
 
 
+def local_version():
+    """从 smartwan/Makefile 读 PKG_VERSION/PKG_RELEASE，拼成 `1.0.6-r1`。
+
+    插件自带的「在线更新」用这个值跟 GitHub tag（去掉前导 v）比较，所以两边必须一致，
+    否则装完之后会一直提示「有新版本」或永远提示已最新。
+    """
+    try:
+        with open(os.path.join(ROOT, "smartwan", "Makefile"), "r", encoding="utf-8") as f:
+            mk = f.read()
+    except OSError:
+        return ""
+
+    def pick(key):
+        m = re.search(r"^\s*%s\s*:?=\s*(\S+)" % key, mk, re.M)
+        return m.group(1) if m else ""
+
+    ver, rel = pick("PKG_VERSION"), pick("PKG_RELEASE")
+    if not ver:
+        return ""
+    return f"{ver}-r{rel}" if rel else ver
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True, help="owner/name，例如 octocat/smartwan")
@@ -205,6 +274,9 @@ def main():
                     help="不推送 .github/workflows/（fine-grained 令牌缺 Workflows: write 时用；"
                          "之后可在网页上补这个文件，或补权限后重推）")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--tag", default="",
+                    help="推送后顺带打这个标签（如 v1.0.6-r1），会触发 build.yml 的 release job；"
+                         "标签已存在则跳过，不会强推覆盖已发布的版本")
     args = ap.parse_args()
 
     if "/" not in args.repo:
@@ -215,6 +287,18 @@ def main():
     OWNER, NAME = owner, name
 
     files = collect_files()
+    if args.tag:
+        want = local_version()
+        if not want:
+            print("❌ 读不到 smartwan/Makefile 里的 PKG_VERSION，无法校验 --tag", file=sys.stderr)
+            return 2
+        if args.tag.lstrip("v") != want:
+            print(f"❌ --tag {args.tag} 与 Makefile 版本 {want} 不一致。\n"
+                  f"   插件「在线更新」用 Makefile 的 PKG_VERSION-rPKG_RELEASE 跟 tag 比较，"
+                  f"两边不一致会导致装完一直提示有新版本。\n"
+                  f"   请先改 Makefile 或换成 v{want}。", file=sys.stderr)
+            return 2
+        print(f"标签校验通过：{args.tag}（与 Makefile 版本 {want} 一致）")
     if args.skip_workflows:
         before = len(files)
         files = [(p, d) for p, d in files if not p.startswith(".github/workflows/")]
@@ -332,6 +416,25 @@ def main():
     print(f"\n✅ 推送完成：{repo.get('html_url')}/commits/{args.branch}")
     print(f"   Actions 会自动开跑：build-primary（x86_64/ipk 探针）→ build-rest（其余 5 组合）"
           f" / cidr-unit（C 工具 + 契约回归）/ smoke（QEMU）")
+
+    # 打标签才会触发 release job（build.yml 的 `on.push.tags: v*`）。
+    # 标签必须指向**刚推的提交**，所以放在分支更新之后。
+    if args.tag:
+        code, tagref = api(f"/repos/{owner}/{name}/git/ref/tags/{args.tag}", token)
+        if code == 200:
+            old = tagref.get("object", {}).get("sha", "")
+            print(f"⚠️ 标签 {args.tag} 已存在（指向 {old[:8]}），跳过创建；"
+                  f"要重新发布请换一个新版本号")
+        else:
+            code, res = api(f"/repos/{owner}/{name}/git/refs", token, "POST",
+                            {"ref": f"refs/tags/{args.tag}", "sha": commit_sha})
+            if code in (200, 201):
+                print(f"🏷️ 已打标签 {args.tag} → {commit_sha[:8]}，release job 会随之触发")
+            else:
+                print(f"❌ 打标签失败（HTTP {code}）：{res.get('message')}", file=sys.stderr)
+                print("   分支已推成功，可在网页上手动创建该标签来触发发布。", file=sys.stderr)
+                return 1
+
     return 0
 
 

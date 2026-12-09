@@ -34,10 +34,12 @@
 //     /usr/sbin/smartwan-geo --quiet；失败只记日志（脚本自己会在成功后 ubus geo_reload）。
 //   * status.json 按 design.md 6.5 原子写入（sw_write_json：tmp + rename）。
 //
-// 参数约定：ubus 方法里 switch / probe 需要 interface，notify 需要 action + interface，
-// 这些在 args 里声明；可选参数（status 的 interface、flush 的 interface、log 的 lines、
-// snapshot 的 reason、rollback 的 ts、geo_update 的 force）不写进 args，避免被当成必填项，
-// 方法内部自行从消息体里取（缺失即按默认值处理）。
+// 参数约定（真机实测 Kwrt 25.12 / ucode b885dd0f）：
+//   自发布对象的方法必须写成 { args, call }；且 **所有可能传入的字段名都必须出现在 args 里**。
+//   ucode 的 uc_ubus_object_call_args() 对未声明字段直接返回 UBUS_STATUS_INVALID_ARGUMENT（code 2），
+//   不会忽略。LuCI 经 HTTP /ubus 网关调用时会注入 ubus_rpc_session，若未声明则所有读写调用全部
+//   失败（"无效参数"），页面读不到状态、写无法保存。
+//   d_method_wrap() 会统一注入 ubus_rpc_session；这里只需声明各方法自己的可选参数。
 
 let D_FS = null;
 let D_UBUS = null;
@@ -1007,6 +1009,29 @@ function d_apply_inner(reason, opts) {
 	if (type(m.settings) == 'object') enabled = d_bool(m.settings.enabled);
 	if (!enabled) return d_teardown(reason, errors);
 
+	/* 硬门禁：没有 GEO 数据不允许启用插件。
+	   GEO 库是运营商识别 / 国内分流 / 策略命中集的基础，缺数据时下发出来的规则
+	   会把本该直连或走指定线路的流量全部导错，所以宁可不启用。 */
+	if (opts.skip_geo_gate != true) {
+		let gr = d_geo_ready();
+		if (gr.ready != true) {
+			let why = 'GEO 数据未就绪，已拒绝启用插件';
+			if (length(gr.missing) > 0)
+				why += '（缺少集合：' + join(', ', gr.missing) + '）';
+			else if (gr.has_manifest != true)
+				why += '（缺少 /usr/share/smartwan/data/sets.json，尚未下载过 GEO 数据）';
+			why += '。请到「GEO 库」页执行「立即更新」后再启用。';
+
+			d_log('warn', why);
+			errors[length(errors)] = why;
+
+			/* 保持数据面为“未下发”，避免用坏数据接管流量 */
+			let td = d_teardown(reason + ':geo-gate', errors);
+			td.ok = false;
+			return td;
+		}
+	}
+
 	// 1) 健康检测：建立/续用运行态（保留历史分数），并立刻刷新 dev/gw
 	try {
 		sw_health_start(m, swd_on_health_change);
@@ -1288,6 +1313,7 @@ function swd_method_status(req, msg) {
 		          ? { active: true, snapshot: D.watch.snapshot_id, pre_online: D.watch.pre_online }
 		          : { active: false },
 		last_txn: D.last_txn,
+		geo_ready: d_geo_ready(),
 		updated: d_now()
 	};
 
@@ -1553,15 +1579,377 @@ function swd_method_geo_reload(req, msg) {
 	d_log('notice', 'GEO 数据已更新' + ((last == null) ? '' : '（last_update=' + last + '）') +
 	                '，开始按新数据重下发');
 
+	/* 安装时因为没有 GEO 数据被临时停用的插件：数据到位后按原意图恢复启用。
+	   pending_enable 由 postinst 在「原来 enabled=1 但无数据，只能先置 0」时写 1。 */
+	let resumed = false;
+
+	if (d_geo_ready().ready == true) {
+		let pr = null;
+
+		try { pr = sw_run('uci -q get smartwan.settings.pending_enable', 10); } catch (e) { pr = null; }
+
+		let pend = (type(pr) == 'object' && type(pr.out) == 'string') ? trim(pr.out) : '';
+
+		if (pend == '1') {
+			sw__exec_quiet('uci -q set smartwan.settings.enabled=1 && ' +
+			               'uci -q delete smartwan.settings.pending_enable && ' +
+			               'uci -q commit smartwan', 15);
+			resumed = true;
+			d_log('notice', 'GEO 数据已就绪，按安装前的设置自动恢复启用插件');
+		}
+	}
+
 	let res = d_apply('geo-reload', { keep_override: true });
 
 	return {
 		ok: (res.ok == true),
 		last_update: last,
+		resumed: resumed,
 		errors: (type(res.errors) == 'array') ? res.errors : [],
 		rolled_back: (res.rolled_back == true),
 		generation: D.generation
 	};
+}
+
+/* ---- 运行依赖：检查 / 一键安装 ---- */
+
+const D_DEPS = [
+	/* 候选包名按固件实际命名排列：
+	   Kwrt/ImmortalWrt 用 nftables-json 提供 nft，纯 nftables 是它的 provides 名，
+	   只写 nftables 会出现「opkg 说已安装但二进制仍缺失」。 */
+	{ name: 'nftables',        kind: 'bin', cmd: 'nft',   pkgs: [ 'nftables-json', 'nftables' ] },
+	{ name: 'iproute2',        kind: 'bin', cmd: 'ip',    pkgs: [ 'iproute2', 'ip-full' ] },
+	{ name: 'ucode',           kind: 'bin', cmd: 'ucode', pkgs: [ 'ucode' ] },
+	{ name: 'ucode-mod-fs',    kind: 'mod', mod: 'fs',    pkgs: [ 'ucode-mod-fs' ] },
+	{ name: 'ucode-mod-uci',   kind: 'mod', mod: 'uci',   pkgs: [ 'ucode-mod-uci' ] },
+	{ name: 'ucode-mod-ubus',  kind: 'mod', mod: 'ubus',  pkgs: [ 'ucode-mod-ubus' ] },
+	{ name: 'ucode-mod-uloop', kind: 'mod', mod: 'uloop', pkgs: [ 'ucode-mod-uloop' ] },
+	{ name: 'ucode-mod-log',   kind: 'mod', mod: 'log',   pkgs: [ 'ucode-mod-log' ] },
+	/* wget 的实际包名在多数固件上是 wget-ssl / wget-nossl，裸 wget 只是 provides */
+	{ name: '下载工具',         kind: 'any', cmds: [ 'curl', 'wget' ],
+	  pkgs: [ 'curl', 'wget-ssl', 'wget-nossl', 'wget' ] }
+];
+
+function d_dep_ok(d) {
+	/* command -v 是 shell 内建，必须经 sh -c 才能被 timeout 包住 */
+	if (d.kind == 'bin')
+		return sw__exec_quiet('sh -c "command -v ' + d.cmd + '"', 5);
+
+	if (d.kind == 'mod')
+		return sw__exec_quiet('ucode -e \'require("' + d.mod + '")\'', 10);
+
+	if (d.kind == 'any') {
+		for (let i = 0; i < length(d.cmds); i++)
+			if (sw__exec_quiet('sh -c "command -v ' + d.cmds[i] + '"', 5))
+				return true;
+
+		return false;
+	}
+
+	return true;
+}
+
+/* 检查全部依赖，返回 { ok, deps, missing }，并落盘 /var/run/smartwan/deps.json */
+function d_deps_check() {
+	let deps = [];
+	let missing = [];
+
+	for (let i = 0; i < length(D_DEPS); i++) {
+		let d = D_DEPS[i];
+		let ok = false;
+
+		try { ok = d_dep_ok(d); } catch (e) { ok = false; }
+
+		deps[length(deps)] = {
+			name: d.name, kind: d.kind, ok: ok, pkgs: d.pkgs,
+			/* probe 让 smartwan-deps 装完能自己再验证一遍「能力」，
+			   而不是只看 opkg 的包状态（包在、二进制被删的情况真实存在） */
+			probe: d.cmd ?? d.mod ?? d.cmds ?? null
+		};
+
+		if (!ok)
+			missing[length(missing)] = {
+				name: d.name, kind: d.kind, pkgs: d.pkgs,
+				probe: d.cmd ?? d.mod ?? d.cmds ?? null
+			};
+	}
+
+	let out = {
+		ok: (length(missing) == 0),
+		deps: deps,
+		missing: missing,
+		checked_at: d_now(),
+		pkgmgr: sw__exec_quiet('sh -c "command -v apk"', 5) ? 'apk'
+		      : (sw__exec_quiet('sh -c "command -v opkg"', 5) ? 'opkg' : '')
+	};
+
+	if (D_FS != null) {
+		try { sw_write_json('/var/run/smartwan/deps.json', out); } catch (e) { }
+	}
+
+	return out;
+}
+
+function d_deps_install_state() {
+	if (D_FS == null) return null;
+
+	let txt = '';
+	try { txt = D_FS.readfile('/var/run/smartwan/deps-install.json'); } catch (e) { txt = ''; }
+
+	if (type(txt) != 'string' || length(txt) == 0)
+		return null;
+
+	let o = null;
+	try { o = json(txt); } catch (e) { o = null; }
+
+	return (type(o) == 'object') ? o : null;
+}
+
+function d_deps_spawn() {
+	let p = '/usr/sbin/smartwan-deps';
+	let ok = false;
+
+	if (D_FS != null) {
+		try { ok = (type(D_FS.stat(p)) == 'object'); } catch (e) { ok = false; }
+	}
+
+	if (!ok)
+		ok = sw__exec_quiet('test -x ' + p, 10);
+
+	if (!ok) {
+		d_log('warn', '依赖安装跳过：不存在可执行的 ' + p);
+		return false;
+	}
+
+	let h = null;
+	try { h = D_FS.popen('setsid ' + p + ' --install >/dev/null 2>&1 &', 'r'); } catch (e) { h = null; }
+
+	if (h == null) {
+		d_log('warn', '依赖安装启动失败：popen 失败');
+		return false;
+	}
+
+	try { h.read('all'); } catch (e) { }
+	try { h.close(); } catch (e) { }
+
+	d_log('notice', '已启动依赖一键安装（' + p + ' --install）');
+	return true;
+}
+
+/* ---- GEO 数据就绪判断：没有数据就不允许启用插件 ---- */
+
+function d_geo_ready() {
+	if (!D_MODS.geo)
+		return { ready: false, has_manifest: false, missing: [],
+		         errors: [ 'GEO 模块未载入（geo.uc）' ] };
+
+	let g = null;
+	try { g = sw_geo_status(); } catch (e) { g = null; }
+
+	if (type(g) != 'object')
+		return { ready: false, has_manifest: false, missing: [], errors: [ 'GEO 状态不可用' ] };
+
+	let missing = (type(g.missing) == 'array') ? g.missing : [];
+	let has_manifest = true;
+
+	if (D_FS != null) {
+		try { has_manifest = (type(D_FS.stat('/usr/share/smartwan/data/sets.json')) == 'object'); }
+		catch (e) { has_manifest = false; }
+	}
+
+	return {
+		ready: (has_manifest && length(missing) == 0),
+		has_manifest: has_manifest,
+		missing: missing,
+		enabled: d_bool(g.enabled),
+		last_update: (type(g.last_update) == 'string' && length(g.last_update) > 0)
+		             ? g.last_update : null,
+		errors: (type(g.errors) == 'array') ? g.errors : []
+	};
+}
+
+function swd_method_deps_status(req, msg) {
+	let r = d_deps_check();
+	let inst = d_deps_install_state();
+
+	return {
+		ok: (r.ok == true),
+		pkgmgr: r.pkgmgr,
+		deps: r.deps,
+		missing: r.missing,
+		installing: (type(inst) == 'object' && inst.busy == true),
+		install: inst
+	};
+}
+
+function swd_method_deps_install(req, msg) {
+	let r = d_deps_check();
+
+	if (r.ok == true)
+		return { ok: true, started: false, errors: [], note: '依赖已齐全，无需安装' };
+
+	if (length(r.pkgmgr) == 0)
+		return { ok: false, started: false,
+		         errors: [ '本机既没有 opkg 也没有 apk，无法自动安装依赖' ] };
+
+	let started = d_deps_spawn();
+
+	if (!started)
+		return { ok: false, started: false,
+		         errors: [ '依赖安装未能启动（smartwan-deps 缺失或 popen 失败）' ] };
+
+	return { ok: true, started: true, missing: r.missing };
+}
+
+/* ---- 插件版本 / 在线更新 ----
+ *
+ * 与 GEO 一样的异步模式：smartwan-update 脚本自己写 /var/run/smartwan/update.json，
+ * 这里只负责“拉起脚本”和“读状态文件”，不在 ubus 回调里同步等网络/opkg。
+ * 安装会覆盖 /usr/sbin/smartwand 并重启服务，所以脚本必须完全脱离守护进程。
+ */
+
+function d_update_script() {
+	return '/usr/sbin/smartwan-update';
+}
+
+function d_update_script_ok() {
+	if (D_FS == null) return false;
+
+	let p = d_update_script();
+	let ok = false;
+
+	try { ok = (type(D_FS.stat(p)) == 'object'); } catch (e) { ok = false; }
+
+	if (!ok) ok = sw__exec_quiet('test -x ' + p, 10);
+
+	return ok;
+}
+
+function d_update_state() {
+	if (D_FS == null) return null;
+
+	let txt = '';
+
+	try { txt = D_FS.readfile('/var/run/smartwan/update.json'); } catch (e) { txt = ''; }
+
+	if (type(txt) != 'string' || length(txt) == 0)
+		return null;
+
+	let o = null;
+	try { o = json(txt); } catch (e) { o = null; }
+
+	return (type(o) == 'object') ? o : null;
+}
+
+/* mode: 'check' | 'install' */
+function d_update_spawn(mode, why) {
+	if (!d_update_script_ok()) {
+		d_log('warn', '在线更新跳过：不存在可执行的 ' + d_update_script() + '（' + why + '）');
+		return false;
+	}
+
+	let arg = (mode == 'install') ? '--install' : '--check';
+
+	/* setsid + & 双重保证：安装会重启 smartwand，本进程必须脱离守护进程 */
+	let cmd = 'setsid ' + d_update_script() + ' ' + arg + ' >/dev/null 2>&1 &';
+
+	let p = null;
+	try { p = D_FS.popen(cmd, 'r'); } catch (e) { p = null; }
+
+	if (p == null) {
+		d_log('warn', '在线更新启动失败：popen 失败（' + why + '）');
+		return false;
+	}
+
+	try { p.read('all'); } catch (e) { }
+	try { p.close(); } catch (e) { }
+
+	d_log('notice', '已启动在线更新（' + arg + '，' + why + '）');
+	return true;
+}
+
+/* 版本号：优先读包安装的 VERSION 文件，兜底用包管理器 */
+function d_version() {
+	let v = '';
+
+	if (D_FS != null) {
+		try { v = sw__trim(D_FS.readfile('/usr/share/smartwan/VERSION') ?? ''); } catch (e) { v = ''; }
+	}
+
+	if (length(v) == 0) {
+		let r = null;
+		try { r = sw_run("opkg status smartwan 2>/dev/null | sed -n 's/^Version: //p'", 10); }
+		catch (e) { r = null; }
+
+		if (type(r) == 'object' && type(r.out) == 'string')
+			v = sw__trim(r.out);
+	}
+
+	return v;
+}
+
+function swd_method_version(req, msg) {
+	let st = d_update_state();
+
+	return {
+		version: d_version(),
+		ui_version: null,
+		running: true,
+		uptime: sw_mono() - D.t0,
+		generation: D.generation,
+		geo_ready: d_geo_ready(),
+		update: (type(st) == 'object') ? st : null
+	};
+}
+
+function swd_method_update_check(req, msg) {
+	let started = d_update_spawn('check', 'ubus update_check');
+
+	if (!started) {
+		return { ok: false, started: false,
+		         errors: [ '检查更新未能启动（smartwan-update 缺失或 popen 失败）' ] };
+	}
+
+	return { ok: true, started: true };
+}
+
+function swd_method_update_status(req, msg) {
+	let st = d_update_state();
+
+	return {
+		version: d_version(),
+		state: (type(st) == 'object') ? st : null
+	};
+}
+
+function swd_method_update_do(req, msg) {
+	/* 只允许在“已检查到新版本且资产齐全”的前提下安装，避免盲装 */
+	let st = d_update_state();
+
+	if (type(st) != 'object') {
+		return { ok: false, started: false,
+		         errors: [ '请先执行「检查更新」，再执行安装' ] };
+	}
+
+	if (st.available != true) {
+		return { ok: false, started: false,
+		         errors: [ '当前没有可用更新（latest=' + '' + (st.latest ?? '?') + '）' ] };
+	}
+
+	let a = st.assets;
+	if (type(a) != 'object' || a.smartwan == null || a.luci == null || a.sums == null) {
+		return { ok: false, started: false,
+		         errors: [ 'Release 缺少本机架构的包或 SHA256SUMS.txt，已拒绝安装' ] };
+	}
+
+	let started = d_update_spawn('install', 'ubus update_do');
+
+	if (!started) {
+		return { ok: false, started: false,
+		         errors: [ '安装未能启动（smartwan-update 缺失或 popen 失败）' ] };
+	}
+
+	return { ok: true, started: true };
 }
 
 /* ---- v2: 代理兼容审计 ---- */
@@ -1684,19 +2072,24 @@ function swd_method_diag(req, msg) {
 	return { text: text, updated: d_now() };
 }
 
-/* ubus.publish() 的方法表必须是「函数」：{ status: (req, msg) => { req.reply({...}) } }
-   —— 这是 ucode ubus 模块的契约（见官方手册 module-ubus.html 的 "Publishing an object"）。
-   而 rpcd 脚本用的是 { args: {...}, call: fn } 结构（由 rpcd-mod-ucode 解释）。
-   本守护进程是**自己 publish**，所以必须用函数；写成 rpcd 结构会导致
-   `ubus call smartwan status` 直接 METHOD_NOT_FOUND（LuCI 全部页面拿不到数据）。
-   处理器本身是 return 风格（不调用 req.reply），这里统一封装：捕获异常 -> 统一 reply。 */
+/* ubus.publish() 的方法表项必须是 { args: {...}, call: function(req, msg) {...} }。
+   真机实测（Kwrt 25.12 / ucode b885dd0f）：写成纯函数会得到
+   "Invalid argument: Method 'x' field 'call' is not a function value"。
+   处理器本身是 return 风格（不调用 req.reply），这里统一封装：捕获异常 -> 统一 reply。
+
+   关键：ucode 对自发布方法严格校验入参——任何没有在 args 里声明的字段都会让整个调用返回
+   UBUS_STATUS_INVALID_ARGUMENT（code 2）。LuCI 的 HTTP /ubus 网关（nginx ngx_http_ubus /
+   uhttpd）会自动注入 ubus_rpc_session，因此所有方法都必须声明这个字段，否则页面读写全挂。 */
 function d_method_wrap(fn, name, args) {
-	// 真机实测（Kwrt 25.12 / ucode 6.x）：ubus.publish() 的方法必须是
-	//   { args: {...}, call: function(req, msg) }
-	// 参数放在 req.args 里（msg 为 null），回包用 req.reply()。
-	// 写成「纯函数」会报 Invalid argument: Method 'x' field 'call' is not a function value。
+	// 统一注入网关会话字段，避免每个方法重复声明。
+	let policy = { ubus_rpc_session: 'string' };
+
+	if (type(args) == 'object' && args != null)
+		for (let k in args)
+			policy[k] = args[k];
+
 	return {
-		args: (type(args) == 'object' && args != null) ? args : {},
+		args: policy,
 		call: function(req, msg) {
 			let a = null;
 
@@ -1734,18 +2127,26 @@ function d_methods() {
 		interfaces: d_method_wrap(swd_method_interfaces, 'interfaces', {}),
 		reconfigure: d_method_wrap(swd_method_reconfigure, 'reconfigure', {}),
 		switch: d_method_wrap(swd_method_switch, 'switch', { interface: 'string' }),
-		flush: d_method_wrap(swd_method_flush, 'flush', {}),
+		flush: d_method_wrap(swd_method_flush, 'flush', { interface: 'string' }),
 		probe: d_method_wrap(swd_method_probe, 'probe', { interface: 'string' }),
 		notify: d_method_wrap(swd_method_notify, 'notify', { action: 'string', interface: 'string' }),
-		log: d_method_wrap(swd_method_log, 'log', {}),
+		log: d_method_wrap(swd_method_log, 'log', { lines: 0 }),
 		geo_status: d_method_wrap(swd_method_geo_status, 'geo_status', {}),
-		geo_update: d_method_wrap(swd_method_geo_update, 'geo_update', {}),
+		// 注意：args 的值必须是 ucode 原生类型（true/false→INT8，整数→INT32），
+		// 写字符串 'boolean'/'int' 会被当成 STRING 处理（见 ucode ubus.c 的 default 分支）。
+		geo_update: d_method_wrap(swd_method_geo_update, 'geo_update', { force: true }),
 		geo_reload: d_method_wrap(swd_method_geo_reload, 'geo_reload', {}),
 		audit: d_method_wrap(swd_method_audit, 'audit', {}),
 		snapshots: d_method_wrap(swd_method_snapshots, 'snapshots', {}),
-		snapshot: d_method_wrap(swd_method_snapshot, 'snapshot', {}),
-		rollback: d_method_wrap(swd_method_rollback, 'rollback', {}),
-		diag: d_method_wrap(swd_method_diag, 'diag', {})
+		snapshot: d_method_wrap(swd_method_snapshot, 'snapshot', { reason: 'string' }),
+		rollback: d_method_wrap(swd_method_rollback, 'rollback', { ts: 'string' }),
+		diag: d_method_wrap(swd_method_diag, 'diag', {}),
+		version: d_method_wrap(swd_method_version, 'version', {}),
+		update_check: d_method_wrap(swd_method_update_check, 'update_check', {}),
+		update_status: d_method_wrap(swd_method_update_status, 'update_status', {}),
+		update_do: d_method_wrap(swd_method_update_do, 'update_do', {}),
+		deps_status: d_method_wrap(swd_method_deps_status, 'deps_status', {}),
+		deps_install: d_method_wrap(swd_method_deps_install, 'deps_install', {})
 	};
 }
 

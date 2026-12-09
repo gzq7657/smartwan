@@ -37,7 +37,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=smartwan
-PKG_VERSION:=1.0.5
+PKG_VERSION:=1.0.6
 PKG_RELEASE:=1
 
 PKG_LICENSE:=GPL-2.0
@@ -133,6 +133,12 @@ define Package/smartwan/install
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/smartwan-probe $(1)/usr/sbin/smartwan-probe
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/smartwan-cidr $(1)/usr/sbin/smartwan-cidr
 	$(INSTALL_BIN) ./files/usr/sbin/smartwan-geo $(1)/usr/sbin/smartwan-geo
+	$(INSTALL_BIN) ./files/usr/sbin/smartwan-update $(1)/usr/sbin/smartwan-update
+	$(INSTALL_BIN) ./files/usr/sbin/smartwan-deps $(1)/usr/sbin/smartwan-deps
+
+	# ---- 版本号（ubus version / 快照 meta.json 读取，格式 1.0.6-r1）----
+	$(INSTALL_DIR) $(1)/usr/share/smartwan
+	echo "$(PKG_VERSION)-r$(PKG_RELEASE)" > $(1)/usr/share/smartwan/VERSION
 
 	# ---- ucode 模块：放在 /usr/share/smartwan/ 供阅读/诊断；运行时不逐个 include ----
 	# 真机实测 ucode 的 include() 不共享作用域，所以 /usr/sbin/smartwand 是
@@ -180,13 +186,41 @@ define Package/smartwan/postinst
 	/etc/init.d/rpcd restart 2>/dev/null || true
 	/etc/init.d/smartwan enable 2>/dev/null || true
 	/etc/init.d/smartwan restart 2>/dev/null || true
-	# 让新装/升级后的配置立即生效（服务已起来，ubus 可用）
-	ubus call smartwan reconfigure 2>/dev/null || true
-	# 首次/升级后拉一次 GEO 数据：后台跑，失败不影响安装（design-v2 第 7 节）
+
+	# ---- 装完立刻检查运行依赖（缺什么记日志，前端可一键安装）----
+	ubus call smartwan deps_status >/dev/null 2>&1 || true
+
+	# ---- 装完立刻检查 GEO：没有数据就不允许启用插件 ----
+	# 门禁在守护进程里（d_apply_inner 的 d_geo_ready），这里负责：
+	#   1) 把 enabled 先置 0，等 GEO 数据真正就绪后再由用户/前端打开；
+	#   2) 后台拉一次 GEO（首次安装常见路径）。
+	# 用户原有的 enabled=1 在升级时也会被暂时关掉 —— 这是刻意行为：
+	# 没有 GEO 数据启用插件会把流量导错，比暂时停用危险得多。
 	if [ -x /usr/sbin/smartwan-geo ]; then
-		( nohup /usr/sbin/smartwan-geo --quiet >/dev/null 2>&1 || true ) &
+		HAVE_GEO=0
+		if [ -f /usr/share/smartwan/data/sets.json ]; then
+			# 清单存在且至少一个集合文件有内容才算有数据
+			for f in /usr/share/smartwan/data/*.nft; do
+				[ -s "$$f" ] && HAVE_GEO=1 && break
+			done
+		fi
+		if [ "$$HAVE_GEO" = "1" ]; then
+			uci -q delete smartwan.settings.pending_enable || true
+			ubus call smartwan reconfigure 2>/dev/null || true
+		else
+			# 记住用户的启用意图：GEO 拉完后由 geo_reload 自动恢复启用
+			WAS_ON=$$(uci -q get smartwan.settings.enabled 2>/dev/null || echo 0)
+			if [ "$$WAS_ON" = "1" ]; then
+				uci -q set smartwan.settings.pending_enable=1 || true
+			fi
+			uci -q set smartwan.settings.enabled=0 || true
+			uci -q commit smartwan || true
+			( nohup /usr/sbin/smartwan-geo --quiet >/dev/null 2>&1 || true ) &
+			logger -t smartwan "no GEO data yet: plugin disabled (pending_enable=$$WAS_ON), GEO download started"
+		fi
 	fi
-	logger -t smartwan "smartwan installed, service restarted, geo update scheduled"
+
+	logger -t smartwan "smartwan installed, service restarted, deps/geo checked"
 }
 exit 0
 endef

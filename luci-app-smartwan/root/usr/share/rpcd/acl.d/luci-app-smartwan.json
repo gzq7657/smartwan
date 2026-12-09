@@ -19,7 +19,13 @@
 					"snapshots",
 					"snapshot",
 					"rollback",
-					"diag"
+					"diag",
+					"version",
+					"update_status",
+					"update_check",
+					"update_do",
+					"deps_status",
+					"deps_install"
 				],
 				"service": [
 					"list"
@@ -41,7 +47,10 @@
 					"geo_update",
 					"geo_reload",
 					"snapshot",
-					"rollback"
+					"rollback",
+					"update_check",
+					"update_do",
+					"deps_install"
 				],
 				"service": [
 					"restart"

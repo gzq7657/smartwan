@@ -1,0 +1,276 @@
+#!/usr/bin/ucode
+/*
+ * smartwan-deps — 插件运行依赖的检查与一键安装
+ *
+ * 用法：
+ *   smartwan-deps --install   读取 /var/run/smartwan/deps.json 里守护进程算出的
+ *                             缺失列表，更新软件源并逐个安装，过程写 deps-install.json
+ *   smartwan-deps --list      只打印依赖清单（调试用）
+ *
+ * 分工：
+ *   * 「检查」由守护进程做（纯本地命令，快，见 daemon.uc 的 d_deps_check），
+ *     结果写 /var/run/smartwan/deps.json；
+ *   * 「安装」必须联网且可能很慢，所以放在这个脚本里后台跑，由 ubus 异步拉起。
+ *
+ * 一键安装只安装缺失项；每个依赖可以有多个候选包名（不同固件 feed 里
+ * iproute2 / ip-full 之类命名不一致），按顺序尝试，第一个装成功就算过。
+ */
+
+'use strict';
+
+let fs = require('fs');
+
+const STATE_DIR = '/var/run/smartwan';
+const DEPS_FILE = STATE_DIR + '/deps.json';
+const INST_FILE = STATE_DIR + '/deps-install.json';
+
+function sh(cmd) {
+	let p = null;
+	let out = '';
+
+	try { p = fs.popen(cmd + ' 2>&1', 'r'); } catch (e) { return { code: -1, out: '' }; }
+
+	try { out = p.read('all') ?? ''; } catch (e) { out = ''; }
+
+	let rc = -1;
+	try { rc = p.close(); } catch (e) { rc = -1; }
+
+	return { code: (rc == null) ? -1 : int(rc), out: (type(out) == 'string') ? out : '' };
+}
+
+function now_iso() {
+	let d = gmtime(time());
+
+	if (d == null)
+		return '';
+
+	return sprintf('%04d-%02d-%02dT%02d:%02d:%02dZ',
+		d.year, d.mon, d.mday, d.hour, d.min, d.sec);
+}
+
+function read_json(path) {
+	let txt = '';
+
+	try { txt = fs.readfile(path) ?? ''; } catch (e) { txt = ''; }
+
+	if (length(txt) == 0)
+		return null;
+
+	let o = null;
+	try { o = json(txt); } catch (e) { o = null; }
+
+	return (type(o) == 'object') ? o : null;
+}
+
+function write_json(path, obj) {
+	try { fs.mkdir(STATE_DIR); } catch (e) { }
+
+	obj.at = now_iso();
+	obj.ts = time();
+
+	try { fs.writefile(path, sprintf('%J\n', obj)); } catch (e) { }
+}
+
+function pkgmgr() {
+	if (sh('command -v apk').code == 0)
+		return 'apk';
+
+	if (sh('command -v opkg').code == 0)
+		return 'opkg';
+
+	return '';
+}
+
+function pkg_installed(mgr, name) {
+	if (mgr == 'apk')
+		return (sh("apk info -e '" + name + "'").code == 0);
+
+	return (sh("opkg status '" + name + "' 2>/dev/null | grep -q 'Status:.*installed'").code == 0);
+}
+
+/* 依赖「能力」是否真的可用。
+   关键：不能只看 opkg 的包状态 —— 包标记 installed 但二进制/模块被删的情况真实存在，
+   这时 opkg install 会直接说「已安装」然后什么都不做。
+   宁可 fail-closed：探测信息不全时判「不可用」，由调用方继续尝试安装或报失败，
+   绝不能因为读不懂就假装成功。 */
+function dep_works(d) {
+	if (type(d) != 'object')
+		return false;
+
+	let probe = d.probe;
+	let kind = d.kind;
+
+	if (kind == 'bin' || kind == 'mod') {
+		if (type(probe) != 'string' || length(probe) == 0)
+			return false;
+
+		if (kind == 'bin')
+			return (sh("command -v '" + probe + "' >/dev/null 2>&1").code == 0);
+
+		return (sh("ucode -e 'require(\"" + probe + "\")' >/dev/null 2>&1").code == 0);
+	}
+
+	if (kind == 'any') {
+		if (type(probe) != 'array' || length(probe) == 0)
+			return false;
+
+		for (let i = 0; i < length(probe); i++)
+			if (type(probe[i]) == 'string' &&
+			    sh("command -v '" + probe[i] + "' >/dev/null 2>&1").code == 0)
+				return true;
+
+		return false;
+	}
+
+	return false;
+}
+
+function has_downloader() {
+	let l = [ 'curl', 'wget', 'uclient-fetch' ];
+
+	for (let i = 0; i < length(l); i++)
+		if (sh("command -v '" + l[i] + "' >/dev/null 2>&1").code == 0)
+			return true;
+
+	return false;
+}
+
+function install_one(mgr, d) {
+	/* d: { name, kind, pkgs, probe }，按候选包名依次尝试 */
+	let names = (type(d.pkgs) == 'array') ? d.pkgs : [];
+
+	if (length(names) == 0)
+		return { ok: false, name: d.name ?? '?', log: '没有候选包名' };
+
+	/* 自举死锁：opkg/apk 自己要用下载器拉包，本机一个下载器都没有时装不回来。
+	   这时必须明确告诉用户手动处理，而不是反复失败。 */
+	if (!has_downloader()) {
+		return { ok: false, name: d.name ?? '?',
+		         log: '本机没有任何下载工具（curl / wget / uclient-fetch），' +
+		              '包管理器无法联网拉包，请先手动安装 curl 或 wget-ssl 后重试' };
+	}
+
+	for (let i = 0; i < length(names); i++) {
+		let n = names[i];
+		let pre = pkg_installed(mgr, n);
+		let r = null;
+
+		if (mgr == 'apk')
+			r = sh(pre ? ("apk fix '" + n + "'") : ("apk add --allow-untrusted '" + n + "'"));
+		else
+			r = sh(pre ? ("opkg install --force-reinstall '" + n + "'")
+			          : ("opkg install '" + n + "'"));
+
+		/* 判据是「能力可用」，不是 rc 也不是包状态 */
+		if (dep_works(d))
+			return { ok: true, name: n, log: '' };
+
+		/* 装完还不可用：再试一次强制重装（覆盖「包在但文件被删」） */
+		if (r.code == 0) {
+			if (mgr == 'apk')
+				sh("apk fix '" + n + "'");
+			else
+				sh("opkg install --force-reinstall '" + n + "'");
+
+			if (dep_works(d))
+				return { ok: true, name: n, log: '' };
+		}
+	}
+
+	return { ok: false, name: d.name ?? '?',
+	         log: '候选包都装不上或装完仍不可用：' + join(', ', names) };
+}
+
+function do_install() {
+	let deps = read_json(DEPS_FILE);
+
+	let st = {
+		busy: true,
+		phase: 'updating',
+		started_at: now_iso(),
+		done: [],
+		failed: [],
+		error: null
+	};
+
+	write_json(INST_FILE, st);
+
+	if (deps == null) {
+		st.busy = false;
+		st.phase = 'failed';
+		st.error = '缺少依赖清单 deps.json，请先刷新依赖状态';
+		write_json(INST_FILE, st);
+		return 2;
+	}
+
+	let mgr = pkgmgr();
+
+	if (length(mgr) == 0) {
+		st.busy = false;
+		st.phase = 'failed';
+		st.error = '本机既没有 opkg 也没有 apk，无法安装依赖';
+		write_json(INST_FILE, st);
+		return 2;
+	}
+
+	let missing = (type(deps.missing) == 'array') ? deps.missing : [];
+
+	if (length(missing) == 0) {
+		st.busy = false;
+		st.phase = 'done';
+		write_json(INST_FILE, st);
+		return 0;
+	}
+
+	/* 先更新软件源；失败不致命（可能已有本地缓存），继续尝试安装 */
+	sh((mgr == 'apk') ? 'apk update' : 'opkg update');
+
+	st.phase = 'installing';
+	write_json(INST_FILE, st);
+
+	for (let i = 0; i < length(missing); i++) {
+		let d = missing[i];
+
+		if (type(d) != 'object')
+			continue;
+
+		if (type(d.pkgs) != 'array' || length(d.pkgs) == 0)
+			continue;
+
+		let r = install_one(mgr, d);
+
+		if (r.ok)
+			st.done[length(st.done)] = r.name;
+		else
+			st.failed[length(st.failed)] = { name: d.name ?? '?', log: r.log };
+
+		write_json(INST_FILE, st);
+	}
+
+	/* 收尾再核一遍能力：即使 install_one 说成功，也以这里的结果为准 */
+	let still = [];
+
+	for (let i = 0; i < length(missing); i++)
+		if (type(missing[i]) == 'object' && !dep_works(missing[i]))
+			still[length(still)] = missing[i].name ?? '?';
+
+	st.busy = false;
+	st.phase = (length(still) == 0) ? 'done' : 'partial';
+	st.still_missing = still;
+	st.finished_at = now_iso();
+
+	write_json(INST_FILE, st);
+
+	return (length(still) == 0) ? 0 : 2;
+}
+
+let argv = ARGV ?? [];
+
+for (let i = 0; i < length(argv); i++) {
+	if (argv[i] == '--install' || argv[i] == 'install')
+		exit(do_install());
+}
+
+let d = read_json(DEPS_FILE);
+print(sprintf('%J\n', d ?? {}));
+exit(0);

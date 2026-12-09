@@ -96,7 +96,9 @@ class TestUbusContract(unittest.TestCase):
 
     DOCUMENTED = ["status", "interfaces", "reconfigure", "switch", "flush", "probe",
                   "notify", "log", "geo_status", "geo_update", "geo_reload", "audit",
-                  "snapshots", "snapshot", "rollback", "diag"]
+                  "snapshots", "snapshot", "rollback", "diag",
+                  "version", "update_check", "update_status", "update_do",
+                  "deps_status", "deps_install"]
 
     def _daemon_methods(self):
         text = read(os.path.join(SBIN, "smartwand"))
@@ -132,22 +134,33 @@ class TestUbusContract(unittest.TestCase):
             return
         self.assertEqual(sorted(used - acl), [], "ACL 未授权 LuCI 使用的方法")
 
-    def test_publish_methods_are_functions(self):
-        """ubus.publish() 的方法表必须是函数；rpcd 的 { args, call } 结构在这里非法。
+    def test_publish_methods_use_args_call_and_declare_gateway_fields(self):
+        """ucode 自发布对象必须用 { args, call }，且所有入参字段都必须在 args 里声明。
 
-        这条曾被写错：整张表用 {args:{}, call:fn} 形式，真机上 `ubus call smartwan status`
-        会直接 METHOD_NOT_FOUND，LuCI 全部页面拿不到数据。
+        真机实测（Kwrt 25.12 / ucode b885dd0f）：
+          - 写成纯函数会得到 "Method 'x' field 'call' is not a function value"；
+          - uc_ubus_object_call_args() 对未声明字段直接返回 UBUS_STATUS_INVALID_ARGUMENT(2)，
+            LuCI 经 HTTP /ubus 网关调用时注入 ubus_rpc_session，
+            未声明则 status/reconfigure/geo_update 等所有方法全部失败（"无效参数"）。
         """
         text = read(os.path.join(SBIN, "smartwand"))
         start = text.index("d_methods = function()")
         body = text[start:text.index("\n}", start)]
-        self.assertNotIn("call:", body, "publish 的方法表不能出现 rpcd 风格的 call: 字段")
-        self.assertIn("d_method_wrap(", body, "方法表应通过 d_method_wrap 包装成 (req, msg) 函数")
+        self.assertIn("d_method_wrap(", body, "方法表应通过 d_method_wrap 包装")
         self.assertIn("req.reply(", text, "包装函数必须调用 req.reply() 才能真正回包")
+        # d_method_wrap 必须统一注入 ubus_rpc_session（网关会话字段）
+        wrap_start = text.index("d_method_wrap = function(")
+        wrap_body = text[wrap_start:text.index("\n}", wrap_start)]
+        self.assertIn("ubus_rpc_session", wrap_body,
+                      "d_method_wrap 必须声明 ubus_rpc_session，否则 LuCI 全部 RPC 返回 code 2")
         # 方法表里的条目数与文档方法数一致（防止漏包装）
         entries = re.findall(r"^\s{2}([a-z][a-z0-9_]*)\s*:\s*d_method_wrap\(", body, re.M)
         self.assertGreaterEqual(len(entries), len(self.DOCUMENTED),
                                 f"方法表只包装了 {len(entries)} 个方法，少于文档的 {len(self.DOCUMENTED)} 个")
+        # 关键可选参数必须声明，否则 LuCI 传参时触发 code 2
+        for field in ("force", "lines", "interface", "reason", "ts"):
+            self.assertIn(field + ":", text[text.index("d_methods = function()"):],
+                          f"方法表未声明可选参数 {field}，LuCI 传入时会触发 code 2")
 
 
 # --------------------------------------------------------------------------- 3
@@ -269,7 +282,8 @@ class TestSafetyBoundaries(unittest.TestCase):
                          "hotplug 脚本必须用 INSTALL_BIN（0644 不会被 hotplug-call 执行）")
 
     def test_sbin_scripts_installed_executable(self):
-        for name in ["smartwand", "smartwan", "smartwan-geo"]:
+        for name in ["smartwand", "smartwan", "smartwan-geo", "smartwan-update",
+                     "smartwan-deps"]:
             self.assertRegex(self.mk, r"INSTALL_BIN\)\s+\./files/usr/sbin/%s" % re.escape(name),
                              f"{name} 必须用 INSTALL_BIN")
 
@@ -309,6 +323,165 @@ class TestConfigDefaults(unittest.TestCase):
         self.assertEqual(self._get("cn_target"), "main")
         self.assertIsNotNone(re.search(r"^\s*list\s+source\s+'cn:cidr:", self.cfg, re.M),
                              "缺少 GEO 默认数据源")
+
+    def test_geo_read_sources_uses_uci_get_not_show(self):
+        """新版 uci show 把 list 多值拼成一行带引号，必须用 uci get + tr 拆行。
+
+        否则所有数据源被拼成一条 URL，GEO 永远下载失败。
+        """
+        geo = read(os.path.join(SBIN, "smartwan-geo"))
+        body = strip_comments(geo)
+        self.assertIn("uci -q get smartwan.geo.source", body,
+                      "read_sources 必须用 uci get 读取 source（uci show 的引号格式会拼坏 URL）")
+        self.assertRegex(body, r"tr\s+' \\t'\s+'\\n\\n'",
+                         "必须按空白把多值拆成一行一个数据源")
+        self.assertNotIn("sed -n 's/^smartwan\\.geo\\.source=//p'", body,
+                         "不应再用 sed 解析 uci show 的 source 行")
+
+
+# --------------------------------------------------------------------------- 6b
+class TestSubstringHelper(unittest.TestCase):
+    """sw__index_of 必须支持多字符 needle。
+
+    早期实现只比较单个字符，于是 `sw__index_of(line, "fwmark ")` 恒为 -1，
+    导致 txn 的 ip rule 校验一直误判「规则不存在」并触发回滚、
+    快照校验一直误判「smartwan.uci 没有 config 段」而拒绝恢复。
+    """
+
+    def test_index_of_handles_multichar_needles(self):
+        src = read(os.path.join(CORE, "common.uc"))
+        m = re.search(r"function sw__index_of\(.*?\n\}", src, re.S)
+        self.assertIsNotNone(m, "common.uc 里找不到 sw__index_of")
+
+        body = strip_comments(m.group(0))
+
+        # 关键：必须按完整 needle 长度比较，而不是固定 substr(..., 1)
+        self.assertIn("length(n)", body,
+                      "sw__index_of 没有使用 needle 长度，说明只支持单字符")
+        self.assertRegex(body, r"substr\(\s*h\s*,\s*i\s*,\s*nl\s*\)",
+                         "sw__index_of 必须用 substr(h, i, nl) 做多字符比较")
+        self.assertNotRegex(body, r"substr\([^)]*,\s*i\s*,\s*1\s*\)\s*==\s*c\b",
+                            "sw__index_of 退化成单字符比较了")
+
+    def test_multichar_index_of_callers_are_supported(self):
+        # 上面那类调用点存在于多个模块，这里固定住它们，避免有人把 helper 改回单字符
+        callers = []
+        for name in ("txn.uc", "snapshot.uc", "route.uc", "proxy.uc", "diag.uc"):
+            p = os.path.join(CORE, name)
+            if not os.path.exists(p):
+                continue
+            code = strip_comments(read(p))
+            for m in re.finditer(r'''sw__index_of\([^,]+,\s*"([^"]{2,})"\s*\)''', code):
+                callers.append((name, m.group(1)))
+
+        self.assertTrue(callers, "没有找到任何多字符 sw__index_of 调用点，测试可能失效")
+
+
+class TestGeoGate(unittest.TestCase):
+    """没有 GEO 数据不允许启用插件；并要记住用户原有的启用意图。"""
+
+    def test_apply_checks_geo_ready_before_enabling(self):
+        code = strip_comments(read(os.path.join(CORE, "daemon.uc")))
+        # 必须在 enabled 判定之后、真正下发之前调用 d_geo_ready()
+        m = re.search(r"if\s*\(!enabled\)\s*return\s+d_teardown", code)
+        self.assertIsNotNone(m, "找不到「未启用则 teardown」的分支")
+        tail = code[m.end():m.end() + 1200]
+        self.assertIn("d_geo_ready()", tail,
+                      "启用分支必须先用 d_geo_ready() 做门禁")
+
+    def test_geo_ready_requires_manifest_and_sets(self):
+        code = strip_comments(read(os.path.join(CORE, "daemon.uc")))
+        m = re.search(r"function d_geo_ready\(\).*?\n\}", code, re.S)
+        self.assertIsNotNone(m, "daemon.uc 里找不到 d_geo_ready")
+        body = m.group(0)
+        self.assertIn("sets.json", body, "d_geo_ready 必须检查 GEO 清单 sets.json")
+        self.assertIn("missing", body, "d_geo_ready 必须检查缺失集合")
+
+    def test_postinst_holds_intent_and_disables_without_geo(self):
+        mk = read(os.path.join(ROOT, "smartwan", "Makefile"))
+        post = re.search(r"define Package/smartwan/postinst(.*?)endef", mk, re.S)
+        self.assertIsNotNone(post, "找不到 smartwan postinst")
+        body = post.group(1)
+
+        self.assertIn("pending_enable", body,
+                      "postinst 必须记录用户原有启用意图（pending_enable）")
+        self.assertIn("smartwan.settings.enabled=0", body,
+                      "postinst 在没有 GEO 数据时必须把 enabled 置 0")
+        self.assertIn("smartwan-geo", body, "postinst 必须触发 GEO 拉取")
+
+    def test_geo_reload_resumes_pending_enable(self):
+        code = strip_comments(read(os.path.join(CORE, "daemon.uc")))
+        m = re.search(r"function swd_method_geo_reload\(.*?\n\}", code, re.S)
+        self.assertIsNotNone(m, "找不到 swd_method_geo_reload")
+        self.assertIn("pending_enable", m.group(0),
+                      "GEO 数据就绪后应恢复 pending_enable 记录的启用意图")
+
+    def test_smoke_seeds_geo_fixture(self):
+        # 门禁让「没有 GEO 数据」时不下发规则；CI guest 不联网，若不播种样本，
+        # 冒烟的 nft 表 / ip rule 检查会合理地失败，发布被卡住。
+        smoke = read(os.path.join(ROOT, "scripts", "smoke.sh"))
+        self.assertIn("prepare_geo_data", smoke, "smoke.sh 必须在数据面检查前准备 GEO 数据")
+        self.assertRegex(smoke, r"prepare_geo_data\s*\|\|\s*true\s*\ncheck_nft_table",
+                         "prepare_geo_data 必须排在 check_nft_table 之前")
+        # v6 集合塞 IPv4 前缀会让 nft 预检失败，必须按 family 分开播种
+        self.assertIn("::1/128", smoke, "播种 v6 集合必须用 IPv6 前缀")
+        self.assertIn("127.0.0.0/8", smoke, "播种 v4 集合必须用 IPv4 前缀")
+
+
+class TestDependencyInstall(unittest.TestCase):
+    """依赖检查/一键安装：缺失项必须带 kind+probe，装完必须按「能力」复核。"""
+
+    def test_missing_entries_carry_probe(self):
+        # deps.json 的 missing[] 只写 name/pkgs 的话，smartwan-deps 的 dep_works() 读不到
+        # kind/probe，会误判「装好了」。真机上就是这样把失败报成成功的。
+        code = strip_comments(read(os.path.join(CORE, "daemon.uc")))
+        m = re.search(r"missing\[length\(missing\)\]\s*=\s*\{(.{0,400}?)\}", code, re.S)
+        self.assertIsNotNone(m, "daemon.uc 里找不到 missing[] 的赋值")
+        seg = m.group(1)
+        self.assertIn("probe", seg, "missing[] 条目必须带 probe")
+        self.assertIn("kind", seg, "missing[] 条目必须带 kind")
+
+    def test_deps_script_is_fail_closed(self):
+        src = read(os.path.join(SBIN, "smartwan-deps"))
+        m = re.search(r"function dep_works\(d\)\s*\{(.*?)\n\}", src, re.S)
+        self.assertIsNotNone(m, "smartwan-deps 里找不到 dep_works")
+        body = strip_comments(m.group(1))
+
+        # 未知类型必须判「不可用」，不能兜底成 true
+        self.assertRegex(body, r"return false;\s*$",
+                         "dep_works 末尾必须 fail-closed（return false）")
+        self.assertIn("command -v", body, "bin 类型必须用 command -v 验能力")
+        self.assertIn("require(", body, "mod 类型必须用 ucode require 验能力")
+
+    def test_deps_script_verifies_after_install(self):
+        src = read(os.path.join(SBIN, "smartwan-deps"))
+        self.assertIn("still_missing", src, "装完必须再核一遍并记录 still_missing")
+        self.assertIn("--force-reinstall", src,
+                      "包在但文件缺失时必须能强制重装")
+        self.assertRegex(src, r"dep_works\(missing\[i\]\)",
+                         "收尾复核必须用 dep_works 而不是包状态")
+
+
+class TestLuCICleanApply(unittest.TestCase):
+    """保存页面在「无 UCI 变更」时不能直接 uci.apply()，否则 rpcd 返回 code 5。"""
+
+    def test_all_view_files_guard_apply_with_changes(self):
+        # rpcd 的 uci.apply 在没有待提交变更时返回 UBUS_STATUS_NO_DATA(5)，
+        # 直接调用会被 LuCI 的 reject:true 抛成「保存或应用失败：... code 5」。
+        bad = []
+        for name in os.listdir(LUCI_VIEW):
+            if not name.endswith(".js"):
+                continue
+            p = os.path.join(LUCI_VIEW, name)
+            code = strip_comments(read(p))
+            if "uci.apply()" not in code:
+                continue
+            # 允许两种写法：uci.apply 被 safeApply 包裹，或前面已有 uci.changes 判断
+            if "safeApply()" in code or "uci.changes()" in code:
+                continue
+            bad.append(name)
+        self.assertEqual(bad, [],
+                         "这些页面直接调用 uci.apply() 且无 code5 防护：%s" % ", ".join(bad))
 
 
 # --------------------------------------------------------------------------- 7

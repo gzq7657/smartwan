@@ -5,6 +5,29 @@
 'require rpc';
 'require ui';
 
+
+/*
+ * rpcd 的 uci.apply() 在「没有待提交变更」时返回 ubus code 5 (NO_DATA)，
+ * 而 LuCI 的 uci.apply() 用 reject:true，会把它抛成「保存或应用失败：... code 5」。
+ * 常见触发：点「保存并应用」但值没变、或 map.save() 未产生 diff。
+ * 先查 uci.changes()，干净就跳过 apply，避免误报。
+ */
+function safeApply() {
+	return uci.changes().then(function(changes) {
+		var clean = true;
+
+		for (var cfg in changes) {
+			if (changes[cfg] && changes[cfg].length) {
+				clean = false;
+				break;
+			}
+		}
+
+		return clean ? true : uci.apply();
+	});
+}
+
+
 /*
  * smartwan 线路页：编辑 uci /etc/config/smartwan 中的 config interface 段
  *
@@ -237,6 +260,12 @@ return view.extend({
 				'placeholder': 'wan3',
 				'maxlength': '15'
 			});
+			var netInput = E('input', {
+				'type': 'text',
+				'class': 'cbi-input-text',
+				'placeholder': 'wan3',
+				'maxlength': '15'
+			});
 			var errorNode = E('div', { 'class': 'alert-message warning', 'style': 'display:none' }, []);
 
 			function showError(msg) {
@@ -246,6 +275,7 @@ return view.extend({
 
 			function doAdd(ev2) {
 				var name = String(input.value || '').replace(/^\s+|\s+$/g, '');
+				var network = String(netInput.value || '').replace(/^\s+|\s+$/g, '');
 
 				if (!/^[A-Za-z0-9_]{1,15}$/.test(name)) {
 					showError(_('线路名只能包含字母、数字和下划线，长度 1-15'));
@@ -257,26 +287,31 @@ return view.extend({
 					return;
 				}
 
+				/* 未填网络接口时默认与线路名一致，避免新线路因 network 为空而永远拿不到 IP / 运营商 */
+				if (!network)
+					network = name;
+
 				uci.add('smartwan', 'interface', name);
 				uci.set('smartwan', name, 'enabled', '1');
+				uci.set('smartwan', name, 'network', network);
 
 				ui.hideModal();
 
-				try {
-					if (typeof(grid.renderMoreOptionsModal) == 'function') {
-						grid.renderMoreOptionsModal(name);
-						return;
-					}
-				}
-				catch (e) { }
-
-				return grid.map.save(null, true);
+				return self.refreshStatus();
 			}
 
 			ui.showModal(_('添加线路'), [
 				E('p', {}, [ _('输入线路逻辑名，例如 wan3。它应当与网络接口名一致，便于阅读。') ]),
 				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title' }, [ _('线路名') ]),
 					E('div', { 'class': 'cbi-value-field' }, [ input ])
+				]),
+				E('div', { 'class': 'cbi-value' }, [
+					E('label', { 'class': 'cbi-value-title' }, [ _('网络接口') ]),
+					E('div', { 'class': 'cbi-value-field' }, [ netInput ])
+				]),
+				E('p', { 'class': 'cbi-value-description' }, [
+					_('对应 /etc/config/network 中的接口名；留空则与线路名相同。添加后点击「保存并应用」下发。')
 				]),
 				errorNode,
 				E('div', { 'class': 'right' }, [
@@ -733,6 +768,19 @@ return view.extend({
 		catch (e) { }
 	},
 
+	/* 重新拉取 ubus status 并重绘只读列（运营商 / 公网 IP）。
+	   新增线路或保存应用后，运行态快照在守护进程里已经更新，但浏览器仍持有页面加载时的旧快照，
+	   必须主动刷新，否则新线路一直显示「未识别 / —」。 */
+	refreshStatus: function() {
+		var self = this;
+
+		return safe(callStatus(), null).then(function(res) {
+			self.state = res;
+			self.refreshGrid();
+			return res;
+		});
+	},
+
 	/* --------------------------------------------------------------- */
 	/* 保存 / 应用 / 重置                                                */
 	/* --------------------------------------------------------------- */
@@ -765,7 +813,7 @@ return view.extend({
 		return this.map.save().then(function() {
 			return uci.save();
 		}).then(function() {
-			return uci.apply();
+			return safeApply();
 		}).then(function() {
 			return callReconfigure().then(function() {
 				return true;
@@ -776,6 +824,9 @@ return view.extend({
 		}).then(function(ok) {
 			if (ok)
 				self.notify(_('线路配置已保存并重新下发'), 'info');
+
+			/* 下发后刷新运行态，让运营商 / 公网 IP 列立即显示新线路的探测结果 */
+			return self.refreshStatus();
 		}).catch(function(err) {
 			self.notify(_('保存或应用失败：') + errText(err), 'danger');
 		});

@@ -582,7 +582,8 @@ return view.extend({
 			ui.hideModal();
 			self.setBusy(self.preRollbackBtn, true, _('正在回滚…'));
 
-			return Promise.resolve(callRollback(isNaN(num) ? ts : num)).then(function(res) {
+			// ubus 方法只接受字符串类型的时间戳；数值必须转成字符串，否则严格类型校验返回 code 2。
+			return Promise.resolve(callRollback(String(ts))).then(function(res) {
 				if (res && res.ok === false)
 					self.notify(_('回滚失败'), 'danger');
 				else

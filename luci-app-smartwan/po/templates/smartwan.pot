@@ -1923,3 +1923,218 @@ msgstr ""
 msgid "内置分流策略由「分流模板」页管理，优先级固定，不能在这里排序。"
 msgstr ""
 ""
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "线路名"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "对应 /etc/config/network 中的接口名；留空则与线路名相同。添加后点击「保存并应用」下发。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "多线负载总开关与全局参数。关闭总开关后不再生成 nftables 规则与路由规则，流量全部走主路由表；修改后点击「保存并应用」重新下发。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "启用多线负载（总开关）"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "关闭后不再生成任何 nftables / 路由规则，所有流量走主路由表。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "插件版本与在线更新"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "运行依赖"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "当前版本"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "运行状态"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "运行中"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "未运行"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "最新版本"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "正在检查更新…"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "正在下载…"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "正在校验 SHA256…"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "正在安装…"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "正在处理…"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "更新完成，插件已升级到最新版本。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "发现新版本"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "，可以一键安装（自动下载、校验 SHA256、安装并重下发）。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "已是最新版本。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "正在检查…"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "检查更新"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "一键安装新版本"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "刷新版本信息"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "更新从本项目的 GitHub Release 获取，只安装与本机架构匹配的包，并强制校验 SHA256SUMS.txt；安装过程中页面会自动刷新。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "已安装"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "依赖项"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "候选软件包"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "正在更新软件源…"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "正在安装缺失依赖…"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "部分依赖安装失败："
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "。请检查软件源或手动安装后重试。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "依赖已全部安装完成。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "缺少运行依赖："
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "。请点下面的按钮一键安装（需要设备能联网）。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "运行依赖齐全。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "一键安装缺失依赖"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "重新检查依赖"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "确定要安装以下缺失依赖吗？"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "已开始安装缺失依赖…"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "依赖安装失败："
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "正在后台检查更新…"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "检查更新失败："
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "新版本"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "确定要安装"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid " 吗？安装过程中服务会重启，页面稍后会自动刷新。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "已开始安装更新，完成后页面会自动刷新…"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "安装失败："
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "缺少集合："
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "尚未下载过 GEO 数据"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "GEO 数据未就绪，插件无法启用（"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "）。请先到「GEO 库」页面点「立即更新」下载数据，再来这里打开总开关。"
+msgstr ""
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "GEO 数据未就绪，暂时无法启用。请先下载 GEO 数据。"
+msgstr ""

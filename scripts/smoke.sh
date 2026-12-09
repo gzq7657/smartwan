@@ -7,12 +7,20 @@
 # 中自动调用（guest 内路径 /root/ci/smoke.sh）；也可以手工在真机上跑。
 #
 # 检查项（全部为“真实系统状态”，不看代码）：
+#   0. 准备 GEO 数据（见下）
 #   1. 必需命令存在（nft / ip / ubus / uci）
 #   2. `nft list table inet smartwan` 成功 —— 自有 nft 表已下发
 #   3. `ip rule` / `ip -6 rule` 里有 smartwan 的 fwmark 规则且路由表号 >= table_start
 #   4. `ubus call smartwan status` 返回 JSON 且存在 enabled 字段
 #   5. `smartwan-probe -4 -c 1 -t 2 127.0.0.1` 能通（回环），或（若回环不通）
 #      能探测通当前默认网关
+#
+# 关于 GEO 数据（第 0 步）：v1.0.6 起插件有 **GEO 数据硬门禁** —— 没有 GEO 数据
+#   就拒绝启用、且不下发任何 nft 规则（避免用不完整的数据分流把流量导错）。
+#   CI 的 QEMU guest 不联网，GEO 下载必然失败，于是 2/3 步会「合理地」失败。
+#   所以这里在缺数据时先播种一份**最小合规样本**（set 名与 family 从
+#   `ubus call smartwan geo_status` 读，内容只放回环网段），让数据面检查仍然有效，
+#   而不是把门禁临时关掉。播种失败时 2/3 步转为 SKIP 并说明原因。
 #
 # 约定：
 #   * 纯 POSIX sh（busybox ash / dash 均可），不依赖 bash
@@ -44,6 +52,7 @@ smartwan 冒烟测试
   sh smoke.sh --help     显示本帮助
 
 检查内容:
+  0) GEO 数据: 缺数据时播种最小合规样本（v1.0.6 起无 GEO 数据不允许启用插件）
   1) 命令依赖：nft / ip / ubus / uci
   2) nft 表:  nft list table inet smartwan
   3) 路由规则: ip rule（及 ip -6 rule）中存在 fwmark 规则，且 table >= settings.table_start
@@ -99,6 +108,95 @@ uci_get() {
 }
 
 # ---------------------------------------------------------------------------
+# 0) GEO 数据准备（v1.0.6 起的硬门禁）
+# ---------------------------------------------------------------------------
+GEO_DIR=/usr/share/smartwan/data
+GEO_FIXTURE_NOTE=''
+
+# 从 geo_status 的 JSON 里抠出「集合名 + family」。
+# 不用 jq/jsonfilter：目标机不一定装，CI guest 也不保证，awk 一定有。
+geo_expected_sets() {
+	ubus call smartwan geo_status 2>/dev/null | awk '
+	{
+		line = $0
+		gsub(/^[ \t]+/, "", line)
+		gsub(/[ \t]+$/, "", line)
+		if (line ~ /^"[A-Za-z0-9_]+": \{$/) {
+			n = line
+			sub(/^"/, "", n)
+			sub(/".*/, "", n)
+			cur = n
+			next
+		}
+		if (cur != "" && line ~ /^"family":/) {
+			v = line
+			sub(/^"family": */, "", v)
+			sub(/,.*/, "", v)
+			if (v == "4" || v == "6")
+				print cur, v
+			cur = ""
+		}
+	}'
+}
+
+geo_data_ready() {
+	[ -f "$GEO_DIR/sets.json" ] || return 1
+	for f in "$GEO_DIR"/*.nft; do
+		[ -s "$f" ] && return 0
+	done
+	return 1
+}
+
+prepare_geo_data() {
+	if geo_data_ready; then
+		info "准备 GEO 数据：已有真实数据，无需播种"
+		return 0
+	fi
+
+	names=$(geo_expected_sets)
+	if [ -z "$names" ]; then
+		GEO_FIXTURE_NOTE='无法从 geo_status 读到期望集合列表'
+		skip "准备 GEO 数据：无法播种样本（$GEO_FIXTURE_NOTE）"
+		return 1
+	fi
+
+	mkdir -p "$GEO_DIR" 2>/dev/null || true
+	printf '%s\n' "$names" | while read -r name fam; do
+		[ -n "$name" ] || continue
+		# v6 集合不能塞 IPv4 前缀，否则 nft 预检直接失败
+		if [ "$fam" = "6" ]; then
+			printf 'add element inet smartwan %s { ::1/128 }\n' "$name" >"$GEO_DIR/$name.nft"
+		else
+			printf 'add element inet smartwan %s { 127.0.0.0/8 }\n' "$name" >"$GEO_DIR/$name.nft"
+		fi
+	done
+
+	cat >"$GEO_DIR/sets.json" <<'EOF'
+{
+  "version": 1,
+  "updated": "2026-01-01T00:00:00Z",
+  "updated_ts": 1767225600,
+  "sources": 0,
+  "sets": {}
+}
+EOF
+
+	info "准备 GEO 数据：已播种最小样本（离线/CI 环境没有真实数据）"
+
+	# 播种后让守护进程重下发一次；GEO 门禁这时才允许启用
+	ubus call smartwan reconfigure >/dev/null 2>&1 || true
+
+	if geo_data_ready; then
+		pass "准备 GEO 数据：样本就绪，GEO 门禁可放行，数据面检查有效"
+		return 0
+	fi
+
+	GEO_FIXTURE_NOTE='播种后仍不可用'
+	skip "准备 GEO 数据：样本播种后仍不可用"
+	return 1
+}
+
+# ---------------------------------------------------------------------------
 # 1) 命令依赖
 # ---------------------------------------------------------------------------
 check_tools() {
@@ -127,7 +225,7 @@ check_nft_table() {
 		chains=$(nft list table inet smartwan 2>/dev/null | grep -c 'chain ' || true)
 		pass "2/5 nft 表 inet smartwan 已下发（$chains 条 chain）"
 	else
-		fail "2/5 nft 表 inet smartwan 不存在（smartwand 未运行 / reconfigure 失败 / uci 里 enabled=0）"
+		fail "2/5 nft 表 inet smartwan 不存在（smartwand 未运行 / reconfigure 失败 / uci 里 enabled=0 / GEO 数据未就绪被门禁拦下）。排障：ubus call smartwan status | grep -A3 geo_ready"
 	fi
 }
 
@@ -335,6 +433,8 @@ info "可用：$(command -v nft >/dev/null 2>&1 && echo nft) $(command -v ip >/d
 printf '\n'
 
 check_tools
+# 必须在数据面检查之前：v1.0.6 起没有 GEO 数据就不会下发任何规则
+prepare_geo_data || true
 check_nft_table
 check_ip_rule
 check_ubus_status

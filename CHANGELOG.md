@@ -2,6 +2,72 @@
 
 版本号规则：`PKG_VERSION-PKG_RELEASE`（例：`1.0.1-1`）；Git 提交信息里写作 `v1.0.1-r1`。
 
+## v1.0.6-r1（2026-12-09）
+
+**新增：插件总开关 / 运行状态 / 当前版本 / 在线更新 / 依赖自检与一键安装 / GEO 数据硬门禁；
+修复：页面保存报 ubus code 5、GEO 数据下载失败、以及导致每次下发都被判失败的 ip rule 校验根因**
+
+- 新增「插件版本与在线更新」（`smartwan-update` + ubus `version` / `update_check` /
+  `update_status` / `update_do`）：显示当前版本、运行状态、GitHub 最新版本；
+  检查更新后可按需一键安装（自动下载对应架构的 ipk/apk、校验 `SHA256SUMS.txt`、
+  安装并重新下发）。`/usr/share/smartwan/VERSION` 由 Makefile 在打包时生成。
+- 新增「运行依赖」自检与一键安装（`smartwan-deps` + ubus `deps_status` / `deps_install`）：
+  检查 `nft` / `ip` / `ucode` 及 `ucode-mod-*` 五个模块 / 下载工具，缺失项可在页面上
+  一键安装（`opkg` 与 `apk` 双分支）。postinst 装完即自检一次。
+- 新增 GEO 数据硬门禁：**没有 GEO 数据不允许启用插件**。`d_apply_inner` 在启用前调用
+  `d_geo_ready()`，数据未就绪则拒绝启用并保持数据面为空（不使用坏数据接管流量）；
+  全局设置页在未就绪时锁住总开关并提示先去「GEO 库」更新。postinst 检测到无数据时
+  会把 `enabled` 置 0 并在后台拉取 GEO。
+- **根因修复（影响面最大）：`sw__index_of()` 只做单字符比较**，但 6 个模块里有 17 处
+  传的是多字符 needle，于是恒返回 -1：
+  1. `txn.uc` 的 ip rule 校验始终判「找不到这些线路的 fwmark」，导致**每次下发都被判失败
+     并触发回滚**；
+  2. `snapshot.uc` 的快照校验始终判「smartwan.uci 内容异常（没有任何 config 段）」，
+     导致**回滚永远失败**；
+  3. `route.uc` / `diag.uc` / `proxy.uc` 的规则解析同样失效。
+  现在按完整 needle 匹配（单字符语义不变），`reconfigure` 真机上 `ok:true`、
+  校验「表+规则都在」、无回滚失败。新增回归测试锁住该 helper 不得退回单字符实现。
+- 依赖安装加固：判定依据从「opkg 包状态」改为「能力探测」（`command -v` /
+  `ucode -e require`）。真机验证中「包标记 installed 但二进制被删」会让 `opkg install`
+  直接说已安装而什么都不做，旧逻辑会误报成功；现在会 `--force-reinstall` 重试，
+  收尾再核一遍并把结果写进 `still_missing`，失败则 fail-closed 报错。
+  另补自举提示：本机完全没有下载工具时 opkg 无法联网拉包，会明确提示手动安装。
+- 修正依赖包名：`nft` 由 `nftables-json` 提供（裸 `nftables` 只是 provides），
+  `wget` 实际包名是 `wget-ssl` / `wget-nossl`，候选名单已按真机固件补齐。
+- 修复：所有 LuCI 页面在「无 UCI 变更」时点保存会报 `uci/apply ... ubus code 5
+  （未收到数据）`。`uci.apply()` 带 `reject:true`，而 rpcd 在没有待提交变更时返回
+  `UBUS_STATUS_NO_DATA(5)`。9 个视图统一改为 `safeApply()`：先用 `uci.changes()` 判断，
+  无变更直接返回，不再空调用 apply。
+- 修复：GEO 数据一直下载不下来。`smartwan-geo` 的 `read_sources()` 原来用 `uci show` 的输出
+  再 `sed` 拆数据源，但 Kwrt 25.12 的 `uci show` 会把同一个 list 的所有值**打印在同一行**且
+  整体加单引号，`sed` 剥引号后留下字面量 `' '` 把 10 个数据源连成一条超长 URL，取数必然失败。
+  改为 `uci -q get smartwan.geo.source | tr ' \t' '\n\n'` 再剔除空行。真机已验证 10 个数据文件
+  全部生成（`cn_v4` 4144 条、`cn_v6` 1287 条、各运营商 v4/v6 齐全），
+  `/usr/share/smartwan/data/*.nft` 落盘，`uci smartwan.geo.last_update` 正常更新。
+
+- 根因（ubus code 2，最关键）：真机 Kwrt 25.12 的 ucode `b885dd0f` 对自发布对象的方法
+  **严格校验入参** —— `uc_ubus_object_call_args()` 遇到没有在 `args` 里声明的字段就直接返回
+  `UBUS_STATUS_INVALID_ARGUMENT`（code 2，LuCI 显示「无效参数」），不会忽略。而 LuCI 经 HTTP
+  `/ubus` 网关（nginx `ngx_http_ubus` / uhttpd）调用时会**自动注入 `ubus_rpc_session` 字段**，
+  之前几乎所有方法的 `args` 都是 `{}`，于是 `status` / `reconfigure` / `geo_update` 等**全部**
+  RPC 调用都失败：读取被页面的 `safe()` 吞掉（所以页面还能打开，只是没数据），写入直接弹错。
+  CLI `ubus call` 不走网关、不带该字段，所以命令行一直是好的 —— 这正是「CLI 正常、页面全挂」的来源。
+- 修复（`daemon.uc` 的 `d_method_wrap` + `d_methods`，已重新打包 `smartwand`）：
+  1. `d_method_wrap` 统一在所有方法的 `args` 里注入 `ubus_rpc_session: 'string'`；
+  2. 声明所有 LuCI 实际会传的可选参数：`geo_update.force`（原生布尔 true → INT8/Boolean）、
+     `log.lines`（整数）、`flush.interface`、`snapshot.reason`、`rollback.ts`；
+  3. `tools.js` 回滚时把数值时间戳统一转成字符串，匹配 `rollback.ts` 的 string 声明；
+  4. 契约测试 `test_publish_methods_use_args_call_and_declare_gateway_fields` 锁住该约定，
+     并纠正了文档里「纯函数」「可选参数不要写进 args」两处错误说法。
+- 修复（总开关找不到）：之前「启用多线负载」总开关只在「状态 → 多线概览」页面底部，
+  用户在网络菜单下看不到。新增「网络 → 多线管理 → 全局设置」页（`settings.js`），把总开关
+  和全局参数放在页面顶部，保存即重新下发；overview 页仍保留只读状态横幅。
+- 修复（加线路后不显示 IP / 运营商）：`interfaces.js` 的只读列读的是页面加载时的一次性
+  `callStatus()` 快照，新增/应用后从不刷新，所以新线路永远是「未识别 / —」。现在保存并应用
+  成功后主动 `callStatus()` 并重绘只读列；添加线路弹窗增加「网络接口」输入（留空默认与线路名
+  一致），避免新线路因 `network` 为空而永远解析不出 IP / 运营商；同一批 RPC 修复后 `status`
+  本身也不再返回 code 2。
+
 ## v1.0.5-r1（2026-12-09）
 
 **修复：装包后 LAN IPv4 访问 LuCI 立刻失联（IPv6 / WAN / 公网正常）**

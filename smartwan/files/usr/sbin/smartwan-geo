@@ -181,8 +181,12 @@ read_sources() {
 		return 1
 	fi
 
-	uci -q show smartwan.geo 2>/dev/null \
-		| sed -n 's/^smartwan\.geo\.source=//p' > "$WORK/sources.raw"
+	# 新版 uci（25.12+）的 `uci show` 会把 list 的多个值拼成一行、每个值用单引号
+	# 包裹（形如 source='a' 'b' 'c'）；旧版是一行一个值。两种都解析很脆弱。
+	# `uci get` 则返回干净的值：新版为空格分隔的一行，旧版为每行一个值。
+	# 数据源格式固定为「名字:类型:URL」且不含空格，统一按空白拆成一行一个值即可。
+	uci -q get smartwan.geo.source 2>/dev/null \
+		| tr ' \t' '\n\n' > "$WORK/sources.raw"
 
 	if [ ! -s "$WORK/sources.raw" ]; then
 		uci -q show smartwan 2>/dev/null \
@@ -190,12 +194,12 @@ read_sources() {
 
 		while IFS= read -r _sec; do
 			[ -n "$_sec" ] || continue
-			uci -q show "smartwan.$_sec" 2>/dev/null \
-				| sed -n 's/^smartwan\.[^.]*\.source=//p' >> "$WORK/sources.raw"
+			uci -q get "smartwan.$_sec.source" 2>/dev/null \
+				| tr ' \t' '\n\n' >> "$WORK/sources.raw"
 		done < "$WORK/sources.sections"
 	fi
 
-	sed -e "s/^'//" -e "s/'\$//" "$WORK/sources.raw" | grep -v '^$' || true
+	grep -v '^$' "$WORK/sources.raw" || true
 	return 0
 }
 

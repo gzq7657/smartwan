@@ -6,6 +6,29 @@
 'require poll';
 'require ui';
 
+
+/*
+ * rpcd 的 uci.apply() 在「没有待提交变更」时返回 ubus code 5 (NO_DATA)，
+ * 而 LuCI 的 uci.apply() 用 reject:true，会把它抛成「保存或应用失败：... code 5」。
+ * 常见触发：点「保存并应用」但值没变、或 map.save() 未产生 diff。
+ * 先查 uci.changes()，干净就跳过 apply，避免误报。
+ */
+function safeApply() {
+	return uci.changes().then(function(changes) {
+		var clean = true;
+
+		for (var cfg in changes) {
+			if (changes[cfg] && changes[cfg].length) {
+				clean = false;
+				break;
+			}
+		}
+
+		return clean ? true : uci.apply();
+	});
+}
+
+
 /*
  * smartwan GEO 数据集页（docs/design-v2.md 第 2.4 / 5 / 6 节）
  *
@@ -618,7 +641,7 @@ return view.extend({
 		return Promise.resolve(this.map.save()).then(function() {
 			return uci.save();
 		}).then(function() {
-			return uci.apply();
+			return safeApply();
 		}).then(function() {
 			return safe(callReconfigure(), null);
 		}).then(function() {

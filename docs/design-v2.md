@@ -164,6 +164,9 @@ ip daddr != @cn_v4 counter meta mark set <cn_fallback 解析> ct mark set meta m
 | `txn.uc` | ucode | `sw_txn_apply(model, status)`：`nft -c -f` 预检 → 快照 → 全量应用 → 校验（`nft list table inet smartwan` 成功且 `ip rule` 命中）→ 失败自动 `sw_snap_restore` 并返回 errors |
 | `proxy.uc` | ucode | `sw_proxy_audit()`：扫描 `nft list tables`、`ip rule`，识别 openclash/sing-box/passwall/openbox/mihomo，检测 mark 段冲突、hook 优先级顺序、DNS 集合名冲突，返回 `{detected:[], conflicts:[], advice:[]}` |
 | `diag.uc` | ucode | `sw_diag()`：汇总 nft 表、ip rule/route、conntrack（限本插件 mark）、daemon 日志尾、GEO 库状态、快照列表为纯文本 |
+| `/usr/sbin/smartwan-update` | ucode | `--check` / `--install`：查 GitHub Release 最新版本，按本机包管理器（`opkg`/`apk`）与架构挑资产，强制校验 `SHA256SUMS.txt` 后安装；结果写 `/var/run/smartwan/update.json` |
+| `/usr/sbin/smartwan-deps` | ucode | `--install`：读 `/var/run/smartwan/deps.json` 的缺失项，`opkg`/`apk` 双分支安装，**按能力复核**并写 `still_missing`；本机无下载工具时 fail-closed 并提示手动安装 |
+| `/usr/share/smartwan/VERSION` | 文本 | 打包时由 Makefile 生成 `PKG_VERSION-rPKG_RELEASE`，供 `version` 方法读取本机版本 |
 
 ---
 
@@ -179,6 +182,31 @@ ip daddr != @cn_v4 counter meta mark set <cn_fallback 解析> ct mark set meta m
 | `snapshot` | `{reason?}` | `{ok, ts}` |
 | `rollback` | `{ts?}` | `{ok, ts, restored}`（缺省用 latest-1） |
 | `diag` | — | `{text}` |
+| `version` | — | `{version, running, uptime, generation, geo_ready, update}` |
+| `update_check` | — | `{ok, started}`（后台跑 `smartwan-update --check`） |
+| `update_status` | — | `{version, state}`（`state` 为 `/var/run/smartwan/update.json`） |
+| `update_do` | — | `{ok, started, errors[]}`（校验 SHA256 后安装对应架构的包） |
+| `deps_status` | — | `{ok, pkgmgr, deps[], missing[], installing, install}` |
+| `deps_install` | — | `{ok, started, missing[]}`（后台跑 `smartwan-deps --install`） |
+
+### 5.1 GEO 数据硬门禁
+
+`d_apply_inner()` 在 `settings.enabled=1` 时先调用 `d_geo_ready()`；GEO 清单
+（`/usr/share/smartwan/data/sets.json`）或任一预期集合缺失时**拒绝启用**，并调用
+`d_teardown()` 保持数据面为空 —— 不允许用不完整的 GEO 数据接管流量。
+postinst 在检测到无数据时会把 `settings.enabled` 置 0 并在后台拉取 GEO。
+
+### 5.2 依赖检查与一键安装
+
+- 检查在守护进程内完成（纯本地命令，快）：`d_deps_check()` 检查 `nft` / `ip` / `ucode`、
+  `ucode-mod-{fs,uci,ubus,uloop,log}`、以及 `curl`/`wget` 任一，结果写
+  `/var/run/smartwan/deps.json`（含每项的 `kind` 与 `probe`）。
+- 安装在 `/usr/sbin/smartwan-deps` 后台执行（需要联网、可能很慢），过程写
+  `/var/run/smartwan/deps-install.json`。
+- **判定依据是「能力」而不是包状态**：`dep_works()` 用 `command -v` /
+  `ucode -e 'require(...)'` 复核，装完再核一遍并把未修好的写进 `still_missing`。
+  这是必要的 —— 真机上出现过「包标记 installed 但二进制被删」，此时 `opkg install`
+  只会说「已安装」什么都不做。
 
 **发布方式（硬约束）**：`smartwand` 是**自己 `ubus.publish()`**，所以方法表必须是
 `{ 方法名: function(req, msg) { … req.reply(…) } }`（见 ucode 官方手册 module-ubus 的

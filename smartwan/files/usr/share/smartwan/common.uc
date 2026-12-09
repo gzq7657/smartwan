@@ -65,12 +65,28 @@ let sw__cs_name = sw__make_set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV
 
 /* ------------------------------------------------------------------ 字符串工具 */
 
+/*
+ * 子串查找：返回 needle 在 hay 中首次出现的下标，找不到返回 -1。
+ *
+ * 注意（历史坑）：早期版本这里只比较**单个字符**，于是
+ * `sw__index_of(line, "fwmark ")` 这种多字符调用永远返回 -1，
+ * 导致 ip rule 校验一直判「规则不存在」、快照校验一直判「没有 config 段」。
+ * 现在按完整 needle 匹配，单字符调用的语义完全不变。
+ */
 function sw__index_of(hay, ch) {
 	let h = "" + hay;
-	let c = "" + ch;
+	let n = "" + ch;
+	let hl = length(h);
+	let nl = length(n);
 
-	for (let i = 0; i < length(h); i++)
-		if (substr(h, i, 1) == c)
+	if (nl == 0)
+		return 0;
+
+	if (nl > hl)
+		return -1;
+
+	for (let i = 0; i + nl <= hl; i++)
+		if (substr(h, i, nl) == n)
 			return i;
 
 	return -1;

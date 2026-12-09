@@ -10,6 +10,18 @@
 		}
 	},
 
+	"admin/network/smartwan/settings": {
+		"title": "全局设置",
+		"order": 0,
+		"action": {
+			"type": "view",
+			"path": "smartwan/settings"
+		},
+		"depends": {
+			"acl": [ "luci-app-smartwan" ]
+		}
+	},
+
 	"admin/network/smartwan/interfaces": {
 		"title": "线路",
 		"order": 1,

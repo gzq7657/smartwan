@@ -6,6 +6,29 @@
 'require poll';
 'require ui';
 
+
+/*
+ * rpcd 的 uci.apply() 在「没有待提交变更」时返回 ubus code 5 (NO_DATA)，
+ * 而 LuCI 的 uci.apply() 用 reject:true，会把它抛成「保存或应用失败：... code 5」。
+ * 常见触发：点「保存并应用」但值没变、或 map.save() 未产生 diff。
+ * 先查 uci.changes()，干净就跳过 apply，避免误报。
+ */
+function safeApply() {
+	return uci.changes().then(function(changes) {
+		var clean = true;
+
+		for (var cfg in changes) {
+			if (changes[cfg] && changes[cfg].length) {
+				clean = false;
+				break;
+			}
+		}
+
+		return clean ? true : uci.apply();
+	});
+}
+
+
 /*
  * smartwan 概览页
  *
@@ -61,6 +84,42 @@ var callLog = rpc.declare({
 	object: 'smartwan',
 	method: 'log',
 	params: [ 'lines' ],
+	reject: true
+});
+
+var callVersion = rpc.declare({
+	object: 'smartwan',
+	method: 'version',
+	reject: true
+});
+
+var callUpdateCheck = rpc.declare({
+	object: 'smartwan',
+	method: 'update_check',
+	reject: true
+});
+
+var callUpdateStatus = rpc.declare({
+	object: 'smartwan',
+	method: 'update_status',
+	reject: true
+});
+
+var callUpdateDo = rpc.declare({
+	object: 'smartwan',
+	method: 'update_do',
+	reject: true
+});
+
+var callDepsStatus = rpc.declare({
+	object: 'smartwan',
+	method: 'deps_status',
+	reject: true
+});
+
+var callDepsInstall = rpc.declare({
+	object: 'smartwan',
+	method: 'deps_install',
 	reject: true
 });
 
@@ -262,7 +321,9 @@ return view.extend({
 
 		return Promise.all([
 			uci.load('smartwan'),
-			safe(callStatus(), null)
+			safe(callStatus(), null),
+			safe(callVersion(), null),
+			safe(callDepsStatus(), null)
 		]);
 	},
 
@@ -270,14 +331,20 @@ return view.extend({
 		var self = this;
 
 		this.state = (data && data[1]) || null;
+		this.ver = (data && data[2]) || null;
+		this.deps = (data && data[3]) || null;
 		this.samples = {};
 		this.logLines = [];
 
 		this.summaryNode = E('div', { 'class': 'sw-summary' }, []);
+		this.versionNode = E('div', { 'class': 'sw-version' }, []);
+		this.depsNode = E('div', { 'class': 'sw-deps' }, []);
 		this.cardsNode = E('div', { 'class': 'sw-cards' }, []);
 		this.logNode = E('pre', { 'class': 'sw-log' }, [ _('加载中…') ]);
 
 		this.updateSummary();
+		this.updateVersionView();
+		this.updateDepsView();
 		this.updateCards();
 
 		var page = E('div', {}, [
@@ -287,6 +354,10 @@ return view.extend({
 					_('线路状态、实时速率、探测质量与一键切换。数据来自 ubus 对象 smartwan，每 3 秒自动刷新。')
 				]),
 				this.summaryNode,
+				E('h3', {}, [ _('插件版本与在线更新') ]),
+				this.versionNode,
+				E('h3', {}, [ _('运行依赖') ]),
+				this.depsNode,
 				E('h3', {}, [ _('线路状态') ]),
 				this.cardsNode
 			]),
@@ -590,6 +661,362 @@ return view.extend({
 		});
 	},
 
+	/* -------------------------------------------------------------- */
+	/* 版本与在线更新                                                  */
+	/* -------------------------------------------------------------- */
+
+	updateVersionView: function() {
+		var self = this;
+		var v = this.ver || {};
+		var st = v.update || null;
+		var nodes = [];
+
+		var version = (v.version != null && String(v.version).length) ? String(v.version) : '—';
+		var running = (v.running === true);
+		var busy = (st && st.busy === true);
+		var available = (st && st.available === true);
+		var latest = (st && st.latest) ? String(st.latest) : '—';
+		var phase = (st && st.phase) ? String(st.phase) : null;
+
+		nodes.push(E('table', { 'class': 'table' }, [
+			cellRow(_('当前版本'), version),
+			cellRow(_('运行状态'), running
+				? _('运行中') + ((v.uptime != null) ? '（' + fmtDuration(v.uptime) + '）' : '')
+				: _('未运行')),
+			cellRow(_('最新版本'), latest)
+		]));
+
+		if (busy) {
+			var phaseText = {
+				checking: _('正在检查更新…'),
+				downloading: _('正在下载…'),
+				verifying: _('正在校验 SHA256…'),
+				installing: _('正在安装…')
+			}[phase] || _('正在处理…');
+
+			nodes.push(E('div', { 'class': 'alert-message warning' }, [ phaseText ]));
+		}
+		else if (st && st.error) {
+			nodes.push(E('div', { 'class': 'alert-message danger' }, [
+				_('更新失败：') + String(st.error)
+			]));
+		}
+		else if (st && st.installed === true) {
+			nodes.push(E('div', { 'class': 'alert-message success' }, [
+				_('更新完成，插件已升级到最新版本。')
+			]));
+		}
+		else if (available) {
+			nodes.push(E('div', { 'class': 'alert-message success' }, [
+				_('发现新版本') + ' ' + latest + _('，可以一键安装（自动下载、校验 SHA256、安装并重下发）。')
+			]));
+		}
+		else if (st && st.checked === true) {
+			nodes.push(E('div', { 'class': 'alert-message info' }, [
+				_('已是最新版本。')
+			]));
+		}
+
+		this.checkBtn = E('button', {
+			'type': 'button',
+			'class': 'cbi-button cbi-button-action',
+			'disabled': busy ? true : undefined,
+			'click': function(ev) {
+				return self.handleCheckUpdate(ev);
+			}
+		}, [ busy && phase === 'checking' ? _('正在检查…') : _('检查更新') ]);
+
+		this.installBtn = E('button', {
+			'type': 'button',
+			'class': 'cbi-button cbi-button-apply',
+			'disabled': (!available || busy) ? true : undefined,
+			'click': function(ev) {
+				return self.handleInstallUpdate(ev);
+			}
+		}, [ _('一键安装新版本') ]);
+
+		nodes.push(E('div', { 'class': 'sw-actions' }, [
+			this.checkBtn,
+			this.installBtn,
+			E('button', {
+				'type': 'button',
+				'class': 'cbi-button cbi-button-neutral',
+				'click': function(ev) {
+					return self.refreshVersion();
+				}
+			}, [ _('刷新版本信息') ])
+		]));
+
+		nodes.push(E('div', { 'class': 'cbi-section-descr' }, [
+			_('更新从本项目的 GitHub Release 获取，只安装与本机架构匹配的包，并强制校验 SHA256SUMS.txt；安装过程中页面会自动刷新。')
+		]));
+
+		replaceChildren(this.versionNode, nodes);
+
+		/* 更新进行中就轮询 update_status，直到 busy=false */
+		if (busy)
+			this.startUpdatePoll();
+		else
+			this.stopUpdatePoll();
+	},
+
+	startUpdatePoll: function() {
+		var self = this;
+
+		if (this.updatePoll != null || typeof(poll.add) !== 'function')
+			return;
+
+		this.updatePoll = poll.add(function() {
+			return safe(callUpdateStatus(), null).then(function(res) {
+				if (res) {
+					self.ver = {
+						version: res.version,
+						running: true,
+						uptime: (self.ver && self.ver.uptime),
+						update: res.state
+					};
+					self.updateVersionView();
+				}
+			});
+		}, 4);
+	},
+
+	stopUpdatePoll: function() {
+		if (this.updatePoll != null && typeof(poll.remove) === 'function')
+			poll.remove(this.updatePoll);
+
+		this.updatePoll = null;
+	},
+
+	refreshVersion: function() {
+		var self = this;
+
+		return safe(callVersion(), null).then(function(res) {
+			if (res) {
+				self.ver = res;
+				self.updateVersionView();
+			}
+		});
+	},
+
+	/* -------------------------------------------------------------- */
+	/* 运行依赖                                                        */
+	/* -------------------------------------------------------------- */
+
+	updateDepsView: function() {
+		var self = this;
+		var d = this.deps || {};
+		var list = (d.deps && d.deps.length) ? d.deps : [];
+		var missing = (d.missing && d.missing.length) ? d.missing : [];
+		var inst = d.install || null;
+		var installing = (d.installing === true) || (inst && inst.busy === true);
+		var nodes = [];
+		var rows = [];
+
+		for (var i = 0; i < list.length; i++) {
+			var it = list[i] || {};
+
+			rows.push(E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td', 'width': '33%' }, [ String(it.name || '') ]),
+				E('td', { 'class': 'td' }, [
+					it.ok === true
+						? E('span', { 'class': 'ifacebadge' }, [ _('已安装') ])
+						: E('span', { 'class': 'ifacebadge' }, [ _('缺失') ])
+				]),
+				E('td', { 'class': 'td' }, [
+					(it.pkgs && it.pkgs.length) ? it.pkgs.join(' / ') : '—'
+				])
+			]));
+		}
+
+		if (rows.length)
+			nodes.push(E('table', { 'class': 'table' }, [
+				E('tr', { 'class': 'tr table-titles' }, [
+					E('th', { 'class': 'th' }, [ _('依赖项') ]),
+					E('th', { 'class': 'th' }, [ _('状态') ]),
+					E('th', { 'class': 'th' }, [ _('候选软件包') ])
+				])
+			].concat(rows)));
+
+		if (installing) {
+			nodes.push(E('div', { 'class': 'alert-message warning' }, [
+				inst.phase === 'updating' ? _('正在更新软件源…') : _('正在安装缺失依赖…')
+			]));
+		}
+		else if (inst && inst.phase === 'partial') {
+			var bad = (inst.failed || []).map(function(f) {
+				return (f && f.name) ? String(f.name) : '?';
+			}).join('、');
+
+			nodes.push(E('div', { 'class': 'alert-message danger' }, [
+				_('部分依赖安装失败：') + bad + _('。请检查软件源或手动安装后重试。')
+			]));
+		}
+		else if (inst && inst.phase === 'done' && !missing.length) {
+			nodes.push(E('div', { 'class': 'alert-message success' }, [
+				_('依赖已全部安装完成。')
+			]));
+		}
+
+		if (missing.length) {
+			var names = missing.map(function(m) {
+				return (m && m.name) ? String(m.name) : '?';
+			}).join('、');
+
+			nodes.push(E('div', { 'class': 'alert-message danger' }, [
+				_('缺少运行依赖：') + names + _('。请点下面的按钮一键安装（需要设备能联网）。')
+			]));
+		}
+		else if (list.length) {
+			nodes.push(E('div', { 'class': 'alert-message success' }, [
+				_('运行依赖齐全。')
+			]));
+		}
+
+		this.depsInstallBtn = E('button', {
+			'type': 'button',
+			'class': 'cbi-button cbi-button-apply',
+			'disabled': (installing || !missing.length) ? true : undefined,
+			'click': function(ev) {
+				return self.handleDepsInstall(ev);
+			}
+		}, [ installing ? _('正在安装…') : _('一键安装缺失依赖') ]);
+
+		nodes.push(E('div', { 'class': 'sw-actions' }, [
+			this.depsInstallBtn,
+			E('button', {
+				'type': 'button',
+				'class': 'cbi-button cbi-button-neutral',
+				'click': function(ev) {
+					return self.refreshDeps();
+				}
+			}, [ _('重新检查依赖') ])
+		]));
+
+		replaceChildren(this.depsNode, nodes);
+
+		if (installing)
+			this.startDepsPoll();
+		else
+			this.stopDepsPoll();
+	},
+
+	startDepsPoll: function() {
+		var self = this;
+
+		if (this.depsPoll != null || typeof(poll.add) !== 'function')
+			return;
+
+		this.depsPoll = poll.add(function() {
+			return safe(callDepsStatus(), null).then(function(res) {
+				if (res) {
+					self.deps = res;
+					self.updateDepsView();
+				}
+			});
+		}, 4);
+	},
+
+	stopDepsPoll: function() {
+		if (this.depsPoll != null && typeof(poll.remove) === 'function')
+			poll.remove(this.depsPoll);
+
+		this.depsPoll = null;
+	},
+
+	refreshDeps: function() {
+		var self = this;
+
+		return safe(callDepsStatus(), null).then(function(res) {
+			if (res) {
+				self.deps = res;
+				self.updateDepsView();
+			}
+		});
+	},
+
+	handleDepsInstall: function(ev) {
+		var self = this;
+		var missing = (this.deps && this.deps.missing) || [];
+		var names = missing.map(function(m) {
+			return (m && m.name) ? String(m.name) : '?';
+		}).join('、');
+
+		if (!window.confirm(_('确定要安装以下缺失依赖吗？') + ' ' + names))
+			return Promise.resolve();
+
+		return Promise.resolve(callDepsInstall()).then(function(res) {
+			if (res && res.ok === true) {
+				self.notify(_('已开始安装缺失依赖…'), 'info');
+				return self.refreshDeps();
+			}
+
+			var errors = (res && res.errors) || [];
+
+			self.notify(_('依赖安装失败：') +
+				(errors.length ? errors.join('；') : _('未知原因')), 'danger');
+
+			return self.refreshDeps();
+		}).catch(function(err) {
+			self.notify(_('依赖安装失败：') + errText(err), 'danger');
+			return self.refreshDeps();
+		});
+	},
+
+	handleCheckUpdate: function(ev) {
+		var self = this;
+
+		return Promise.resolve(callUpdateCheck()).then(function(res) {
+			if (res && res.ok === true) {
+				self.notify(_('正在后台检查更新…'), 'info');
+				/* 等后台脚本写完状态文件再刷新，避免读到旧状态 */
+				return new Promise(function(resolve) {
+					window.setTimeout(resolve, 2500);
+				}).then(function() {
+					return self.refreshVersion();
+				});
+			}
+
+			var errors = (res && res.errors) || [];
+
+			self.notify(_('检查更新失败：') +
+				(errors.length ? errors.join('；') : _('未知原因')), 'danger');
+
+			return null;
+		}).catch(function(err) {
+			self.notify(_('检查更新失败：') + errText(err), 'danger');
+		});
+	},
+
+	handleInstallUpdate: function(ev) {
+		var self = this;
+		var st = (this.ver && this.ver.update) || null;
+		var latest = (st && st.latest) ? String(st.latest) : _('新版本');
+
+		if (!window.confirm(_('确定要安装') + ' ' + latest + _(' 吗？安装过程中服务会重启，页面稍后会自动刷新。')))
+			return Promise.resolve();
+
+		return Promise.resolve(callUpdateDo()).then(function(res) {
+			if (res && res.ok === true) {
+				self.notify(_('已开始安装更新，完成后页面会自动刷新…'), 'info');
+				return new Promise(function(resolve) {
+					window.setTimeout(resolve, 3000);
+				}).then(function() {
+					return self.refreshVersion();
+				});
+			}
+
+			var errors = (res && res.errors) || [];
+
+			self.notify(_('安装失败：') +
+				(errors.length ? errors.join('；') : _('未知原因')), 'danger');
+
+			return null;
+		}).catch(function(err) {
+			self.notify(_('安装失败：') + errText(err), 'danger');
+		});
+	},
+
 	refreshLog: function() {
 		var self = this;
 
@@ -695,7 +1122,7 @@ return view.extend({
 		return this.map.save().then(function() {
 			return uci.save();
 		}).then(function() {
-			return uci.apply();
+			return safeApply();
 		}).then(function() {
 			return callReconfigure().then(function() {
 				return true;

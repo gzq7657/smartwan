@@ -1,0 +1,459 @@
+#!/usr/bin/ucode
+/*
+ * smartwan-update — 插件在线更新工具
+ *
+ * 用法：
+ *   smartwan-update --check      查询 GitHub 最新 Release，比较版本，写状态文件
+ *   smartwan-update --install    下载当前架构对应的包、校验 SHA256、opkg 安装、重启服务
+ *
+ * 设计要点（与 smartwan-geo 一致的异步模式）：
+ *   * 由守护进程通过 popen("... &") 后台拉起，自身不阻塞 ubus 事件循环；
+ *   * 进度全部写 /var/run/smartwan/update.json，前端轮询 smartwan/update_status；
+ *   * 安装会覆盖 /usr/sbin/smartwand 并重启服务，所以本进程必须完全脱离守护进程
+ *     （调用方用 `&` + 脚本内 setsid 双重保证），否则重启会把父进程一起带走。
+ *
+ * 安全：
+ *   * 只信任本仓库（gzq7657/smartwan）的 Release；
+ *   * 必须从同一 Release 的 SHA256SUMS.txt 校验通过才安装；
+ *   * 架构/包格式按本机实际情况匹配，匹配不到直接失败，不做“猜测性”降级。
+ */
+
+'use strict';
+
+let fs = require('fs');
+
+const REPO          = 'gzq7657/smartwan';
+const API_LATEST    = 'https://api.github.com/repos/' + REPO + '/releases/latest';
+const STATE_DIR     = '/var/run/smartwan';
+const STATE_FILE    = STATE_DIR + '/update.json';
+const VERSION_FILE  = '/usr/share/smartwan/VERSION';
+const TMP_DIR       = '/tmp/smartwan-update';
+
+/* ------------------------------------------------------------------ 基础工具 */
+
+function sh(cmd, timeout) {
+	let p = null;
+	let out = '';
+
+	try { p = fs.popen(cmd, 'r'); } catch (e) { return { code: -1, out: '' }; }
+
+	try { out = p.read('all') ?? ''; } catch (e) { out = ''; }
+
+	let rc = -1;
+	try { rc = p.close(); } catch (e) { rc = -1; }
+
+	return { code: (rc == null) ? -1 : int(rc), out: (type(out) == 'string') ? out : '' };
+}
+
+function sh_has_meta(cmd) {
+	/* shell 元字符：含这些就不套 timeout，避免改变管道/重定向语义。
+	   反引号用 chr(96) 构造，避免源码里出现裸反引号（工具链的字符串剥离器会误判）。 */
+	let bad = [ ';', '|', '&', '>', '<', chr(96), '$', '\n' ];
+
+	for (let i = 0; i < length(bad); i++)
+		if (index(cmd, bad[i]) >= 0)
+			return true;
+
+	return false;
+}
+
+function sh_t(cmd, timeout) {
+	/* 带超时的简单命令：只在没有 shell 元字符时套 timeout */
+	if (timeout > 0 && !sh_has_meta(cmd))
+		cmd = 'timeout ' + timeout + ' ' + cmd;
+
+	return sh(cmd);
+}
+
+function now_iso() {
+	let t = time();
+	let d = gmtime(t);
+
+	if (d == null)
+		return '';
+
+	return sprintf('%04d-%02d-%02dT%02d:%02d:%02dZ',
+		d.year, d.mon, d.mday, d.hour, d.min, d.sec);
+}
+
+function read_local_version() {
+	let txt = '';
+
+	try { txt = trim(fs.readfile(VERSION_FILE) ?? ''); } catch (e) { txt = ''; }
+
+	if (length(txt) > 0)
+		return txt;
+
+	/* 兜底：直接问包管理器 */
+	let r = sh_t("opkg status smartwan 2>/dev/null | sed -n 's/^Version: //p'", 10);
+	txt = trim(r.out);
+
+	return (length(txt) > 0) ? txt : '';
+}
+
+function read_state() {
+	let txt = '';
+
+	try { txt = fs.readfile(STATE_FILE) ?? ''; } catch (e) { txt = ''; }
+
+	if (length(txt) == 0)
+		return null;
+
+	let o = null;
+	try { o = json(txt); } catch (e) { o = null; }
+
+	return (type(o) == 'object') ? o : null;
+}
+
+function write_state(obj) {
+	try { fs.mkdir(STATE_DIR); } catch (e) { }
+
+	obj.at = now_iso();
+	obj.ts = time();
+
+	try { fs.writefile(STATE_FILE, sprintf('%J\n', obj)); } catch (e) { }
+}
+
+/* 版本比较：1.0.6-r1 与 v1.0.5-r1 这类格式。
+   返回 -1 / 0 / 1。无法解析时按字符串比较，保证不会崩。 */
+function parse_ver(v) {
+	v = trim(v ?? '');
+	v = replace(v, /^v/i, '');
+
+	/* ucode 的正则不接受 (?:...) 非捕获组，这里用普通分组：
+	   m[1..3] = 主版本，m[5] = -rN 里的 N */
+	let m = match(v, /^([0-9]+)\.([0-9]+)\.([0-9]+)(-r([0-9]+))?/);
+
+	if (m == null)
+		return null;
+
+	return [ int(m[1]), int(m[2]), int(m[3]), (m[5] == null) ? 0 : int(m[5]) ];
+}
+
+function cmp_ver(a, b) {
+	let pa = parse_ver(a);
+	let pb = parse_ver(b);
+
+	if (pa == null || pb == null) {
+		if (a == b) return 0;
+		return (a < b) ? -1 : 1;
+	}
+
+	for (let i = 0; i < 4; i++) {
+		if (pa[i] != pb[i])
+			return (pa[i] < pb[i]) ? -1 : 1;
+	}
+
+	return 0;
+}
+
+/* 本机的包格式与架构 */
+function detect_pkg() {
+	let fmt = 'ipk';
+	let arch = '';
+
+	if (sh_t('command -v apk >/dev/null 2>&1', 5).code == 0)
+		fmt = 'apk';
+
+	/* 以已装包的 Architecture 为准（ipk 包名里的架构就是它） */
+	let r = sh_t("opkg status smartwan 2>/dev/null | sed -n 's/^Architecture: //p'", 10);
+	arch = trim(r.out);
+
+	if (length(arch) == 0) {
+		r = sh_t('uname -m', 5);
+		arch = trim(r.out);
+	}
+
+	return { fmt: fmt, arch: arch };
+}
+
+/* ------------------------------------------------------------------ 检查更新 */
+
+function pick_assets(rel, info) {
+	let want = [];
+	let found = { smartwan: null, luci: null, sums: null };
+	let assets = rel.assets ?? [];
+
+	let ver = '';
+
+	/* tag_name 形如 v1.0.6-r1，资产名里用 1.0.6-r1 */
+	let tag = rel.tag_name ?? '';
+	ver = replace(tag, /^v/i, '');
+
+	for (let i = 0; i < length(assets); i++) {
+		let a = assets[i];
+		let name = a.name ?? '';
+
+		if (name == 'SHA256SUMS.txt')
+			found.sums = a.browser_download_url;
+
+		if (info.fmt == 'ipk') {
+			if (name == 'smartwan_' + ver + '_' + info.arch + '.ipk')
+				found.smartwan = a.browser_download_url;
+
+			if (name == 'luci-app-smartwan_' + ver + '_all.ipk')
+				found.luci = a.browser_download_url;
+		}
+		else {
+			if (name == 'smartwan-' + ver + '_' + info.arch + '.apk')
+				found.smartwan = a.browser_download_url;
+
+			if (name == 'luci-app-smartwan-' + ver + '_all.apk')
+				found.luci = a.browser_download_url;
+		}
+	}
+
+	return found;
+}
+
+function do_check() {
+	let st = {
+		busy: true,
+		phase: 'checking',
+		current: read_local_version(),
+		latest: '',
+		available: false,
+		error: null,
+		assets: null
+	};
+
+	write_state(st);
+
+	let r = sh_t("curl -fsSL --max-time 20 '" + API_LATEST + "'", 30);
+
+	if (r.code != 0 || length(r.out) == 0) {
+		/* curl 失败再退 wget */
+		r = sh_t("wget -q -T 20 -O - '" + API_LATEST + "'", 30);
+	}
+
+	if (r.code != 0 || length(r.out) == 0) {
+		st.busy = false;
+		st.phase = 'failed';
+		st.error = '无法访问 GitHub API（检查设备能否联网 / DNS / 证书）';
+		write_state(st);
+		return 2;
+	}
+
+	let rel = null;
+	try { rel = json(r.out); } catch (e) { rel = null; }
+
+	if (type(rel) != 'object' || type(rel.tag_name) != 'string') {
+		st.busy = false;
+		st.phase = 'failed';
+		st.error = 'GitHub 返回内容不是预期的 Release JSON';
+		write_state(st);
+		return 2;
+	}
+
+	let info = detect_pkg();
+	let found = pick_assets(rel, info);
+
+	st.latest = rel.tag_name;
+	st.available = (cmp_ver(rel.tag_name, st.current) > 0);
+	st.pkg = info;
+	st.assets = found;
+	st.body = rel.body ?? '';
+	st.html_url = rel.html_url ?? '';
+	st.busy = false;
+	st.phase = 'idle';
+	st.checked = true;
+
+	if (st.available && (found.smartwan == null || found.luci == null)) {
+		st.error = '新版 Release 里没有匹配本机的包（架构 ' + info.arch
+			+ '，格式 ' + info.fmt + '），可能是该架构尚未构建完成';
+	}
+
+	write_state(st);
+	return 0;
+}
+
+/* ------------------------------------------------------------------ 安装 */
+
+function sums_for(text, filename) {
+	let lines = split(text ?? '', '\n');
+
+	for (let i = 0; i < length(lines); i++) {
+		let l = trim(lines[i]);
+
+		if (length(l) == 0)
+			continue;
+
+		let m = match(l, /^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+
+		if (m == null)
+			continue;
+
+		if (trim(m[2]) == filename)
+			return lc(m[1]);
+	}
+
+	return null;
+}
+
+function base_name(url) {
+	let parts = split(url ?? '', '/');
+	return (length(parts) > 0) ? parts[length(parts) - 1] : '';
+}
+
+function download(url, dest) {
+	let r = sh_t("curl -fsSL --max-time 180 -o '" + dest + "' '" + url + "'", 200);
+
+	if (r.code == 0)
+		return true;
+
+	r = sh_t("wget -q -T 180 -O '" + dest + "' '" + url + "'", 200);
+
+	return (r.code == 0);
+}
+
+function sha256_of(path) {
+	let r = sh_t("sha256sum '" + path + "' 2>/dev/null", 30);
+	let m = match(trim(r.out), /^([0-9a-fA-F]{64})/);
+
+	return (m == null) ? null : lc(m[1]);
+}
+
+function do_install() {
+	let st = read_state();
+
+	if (st == null) {
+		st = { current: read_local_version(), busy: false, phase: 'idle' };
+	}
+
+	if (st.busy) {
+		/* 允许重复进入：覆盖为安装中 */
+	}
+
+	let info = st.pkg ?? detect_pkg();
+	let assets = st.assets ?? null;
+
+	st.busy = true;
+	st.phase = 'downloading';
+	st.error = null;
+	st.installed = false;
+	write_state(st);
+
+	if (assets == null || assets.smartwan == null || assets.luci == null || assets.sums == null) {
+		st.busy = false;
+		st.phase = 'failed';
+		st.error = '缺少下载地址，请先执行「检查更新」';
+		write_state(st);
+		return 2;
+	}
+
+	sh_t('rm -rf ' + TMP_DIR, 10);
+	sh_t('mkdir -p ' + TMP_DIR, 10);
+
+	let files = [ assets.smartwan, assets.luci ];
+	let local = [];
+
+	for (let i = 0; i < length(files); i++) {
+		let name = base_name(files[i]);
+		let dest = TMP_DIR + '/' + name;
+
+		if (!download(files[i], dest)) {
+			st.busy = false;
+			st.phase = 'failed';
+			st.error = '下载失败：' + name;
+			write_state(st);
+			return 2;
+		}
+
+		local[i] = dest;
+	}
+
+	/* 校验 SHA256SUMS */
+	st.phase = 'verifying';
+	write_state(st);
+
+	let sums_path = TMP_DIR + '/SHA256SUMS.txt';
+
+	if (!download(assets.sums, sums_path)) {
+		st.busy = false;
+		st.phase = 'failed';
+		st.error = '下载 SHA256SUMS.txt 失败，拒绝在无法校验的情况下安装';
+		write_state(st);
+		return 2;
+	}
+
+	let sums_txt = '';
+	try { sums_txt = fs.readfile(sums_path) ?? ''; } catch (e) { sums_txt = ''; }
+
+	for (let i = 0; i < length(local); i++) {
+		let name = base_name(local[i]);
+		let want = sums_for(sums_txt, name);
+		let got = sha256_of(local[i]);
+
+		if (want == null) {
+			st.busy = false;
+			st.phase = 'failed';
+			st.error = 'SHA256SUMS.txt 里没有 ' + name + ' 的校验值，拒绝安装';
+			write_state(st);
+			return 2;
+		}
+
+		if (got == null || got != want) {
+			st.busy = false;
+			st.phase = 'failed';
+			st.error = 'SHA256 校验失败：' + name + '（期望 ' + substr(want, 0, 12)
+				+ '…，实际 ' + ((got == null) ? '无法计算' : substr(got, 0, 12) + '…') + '）';
+			write_state(st);
+			return 2;
+		}
+	}
+
+	/* 安装 */
+	st.phase = 'installing';
+	write_state(st);
+
+	let cmd = '';
+
+	if (info.fmt == 'apk')
+		cmd = 'apk add --allow-untrusted --force-overwrite ' + local[0] + ' ' + local[1];
+	else
+		cmd = 'opkg install --force-reinstall ' + local[0] + ' ' + local[1];
+
+	let ir = sh_t(cmd, 300);
+
+	if (ir.code != 0) {
+		st.busy = false;
+		st.phase = 'failed';
+		st.error = '安装失败（退出码 ' + ir.code + '）：' + trim(ir.out);
+		write_state(st);
+		return 2;
+	}
+
+	st.installed = true;
+	st.phase = 'done';
+	st.current = read_local_version();
+	st.busy = false;
+	st.error = null;
+	write_state(st);
+
+	/* 装完立刻重下发；installed 版本已经是新的，这里只重建数据面 */
+	sh_t('ubus call smartwan reconfigure', 120);
+	sh_t('rm -rf ' + TMP_DIR, 10);
+
+	return 0;
+}
+
+/* ------------------------------------------------------------------ 入口 */
+
+let argv = ARGV ?? [];
+let mode = '';
+
+for (let i = 0; i < length(argv); i++) {
+	if (argv[i] == '--check' || argv[i] == 'check')
+		mode = 'check';
+	else if (argv[i] == '--install' || argv[i] == 'install')
+		mode = 'install';
+}
+
+if (mode == 'check')
+	exit(do_check());
+
+if (mode == 'install')
+	exit(do_install());
+
+print('用法: smartwan-update --check | --install\n');
+exit(1);
