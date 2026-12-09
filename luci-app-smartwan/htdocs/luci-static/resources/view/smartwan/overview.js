@@ -672,6 +672,7 @@ return view.extend({
 		var nodes = [];
 
 		var version = (v.version != null && String(v.version).length) ? String(v.version) : '—';
+		var uiVer = (v.ui_version != null && String(v.ui_version).length) ? String(v.ui_version) : '—';
 		var running = (v.running === true);
 		var busy = (st && st.busy === true);
 		var available = (st && st.available === true);
@@ -680,11 +681,20 @@ return view.extend({
 
 		nodes.push(E('table', { 'class': 'table' }, [
 			cellRow(_('当前版本'), version),
+			cellRow(_('界面版本'), uiVer),
 			cellRow(_('运行状态'), running
 				? _('运行中') + ((v.uptime != null) ? '（' + fmtDuration(v.uptime) + '）' : '')
 				: _('未运行')),
 			cellRow(_('最新版本'), latest)
 		]));
+
+		// 两个包分开打包，可能出现「内核已升级、LUCI 包没升」的半更新状态：
+		// 界面读的是新接口、后端还是旧的（或反之），症状很难猜，这里直接点名。
+		if (uiVer !== '—' && version !== '—' && uiVer !== version) {
+			nodes.push(E('div', { 'class': 'alert-message warning' }, [
+				_('界面与内核版本不一致，建议用同一个版本的安装包重新安装')
+			]));
+		}
 
 		if (busy) {
 			var phaseText = {

@@ -1888,12 +1888,43 @@ function d_version() {
 	return v;
 }
 
+/* LuCI 包版本：核心包与前端包各自独立打包，升级时可能一个成功一个失败，
+   所以两个版本都要能读到，便于前端提示「界面与内核版本不一致」。 */
+function d_ui_version() {
+	let v = '';
+
+	if (D_FS != null) {
+		try { v = sw__trim(D_FS.readfile('/usr/share/smartwan/UI_VERSION') ?? ''); } catch (e) { v = ''; }
+	}
+
+	if (length(v) > 0)
+		return v;
+
+	for (let i = 0; i < 2; i++) {
+		let cmd = (i == 0)
+			? "opkg status luci-app-smartwan 2>/dev/null | sed -n 's/^Version: //p'"
+			: "apk info -v luci-app-smartwan 2>/dev/null | sed -n 's/^luci-app-smartwan-//p'";
+
+		let r = null;
+		try { r = sw_run(cmd, 10); } catch (e) { r = null; }
+
+		if (type(r) == 'object' && type(r.out) == 'string') {
+			let o = sw__trim(r.out);
+
+			if (length(o) > 0)
+				return o;
+		}
+	}
+
+	return null;
+}
+
 function swd_method_version(req, msg) {
 	let st = d_update_state();
 
 	return {
 		version: d_version(),
-		ui_version: null,
+		ui_version: d_ui_version(),
 		running: true,
 		uptime: sw_mono() - D.t0,
 		generation: D.generation,

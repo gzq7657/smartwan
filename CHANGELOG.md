@@ -2,6 +2,16 @@
 
 版本号规则：`PKG_VERSION-PKG_RELEASE`（例：`1.0.1-1`）；Git 提交信息里写作 `v1.0.1-r1`。
 
+## 未发布（main，v1.0.6-r1 之后的增量）
+
+- 版本一致性提示：`version` 方法新增 `ui_version`（`luci-app-smartwan` 独立打包，读
+  `/usr/share/smartwan/UI_VERSION`，缺失时回退查包管理器）。两个包分开升级时可能出现
+  「内核升了、界面没升」的半更新状态，概览页会直接提示版本不一致。
+  （`v1.0.6-r1` 的包里没有这一项，该版本 `ui_version` 为 `null`，界面不显示该行。）
+- 推送工具（`tools/gh_push.py`）：支持 `--tag` 打标签触发 Release，并校验标签与
+  `Makefile` 版本一致；同时尊重 `.gitignore` 里写死的路径，避免把与插件无关的本地产物
+  一起推上去。
+
 ## v1.0.6-r1（2026-12-09）
 
 **新增：插件总开关 / 运行状态 / 当前版本 / 在线更新 / 依赖自检与一键安装 / GEO 数据硬门禁；
@@ -44,6 +54,13 @@
   改为 `uci -q get smartwan.geo.source | tr ' \t' '\n\n'` 再剔除空行。真机已验证 10 个数据文件
   全部生成（`cn_v4` 4144 条、`cn_v6` 1287 条、各运营商 v4/v6 齐全），
   `/usr/share/smartwan/data/*.nft` 落盘，`uci smartwan.geo.last_update` 正常更新。
+- 门禁与升级体验：postinst 在无 GEO 数据时把 `enabled` 置 0 并记下 `pending_enable=1`
+  （保留用户原来的启用意图），GEO 数据到位后 `geo_reload` 恢复启用并清掉标记 ——
+  否则升级完插件会一直是关的，用户只看到「没生效」却不知道原因。
+- CI 兼容：v1.0.6 起「无 GEO 数据不启用」会让 QEMU 冒烟测试合理地失败（guest 不联网、
+  下载不到 GEO）。`scripts/smoke.sh` 增加第 0 步：缺数据时按 `geo_status` 给出的集合名与
+  family 播种最小合规样本（v4 用 `127.0.0.0/8`、v6 用 `::1/128`），让数据面检查继续有效；
+  已有真实数据时不动它。真机两条路径均验证：播种后 7 项全 PASS、真实数据 md5 不变。
 
 - 根因（ubus code 2，最关键）：真机 Kwrt 25.12 的 ucode `b885dd0f` 对自发布对象的方法
   **严格校验入参** —— `uc_ubus_object_call_args()` 遇到没有在 `args` 里声明的字段就直接返回

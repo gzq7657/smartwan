@@ -87,6 +87,10 @@ define Package/luci-app-smartwan/install
 	$(INSTALL_DATA) ./root/usr/share/rpcd/acl.d/luci-app-smartwan.json \
 		$(1)/usr/share/rpcd/acl.d/luci-app-smartwan.json
 
+	# ---- 前端包版本（ubus version 的 ui_version 读它，便于发现界面与内核版本不一致）----
+	$(INSTALL_DIR) $(1)/usr/share/smartwan
+	echo "$(PKG_VERSION)-r$(PKG_RELEASE)" > $(1)/usr/share/smartwan/UI_VERSION
+
 	# ---- 翻译：优先编译 .lmo；没有 po2lmo（未构建 luci-base）时退回装 .po ----
 	if [ -f "$(STAGING_DIR_HOST)/bin/po2lmo" ] && [ -f ./po/zh_Hans/smartwan.po ]; then \
 		$(INSTALL_DIR) $(1)/usr/lib/lua/luci/i18n; \

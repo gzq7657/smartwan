@@ -74,9 +74,9 @@ let swd_on_health_change = null, d_reconf_timer_cb = null, d_schedule_reconfigur
 let swd_method_reconfigure = null, swd_method_switch = null, swd_method_flush = null, swd_method_probe = null, swd_method_notify = null, swd_method_log = null;
 let swd_method_geo_status = null, swd_method_geo_update = null, swd_method_geo_reload = null, d_dep_ok = null, d_deps_check = null, d_deps_install_state = null;
 let d_deps_spawn = null, d_geo_ready = null, swd_method_deps_status = null, swd_method_deps_install = null, d_update_script = null, d_update_script_ok = null;
-let d_update_state = null, d_update_spawn = null, d_version = null, swd_method_version = null, swd_method_update_check = null, swd_method_update_status = null;
-let swd_method_update_do = null, swd_method_audit = null, swd_method_snapshots = null, swd_method_snapshot = null, swd_method_rollback = null, swd_method_diag = null;
-let d_method_wrap = null, d_methods = null, d_heartbeat = null, d_heartbeat_start = null, d_main = null;
+let d_update_state = null, d_update_spawn = null, d_version = null, d_ui_version = null, swd_method_version = null, swd_method_update_check = null;
+let swd_method_update_status = null, swd_method_update_do = null, swd_method_audit = null, swd_method_snapshots = null, swd_method_snapshot = null, swd_method_rollback = null;
+let swd_method_diag = null, d_method_wrap = null, d_methods = null, d_heartbeat = null, d_heartbeat_start = null, d_main = null;
 
 // ===== common.uc =========================================================
 /*
@@ -14035,12 +14035,43 @@ d_version = function() {
 	return v;
 };
 
+/* LuCI 包版本：核心包与前端包各自独立打包，升级时可能一个成功一个失败，
+   所以两个版本都要能读到，便于前端提示「界面与内核版本不一致」。 */
+d_ui_version = function() {
+	let v = '';
+
+	if (D_FS != null) {
+		try { v = sw__trim(D_FS.readfile('/usr/share/smartwan/UI_VERSION') ?? ''); } catch (e) { v = ''; }
+	}
+
+	if (length(v) > 0)
+		return v;
+
+	for (let i = 0; i < 2; i++) {
+		let cmd = (i == 0)
+			? "opkg status luci-app-smartwan 2>/dev/null | sed -n 's/^Version: //p'"
+			: "apk info -v luci-app-smartwan 2>/dev/null | sed -n 's/^luci-app-smartwan-//p'";
+
+		let r = null;
+		try { r = sw_run(cmd, 10); } catch (e) { r = null; }
+
+		if (type(r) == 'object' && type(r.out) == 'string') {
+			let o = sw__trim(r.out);
+
+			if (length(o) > 0)
+				return o;
+		}
+	}
+
+	return null;
+};
+
 swd_method_version = function(req, msg) {
 	let st = d_update_state();
 
 	return {
 		version: d_version(),
-		ui_version: null,
+		ui_version: d_ui_version(),
 		running: true,
 		uptime: sw_mono() - D.t0,
 		generation: D.generation,

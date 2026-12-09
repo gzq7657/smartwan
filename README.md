@@ -45,6 +45,17 @@ uci ──► smartwand(ucode/uloop/ubus) ──► nft -f   (/var/run/smartwan/
 * **双栈**：IPv4/IPv6 共用同一个 mark 与表号。
 * **会话粘滞**：命中即 `ct mark set` + `meta mark set`，整条会话固定出口；`hash` 模式可做五元组粘滞。
 * **原生 LuCI 界面**（纯客户端 JS）：10 个页面（概览/线路/负载/策略/域名/日志 + GEO 库/分流模板/代理兼容/工具）。
+* **插件总开关 + 运行状态 + 当前版本**：全局设置页顶部就是总开关，概览页显示运行状态、版本号、
+  GEO 数据就绪情况与依赖健康度。
+* **在线更新**：`ubus call smartwan version` 读本机版本，`update_check` 去 GitHub 比对最新 Release，
+  `update_do` 按本机包管理器（`opkg`/`apk`）与架构挑资产、**校验 `SHA256SUMS.txt`** 后一键安装并重下发。
+  命令行等价：`smartwan-update --check` / `smartwan-update --install`。
+* **依赖自检与一键安装**：装完立刻检查 `nft` / `ip` / `ucode` / `ucode-mod-*` / 下载工具，
+  缺什么在「概览」页一键装回（`smartwan-deps --install`）。判据是**能力探测**而不是包状态 ——
+  「包标记 installed 但二进制被删」会让 `opkg install` 直接说已安装却什么都不做，旧判据会误报成功。
+* **GEO 数据硬门禁**：没有 GEO 数据**不允许启用插件**（`settings.enabled` 会被下发层拒绝并保持数据面为空），
+  避免用不完整的数据分流把流量导错。升级时若原本是启用的，会记录 `pending_enable`，
+  GEO 数据到位后自动恢复启用，不需要用户再手动打开。
 * **幂等下发**：全部下发经同一把锁 + 单次 `nft -f` 原子替换，`applied.json` 记录旧状态可精确回收。
 * **不做 NAT**：沿用 fw4 zone 的 `masquerade`，避免和防火墙抢职责。
 
@@ -736,9 +747,16 @@ make package/smartwan/compile package/luci-app-smartwan/compile V=s
 | `conntrack`（feed 里常为 `conntrack-tools`） | 切线路时按 mark 清会话、排障 |
 | `ucode` + `ucode-mod-{fs,uci,ubus,uloop,log,socket,netaddr}` | 守护进程与模块 |
 | `libubox` / `jshn` / `procd` | ubus 绑定、服务管理 |
-| `curl` **或** `wget`（+ CA 证书，默认 `ca-bundle`） | GEO 数据拉取（可选功能；离线导入则不需要） |
+| `curl` **或** `wget`（+ CA 证书，默认 `ca-bundle`） | GEO 数据拉取、检查更新（可选功能；离线导入则不需要） |
 | `dnsmasq-full`（可选，推荐） | 域名分流 `nftset` |
 | `luci-base` | LuCI 界面 |
+
+> 装完包会自动跑一次依赖自检（`ubus call smartwan deps_status`）。缺项可在
+> 「网络 → 多线管理 → 多线概览」的「运行依赖」里一键安装，等价命令
+> `smartwan-deps --install`。
+>
+> **注意自举**：`opkg`/`apk` 自己要用下载器拉包，所以本机连 `curl`/`wget` 都没有时
+> 无法自动装回下载工具（会明确提示手动安装）。这也是唯一需要手工介入的依赖场景。
 
 ---
 
@@ -834,6 +852,26 @@ ubus call smartwan switch '{"interface":"wan2"}'   # 临时只走某条线（重
 ubus call smartwan flush '{"interface":"wan2"}'    # 按 mark 清该线路会话
 smartwan status | iface | switch | flush | apply | log     # CLI 等价命令
 ```
+
+### 13.2.1 版本 / 在线更新 / 依赖
+
+```sh
+ubus call smartwan version                    # 当前版本 + 运行状态 + GEO 就绪 + 有无更新
+ubus call smartwan deps_status                # 9 项依赖的健康度（ok / missing[]）
+ubus call smartwan deps_install               # 后台一键安装缺失依赖（写 deps-install.json）
+ubus call smartwan update_check               # 后台查 GitHub 最新 Release
+ubus call smartwan update_status              # 更新过程状态（写 update.json）
+ubus call smartwan update_do                  # 一键安装更新（校验 SHA256 后重装并重下发）
+
+smartwan-update --check                       # 命令行等价：检查更新
+smartwan-update --install                     # 命令行等价：安装更新
+smartwan-deps --install                       # 命令行等价：装齐依赖
+cat /usr/share/smartwan/VERSION               # 本机版本（打包时生成，如 1.0.6-r1）
+```
+
+> GEO 数据未就绪时 `settings.enabled` 会被下发层拒绝（`reconfigure` 返回 `ok:false` 且数据面清空）。
+> 此时先去「GEO 库」页点「立即更新」，或命令行 `smartwan geo update`；数据到位后会自动重下发，
+> 升级前处于启用状态的还会自动恢复启用。
 
 ### 13.3 GEO
 
