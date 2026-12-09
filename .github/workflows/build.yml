@@ -599,19 +599,44 @@ jobs:
         run: |
           set -eu
           mkdir -p dist
-          # artifact 保留了 bin/packages/... 的目录结构，且 luci 界面包（all）
-          # 在每个架构的 artifact 里各有一份 —— 摊平，all 包只留一份
-          find pkgs -type f \( -name '*.ipk' -o -name '*.apk' \) | sort | while read -r f; do
+          # artifact 目录名是 pkg-<arch>-<fmt>，用它给 .apk 补上架构后缀。
+          # ★ apk 的包名**不含架构**（三个架构都叫 smartwan-1.0.4-r1.apk），
+          #   直接摊平会互相覆盖 —— 实测第一版 Release 里只剩 1 个 apk（x86_64），
+          #   另外两个架构的包被覆盖掉了。ipk 的包名自带架构，无需改。
+          find pkgs -type f \( -name 'smartwan*.apk' -o -name 'smartwan*.ipk' \
+                              -o -name 'luci-app-smartwan*.apk' \
+                              -o -name 'luci-app-smartwan*.ipk' \) \
+            | sort | while read -r f; do
             base=$(basename "$f")
+            rest=${f#pkgs/}
+            art=${rest%%/*}
+            af=${art#pkg-}
+            arch=${af%-apk}
+            arch=${arch%-ipk}
             case "$base" in
-            luci-app-smartwan*)
-              [ -e "dist/$base" ] || cp "$f" "dist/$base" ;;
-            *)
-              cp "$f" "dist/$base" ;;
+              *.apk)
+                case "$base" in
+                # luci 界面包是 all 包，各架构各一份但内容相同 → 只留一份，标 _all
+                luci-app-smartwan*) dst="dist/${base%.apk}_all.apk" ;;
+                *)                  dst="dist/${base%.apk}_${arch}.apk" ;;
+                esac
+                ;;
+              *)
+                dst="dist/$base"
+                ;;
             esac
+            [ -e "$dst" ] || cp "$f" "$dst"
           done
+          echo "---- dist ----"
           ls -l dist
-          # 校验和（不把自己算进去）
+          echo "---- 资产数量自检（应为 3 ipk + 3 apk + luci ipk + luci apk + SHA256SUMS = 9）----"
+          n_apk=$(find dist -maxdepth 1 -name 'smartwan*.apk' | wc -l)
+          n_ipk=$(find dist -maxdepth 1 -name 'smartwan*.ipk' | wc -l)
+          echo "smartwan: apk=$n_apk ipk=$n_ipk"
+          if [ "$n_apk" -lt 3 ] || [ "$n_ipk" -lt 3 ]; then
+            echo "::error::资产数量不足：apk=$n_apk ipk=$n_ipk（apk 包名不含架构，摊平时必须补后缀）"
+            exit 1
+          fi
           ( cd dist && find . -maxdepth 1 -type f \( -name '*.ipk' -o -name '*.apk' \) \
                          -printf '%f\n' | sort | xargs -r sha256sum > SHA256SUMS.txt )
           cat dist/SHA256SUMS.txt

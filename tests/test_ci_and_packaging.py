@@ -457,6 +457,16 @@ class TestRepoHygiene(unittest.TestCase):
             self.assertIn(want, text, f"verify-device.sh 缺少检查：{want}")
         self.assertIn("exit 1", text, "有 FAIL 时必须返回非零退出码")
 
+    def test_release_assets_disambiguate_apk_by_arch(self):
+        """apk 包名不含架构，Release 摊平到 dist/ 时必须补 <arch> 后缀。
+
+        实测：第一版 Release 里只有 1 个 apk（x86_64，301740 字节），
+        aarch64_generic 与 mipsel_24kc 的 apk 因为同名被互相覆盖掉了。
+        """
+        runs = " ".join(str(s.get("run", "")) for s in self.jobs["release"]["steps"])
+        self.assertIn("${base%.apk}_${arch}.apk", runs, "Release 资产名应带架构后缀")
+        self.assertIn("资产数量不足", runs, "应有资产数量自检（apk/ipk 各 >= 3）")
+
     def test_smoke_skips_ipv6_when_no_default_route(self):
         """smoke.sh 的 IPv6 断言必须「没有 v6 默认路由就 SKIP」。
 
