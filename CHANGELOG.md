@@ -139,6 +139,18 @@
 - 顺带让 `tools/verify_all.py` 的临时目录清理容错（遇到目录用 `shutil.rmtree`），
   避免本机残留把静态验证误判成失败。
 
+**新增：打 tag 自动发 GitHub Release**
+
+- 之前 CI 只把包上传成 artifact（7 天后过期），**不会**产生 Release。
+- 新增 job `release`：`if: startsWith(github.ref, 'refs/tags/v')`，
+  `needs: [build-primary, build-rest, smoke]`（三个全绿才发），job 级提权
+  `contents: write`；拉全部 artifact → 摊平成 `dist/`（`luci-app-smartwan` all 包只留一份）
+  → 生成 `SHA256SUMS.txt` → `softprops/action-gh-release@v2` 发布。
+  tag 里带 `-`（如 `v1.0.4-rc1`）自动当 prerelease。
+- 刻意**不在 main 上自动发**：否则每次提交都是一个「版本」，tag 就没意义了。
+- 契约测试加了 4 条断言守住这些（只在 tag 触发 / needs 三个 job / contents: write /
+  资产带校验和）。
+
 ## v1.0.4-r1（2026-12-09）
 
 首个**在 GitHub Actions 上真实构建成功**的版本（x86_64 产出 `apk`，`cidr-unit` 全绿）。

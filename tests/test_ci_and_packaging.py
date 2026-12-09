@@ -44,7 +44,29 @@ class TestWorkflow(unittest.TestCase):
 
     def test_expected_jobs(self):
         self.assertEqual(sorted(self.jobs),
-                         ["build-primary", "build-rest", "cidr-unit", "smoke"])
+                         ["build-primary", "build-rest", "cidr-unit", "release", "smoke"])
+
+    def test_release_only_on_tags_and_needs_verified_builds(self):
+        """Release 只在推 v* tag 时发，且必须等三个 build/smoke job 全绿。
+
+        设计取舍：push 到 main 只产 7 天过期的 artifact，不产生版本记录 ——
+        否则每次提交都是一个「版本」，tag 就没意义了；宁可没有 Release，
+        也不要发一个没被 build/smoke 验过的包。
+        """
+        rel = self.jobs["release"]
+        # 只在 tag 上触发
+        self.assertIn("refs/tags/", str(rel.get("if")), "release 必须限定在 tag 上触发")
+        need = rel.get("needs")
+        need = [need] if isinstance(need, str) else list(need or [])
+        self.assertEqual(sorted(need), ["build-primary", "build-rest", "smoke"],
+                         "release 必须等三个 job 全绿")
+        # 顶层是 contents: read，Release 需要 job 级提权
+        self.assertEqual((rel.get("permissions") or {}).get("contents"), "write",
+                         "release job 需要 contents: write")
+        raw = str(rel)
+        self.assertIn("softprops/action-gh-release@v2", raw, "缺少创建 Release 的 action")
+        self.assertIn("prerelease", raw, "tag 带 - 时应标记为 prerelease")
+        self.assertIn("SHA256SUMS", raw, "Release 资产应带校验和")
 
     def test_needs_are_valid(self):
         for name, job in self.jobs.items():

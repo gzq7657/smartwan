@@ -960,6 +960,9 @@ build-rest（其余 5 个组合，矩阵并行）
       │                    cidr-unit（与构建无关，可并行）
       ▼                          │
 smoke（QEMU，needs: [build-primary, build-rest]，if: !cancelled()）
+      │
+      ▼（仅推 v* tag 时）
+release（汇总 6 个包 + SHA256SUMS，创建 GitHub Release）
 ```
 
 **为什么要两阶段**：6 个组合同时开跑时，一个**共同**错误会一次烧掉 6 份 20 分钟
@@ -1057,6 +1060,25 @@ runner 时间，而且 6 条红叉会把真正的原因埋掉。实测踩过一�
 > 选择"注入 + rc.local 首启跑"而不是 SSH/expect：官方镜像 root 空密码且没有预置
 > authorized_keys，靠控制台喂命令既慢又脆；把脚本塞进镜像让 guest 自己跑完再 poweroff，
 > 全程只有退出码一个判据，稳定得多。
+
+**job 5 `release`（仅推 `v*` tag 时，`needs: [build-primary, build-rest, smoke]`）**
+—— 把 6 个包发成 GitHub Release：
+
+1. `actions/download-artifact` 以 `pattern: pkg-*` 拉全部 artifact；
+2. 摊平成 `dist/`（`luci-app-smartwan` 是 all 包，每个架构各有一份，只留一份）；
+3. 生成 `SHA256SUMS.txt` 一并作为资产上传；
+4. `softprops/action-gh-release@v2` 创建 Release，`generate_release_notes: true`；
+   tag 名里带 `-`（如 `v1.0.4-rc1`）自动当 **prerelease**。
+
+设计取舍：
+
+* **push 到 main 不发 Release**，只产 artifact（7 天后过期）——否则每次提交都是一个
+  「版本」，tag 就失去意义；
+* **三个 job 必须全绿才发**：宁可没有 Release，也不要发一个没被 build/smoke 验过的包；
+* workflow 顶层 `permissions: contents: read`，只有这个 job 提权到 `contents: write`。
+
+发布操作：`git tag v1.0.4-r1 && git push origin v1.0.4-r1`（本仓库无 git 环境时，
+可用 GitHub 网页 "Create a new release" 直接打 tag，效果相同）。
 
 ---
 

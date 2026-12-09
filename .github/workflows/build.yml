@@ -454,3 +454,61 @@ jobs:
             ci-image-release.txt
           if-no-files-found: warn
           retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # Job 5：发布 GitHub Release（**只在推 v* tag 时**）
+  #   * push 到 main 只产 artifact（7 天后过期），不产生版本记录 ——
+  #     否则每次提交都是一个「版本」，tag 就失去意义了。
+  #   * tag 名里带 `-`（如 v1.0.4-rc1）自动当作 prerelease。
+  #   * 需要 contents: write（workflow 顶层是只读，这里按 job 提权）。
+  #   * 三个 build/smoke job 必须全绿才发：宁可没有 Release，也不要发一个没验过的。
+  # ---------------------------------------------------------------------------
+  release:
+    name: release
+    runs-on: ubuntu-latest
+    needs:
+      - build-primary
+      - build-rest
+      - smoke
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    permissions:
+      contents: write
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 下载全部包 artifact
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pkg-*
+          path: pkgs
+
+      - name: 汇总包并生成 SHA256SUMS
+        run: |
+          set -eu
+          mkdir -p dist
+          # artifact 保留了 bin/packages/... 的目录结构，且 luci 界面包（all）
+          # 在每个架构的 artifact 里各有一份 —— 摊平，all 包只留一份
+          find pkgs -type f \( -name '*.ipk' -o -name '*.apk' \) | sort | while read -r f; do
+            base=$(basename "$f")
+            case "$base" in
+            luci-app-smartwan*)
+              [ -e "dist/$base" ] || cp "$f" "dist/$base" ;;
+            *)
+              cp "$f" "dist/$base" ;;
+            esac
+          done
+          ls -l dist
+          # 校验和（不把自己算进去）
+          ( cd dist && find . -maxdepth 1 -type f \( -name '*.ipk' -o -name '*.apk' \) \
+                         -printf '%f\n' | sort | xargs -r sha256sum > SHA256SUMS.txt )
+          cat dist/SHA256SUMS.txt
+
+      - name: 创建 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          # tag 里带 - 的当预发布（如 v1.0.4-rc1）
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
