@@ -182,6 +182,23 @@
   smartwan 开头），smoke 注入侧同样修正。契约测试改成用 `fnmatch` 拿**真实包名**
   （连字符 + 下划线各两种）去验 glob，防止再写窄。
 
+**修复 16：Release 里的 apk 只有 1 个 —— 包名不含架构，摊平时互相覆盖**
+
+- 首个 Release（`v1.0.4-r1`，run 48228163897）资产清单：
+  ```
+  smartwan-1.0.4-r1.apk                   301740        ← 只有 x86_64
+  smartwan_1.0.4-r1_x86_64.ipk            302748
+  smartwan_1.0.4-r1_aarch64_generic.ipk   303783        ← ipk 三个架构齐全
+  smartwan_1.0.4-r1_mipsel_24kc.ipk       301974
+  ```
+- 根因：**apk 包名不含架构**（三个架构都叫 `smartwan-1.0.4-r1.apk`），
+  Release job 把它们摊平到 `dist/` 时同名互相覆盖，只剩最后拷进去的 x86_64。
+  ipk 的包名自带架构，所以没暴露。
+- 改法：摊平时从 artifact 目录名 `pkg-<arch>-<fmt>` 取出 arch，apk 资产改名为
+  `smartwan-1.0.4-r1_<arch>.apk`；luci 界面包是 all 包，统一标 `_all` 只留一份；
+  并加**资产数量自检**（apk/ipk 各 < 3 直接 `::error::` 失败），防止再次静默丢包。
+  契约测试同步锁住这条。
+
 **修复 15：冒烟全链打通，只剩一条过严断言（IPv6）**
 
 - 串口日志显示整条链路都通了：

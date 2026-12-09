@@ -463,7 +463,8 @@ class TestRepoHygiene(unittest.TestCase):
         实测：第一版 Release 里只有 1 个 apk（x86_64，301740 字节），
         aarch64_generic 与 mipsel_24kc 的 apk 因为同名被互相覆盖掉了。
         """
-        runs = " ".join(str(s.get("run", "")) for s in self.jobs["release"]["steps"])
+        wf = yaml.safe_load(read(WF))
+        runs = " ".join(str(s.get("run", "")) for s in wf["jobs"]["release"]["steps"])
         self.assertIn("${base%.apk}_${arch}.apk", runs, "Release 资产名应带架构后缀")
         self.assertIn("资产数量不足", runs, "应有资产数量自检（apk/ipk 各 >= 3）")
 
