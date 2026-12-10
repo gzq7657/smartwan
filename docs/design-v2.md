@@ -312,9 +312,9 @@ CLI 追加：`smartwan geo status|update|reload`、`smartwan audit`、`smartwan 
 
 | 页面 | 菜单 | 内容 |
 |---|---|---|
-| `geo.js` | 网络 → 多线管理 → GEO 库 | 数据集状态（条数/更新时间/来源 URL）、立即更新、自动更新开关、数据源编辑、合并预览 |
-| `split.js` | 网络 → 多线管理 → 分流模板 | 一键生成「国内直连 + 非国内走 X」两条策略；运营商优先模式配置；预览生成的 nft 规则 |
-| `proxy.js` | 网络 → 多线管理 → 代理兼容 | 审计报告（检测到的插件、mark 冲突、优先级建议）+ `respect_foreign_mark`/`mode`/`proxy_mark` 开关 |
+| `geo.js` | 网络 → SmartWan → GEO 库 | 数据集状态（条数/更新时间/来源 URL）、立即更新、自动更新开关、数据源编辑、合并预览 |
+| `split.js` | 网络 → SmartWan → 分流模板 | 一键生成「国内直连 + 非国内走 X」两条策略；运营商优先模式配置；预览生成的 nft 规则 |
+| `proxy.js` | 网络 → SmartWan → 代理兼容 | 审计报告（检测到的插件、mark 冲突、优先级建议）+ `respect_foreign_mark`/`mode`/`proxy_mark` 开关 |
 | `tools.js` | 状态 → smartwan 工具 | 快照列表/创建/回滚、`diag` 输出下载、`nft -c` 预检结果 |
 
 `interfaces.js` 增加只读列：识别到的运营商（自动/手动）、公网 IP、当前 mark/表号。

@@ -1,6 +1,6 @@
 {
 	"admin/network/smartwan": {
-		"title": "多线管理",
+		"title": "SmartWan",
 		"order": 30,
 		"action": {
 			"type": "firstchild"
@@ -133,7 +133,7 @@
 
 
 	"admin/status/smartwan": {
-		"title": "多线概览",
+		"title": "SmartWan 概览",
 		"order": 40,
 		"action": {
 			"type": "view",
@@ -145,7 +145,7 @@
 	},
 
 	"admin/status/smartwan_log": {
-		"title": "多线日志",
+		"title": "SmartWan 日志",
 		"order": 41,
 		"action": {
 			"type": "view",

@@ -385,17 +385,17 @@ function sw_health_stop()
 | 文件 | 菜单 | 内容 |
 |---|---|---|
 | `overview.js` | 状态 → smartwan 概览 | 线路卡片（状态/实时速率/延迟/丢包/权重/是否参与调度）、一键切换、全局开关、事件日志尾 |
-| `interfaces.js` | 网络 → 多线管理 → 线路 | `form.GridSection` 编辑 uci `interface` 段（含探测参数、权重、备用） |
-| `balance.js` | 网络 → 多线管理 → 负载均衡 | `balance` 段：模式、成员勾选、会话保持 |
-| `policies.js` | 网络 → 多线管理 → 策略路由 | `policy` 段表格（priority、匹配条件、目标），支持上移/下移改 priority |
-| `domains.js` | 网络 → 多线管理 → 域名分流 | 汇总所有 `dst_domain`，按策略分组展示；提供批量导入文本 |
+| `interfaces.js` | 网络 → SmartWan → 线路 | `form.GridSection` 编辑 uci `interface` 段（含探测参数、权重、备用） |
+| `balance.js` | 网络 → SmartWan → 负载均衡 | `balance` 段：模式、成员勾选、会话保持 |
+| `policies.js` | 网络 → SmartWan → 策略路由 | `policy` 段表格（priority、匹配条件、目标），支持上移/下移改 priority |
+| `domains.js` | 网络 → SmartWan → 域名分流 | 汇总所有 `dst_domain`，按策略分组展示；提供批量导入文本 |
 | `log.js` | 状态 → smartwan 日志 | `ubus smartwan log` 输出 |
 
 约束：
 - 只用 LuCI 客户端 API：`view.extend({load, render})`、`form.Map/GridSection`、`rpc.declare({object:'smartwan'})`、`poll.add()`、`E()`、`_()`。
 - 不引用任何 `view/mwan3/*` 样式；自带 `smartwan.css`（放 `htdocs/luci-static/resources/view/smartwan/smartwan.css`）。
 - ACL（`root/usr/share/rpcd/acl.d/luci-app-smartwan.json`）：`ubus.smartwan`（全部方法）+ `uci.smartwan`（read/write）+ `service.smartwan`（read/restart）。
-- 菜单（`root/usr/share/luci/menu.d/luci-app-smartwan.json`）：一级「网络 → 多线管理」，二级 5 项；权限 `luci-app-smartwan`。
+- 菜单（`root/usr/share/luci/menu.d/luci-app-smartwan.json`）：一级「网络 → SmartWan」，二级 5 项；权限 `luci-app-smartwan`。
 - 中文文案：`po/zh-cn/smartwan.po` + `po/templates/smartwan.pot`，源码里 `_()` 直接写中文原文。
 
 ---

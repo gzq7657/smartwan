@@ -39,7 +39,7 @@
 | [3. 架构](#3-架构数据面与控制面) | 一个包怎么被选线 |
 | [4. 与 mwan3 / pbr 对比](#4-与-mwan3--pbr-的对比) | 为什么不用现成的 |
 | [5. GEO 库](#5-geo-库运营商--国内地址库) | 数据源 / 在线更新 / 离线导入 |
-| [6. 分流模板](#6-分流模板) | 一键国内直连 / 运营商优先 |
+| [6. 国内 / 非国内分流](#6-国内--非国内分流策略路由--代理兼容设置) | 非国内流量目标（v4/v6 双栈） |
 | [7. 代理共存](#7-与代理插件共存) | OpenClash / Open-Box / sing-box |
 | [8. 快照与回滚](#8-快照--回滚) | 事务化下发 |
 | [9. 常用命令](#9-常用命令速查) | 速查表 |
@@ -65,8 +65,8 @@
 ### 🎯 策略路由
 
 * 匹配维度：**源接口 / 源 IP / 源 MAC / 源端口 / 目的 IP / 目的域名 / 目的端口 / 协议 / 目的运营商 / 地址族**
-* **地址族必选二选一**（`ipv4` / `ipv6`）：一条策略只有一个 `target`，单栈线路只承载一个地址族；
-  双栈场景请建两条策略（旧的 `both` 会归一化为 `ipv4`）
+* **地址族三选一**（`both` / `ipv4` / `ipv6`）：`both` = 双栈各走各的（目标为 balance/main 时一条策略管双栈）；
+  目标为具体单栈线路时，插件自动剔除该线路不支持的地址族并提示
 * 动作：`线路` / `balance` / `main` / `block` / `proxy`
 * 按 `priority` 升序**首次命中即停**；表格按优先级自动排序
 * **订阅出口（v3）**：直接读 Open-Box 的 `config.json` / `mihomo.yaml`，按「订阅名 | 节点名」归并，
@@ -87,8 +87,9 @@
 
 ### 🧩 代理共存
 
+* 集中到「策略路由 → 代理兼容设置」：关闭内核「出口网卡绑定」、尊重外部 mark、非国内流量目标（v4/v6）、
+  自动回滚、工作模式、代理 mark、保留 mark、代理出站兜底线路（v4/v6）、代理内核跟随策略路由、FakeIP 网段
 * 两种姿态：`respect_foreign_mark=0`（本插件先选线，链优先级 `-190`）/ `=1`（代理优先，`-145`）
-* `mode=failover`（只做故障切换）、`target=proxy`
 * 三条兜底：`reserved_marks`（默认 `0x2024` 绝不改写）、`fakeip_cidr` 不打 mark、`ip rule` 自动避让
 * `smartwan audit` 兼容性审计（只读，不改任何外部表）
 
@@ -102,7 +103,7 @@
 
 ### 🔧 运维
 
-* **原生 LuCI**（纯客户端 JS）：10 个页面（概览 / 线路 / 负载 / 策略 / 域名 / 日志 + GEO / 分流模板 / 代理兼容 / 工具）
+* **原生 LuCI**（纯客户端 JS）：10 个页面（概览 / 全局设置 / 线路 / 负载均衡 / 策略路由 / 域名分流 / 订阅出口 / GEO 库 / 工具与诊断 / 运行日志）
 * **在线更新**：`update_check` 查 GitHub Release，`update_do` 校验 `SHA256SUMS.txt` 后一键安装并重下发
 * **依赖自检**：能力探测（不是包状态），缺什么在概览页一键装回
 * **GEO 数据硬门禁**：没有 GEO 数据**不允许启用插件**，避免用不完整数据把流量导错
@@ -278,10 +279,11 @@ Open-Box 每次部署都会生成两份**可直接读取**的运行配置：
 节点 tag 的约定是 **`<订阅名> | <节点名>`**（2026-12 用真实诊断配置核实），所以不需要查 Open-Box 的
 私有数据库或面板密码。**本插件只读这两个文件，不修改 `/opt/open-box`。**
 
-启用后（LuCI → 网络 → 多线管理 → **订阅出口**）：
+启用后（LuCI → 网络 → SmartWan → **订阅出口**）：
 
-1. 启动时读一次；之后按 `openbox.interval`（默认 **4 小时**）定时读；
-2. Open-Box 重新部署 / 刷新订阅导致配置变化时，1 分钟内自动跟上，不必等 4 小时；
+1. 启动时读一次；之后监测 `config.json` + `mihomo.yaml` 的 **md5 哈希**，
+   哈希与上次不一致（或首次无哈希记录）时自动重读，不再按固定周期；
+2. Open-Box 重新部署 / 刷新订阅导致配置文件变化时立即跟上；
 3. 每个订阅自动生成最多两条策略路由（显示名 = 订阅名）：IPv4 一条、IPv6 一条，
    把该订阅内所有服务器地址（域名 / IPv4 / IPv6）加入对应集合；
 4. 出口默认取**非兜底线路**：第一条启用的非 `standby` 线路；没有主线路才用 standby，
@@ -292,7 +294,6 @@ Open-Box 每次部署都会生成两份**可直接读取**的运行配置：
 ```uci
 config openbox 'openbox'
 	option enabled '1'
-	option interval '4'                      # 小时，1..168
 	option config '/opt/open-box/etc/config.json'
 	option yaml '/opt/open-box/etc/mihomo.yaml'
 	option auto_policy '1'
@@ -350,7 +351,7 @@ client ─► type filter hook prerouting priority -190  （respect_foreign_mark
 > 链优先级写**整数**：`priority -190`（默认，smartwan 先选线）/ `-145`（`respect_foreign_mark=1`，代理优先），
 > 不要写成 `priority mangle - 5` 这类符号算术。
 
-`cn_direct=1` 时在策略之前（priority 50/60）插入两条内置规则：
+非国内分流（`cn_fallback_target` / `cn_fallback_target6`）在策略之后按 `match_geo=not_cn` 生成规则（双栈各一条）：
 
 ```nft
 ip  daddr @cn_v4  counter return                                  # 国内 → 直连（主表）
@@ -451,7 +452,7 @@ smartwan geo update            # = ubus call smartwan geo_update
 smartwan geo status
 ```
 
-自动更新由守护进程按 `config geo.auto_update` + `update_interval`（小时）触发；
+自动更新由守护进程按 `config geo.auto_update` + `daily_time`（每天几点，默认 `04:00`，下拉选择 00:00~23:00）触发；
 装包/升级时 `postinst` 会在**后台**拉一次（失败不影响安装）。
 
 更新流程（`smartwan-geo`）：下载/读取数据源到临时目录 → `smartwan-cidr merge` 去重/聚合/排序 →
@@ -500,71 +501,40 @@ ubus call smartwan geo_reload
 
 ---
 
-## 6. 分流模板
+## 6. 国内 / 非国内分流（策略路由 → 代理兼容设置）
 
-「分流模板」= 一键生成两条内置策略（`priority` 50 / 60，排在用户策略之前，但用户可用更小的 priority 覆盖）。
-LuCI 里是「网络 → 多线管理 → 分流模板」（`split.js`），命令行等价于下面这些 uci：
+「非国内流量目标」已拆成 **IPv4 / IPv6 两个独立选项**，位于「网络 → SmartWan → 策略路由」页底部的
+「代理兼容设置」区块（仅当关闭「尊重外部 mark」时可选）。国内流量交回策略路由（运营商分流 / 负载均衡），
+**不再生成内置的「国内直连」规则去抢占用户策略**。
 
-> ⚠️ **`settings.mode='failover'`（只做多线故障切换）时不会生成 GEO 分流规则，也不做运营商优先
-> —— `balance.mode='operator'` 在该模式下不生效。** 这些模板适用于 `mode='router'`（默认）。
-> failover 是最保守的代理共存模式，代价就是没有国内/运营商分流。
-
-### 6.1 国内直连 + 非国内走代理（最常用）
+| 选项 | 字段 | 说明 |
+|---|---|---|
+| 非国内流量目标 | `cn_fallback_target` | 非国内 **IPv4** 走向：`main` / `balance` / `proxy` / IPv4 线路 |
+| 非国内流量目标（IPv6） | `cn_fallback_target6` | 非国内 **IPv6** 走向：`main` / `balance` / `proxy` / IPv6 线路 |
 
 ```sh
-uci set smartwan.geo.enabled='1'
-uci set smartwan.geo.cn_direct='1'
-uci set smartwan.geo.cn_target='main'          # 国内：直连（走主表）
-uci set smartwan.geo.cn_fallback_target='proxy' # 非国内：交给代理插件
-uci commit smartwan
-ubus call smartwan reconfigure
+# 非国内：v4 走联通、v6 走联通 v6（双栈分开设置）
+uci set smartwan.geo.cn_fallback_target='wan1'
+uci set smartwan.geo.cn_fallback_target6='wan16'
+uci commit smartwan && ubus call smartwan reconfigure
+```
+
+```sh
+# 非国内全走代理（科学上网场景）
+uci set smartwan.geo.cn_fallback_target='proxy'
+uci set smartwan.geo.cn_fallback_target6='proxy'
+uci commit smartwan && ubus call smartwan reconfigure
 ```
 
 生成的 nft（等价片段）：
 
 ```nft
-ip  daddr @cn_v4  counter return
-ip  daddr != @cn_v4 counter return          # cn_fallback_target=proxy 且 proxy_mark=0x0：只放行，交给代理
+ip  daddr != @cn_v4 counter return        # v4 非国内 → proxy（不打 mark，交给代理）
+ip6 daddr != @cn_v6 counter return        # v6 非国内 → proxy
 ```
 
-### 6.2 国内走一条线、非国内走另一条线
-
-```sh
-uci set smartwan.geo.cn_direct='1'
-uci set smartwan.geo.cn_target='wan1'          # 国内 → 电信
-uci set smartwan.geo.cn_fallback_target='wan2' # 非国内 → 联通
-uci commit smartwan && ubus call smartwan reconfigure
-```
-
-### 6.3 运营商线路优先
-
-```sh
-uci set smartwan.balance.mode='operator'
-uci add_list smartwan.balance.operator_priority='telecom'
-uci add_list smartwan.balance.operator_priority='unicom'
-uci commit smartwan && ubus call smartwan reconfigure
-```
-
-语义：目标地址属于某运营商 → 优先该运营商线路；查不到 → 按 `weighted` 权重；
-`operator_priority` 为空 = 四个运营商全参与。
-
-> ⚠️ **`settings.mode='failover'` 时不生成 GEO 分流规则，也不做 operator 运营商优先
-> —— `balance.mode='operator'` 在该模式下不生效**（failover 只做多线故障切换）。
-> 想用运营商优先请保持 `settings.mode='router'`（默认）。
-
-### 6.4 用模板 + 例外
-
-内置规则是普通 `policy` 的语义（`match_geo` + `target`），所以「例外」只要写一条 priority 更小的策略：
-
-```uci
-config policy 'nas_always_wan2'
-	option enabled '1'
-	option priority '10'                 # 比内置的 50/60 更靠前
-	option src_ip '192.168.1.50'
-	option target 'wan2'
-```
-
----
+> 目标选 `balance` 时该族**不单独生成规则**，由 pre 链末尾默认 `jump sched`（多线调度）兜底，效果等价。
+> 选具体线路时，接口下拉框按地址族过滤（v4 框只列 IPv4 线路、v6 框只列 IPv6 线路），不会串族。
 
 ## 7. 与代理插件共存（OpenClash / Open-Box / sing-box / PassWall）
 
@@ -574,19 +544,24 @@ config policy 'nas_always_wan2'
 > Open-Box（`/opt/open-box`，sing-box / mihomo 双内核）的专项事实、部署形态前提、三种推荐组合与
 > DNS 模式交互见下一节 [§9](#9-与-open-box--sing-box--mihomo-共存)。
 
-### 7.1 四个开关
+### 7.1 代理兼容设置（策略路由 → 代理兼容设置）
+
+所有共存开关集中在「网络 → SmartWan → 策略路由」页底部的「代理兼容设置」区块：
 
 | 字段 | 默认 | 作用 |
 |---|---|---|
-| `settings.respect_foreign_mark` | `0` | **共存姿态的总开关**。`0` = smartwan 先选线：nft 链优先级 `-190`（在 fw4 `-150` 与代理插件之前），**不看**外部 mark，也不生成 `meta mark != 0x0 return`；`1` = 代理优先：链优先级 `-145`（在代理之后），且包上已有非本插件 mark 时一律 `return`，不参与 smartwan 选线 |
-| `settings.mode` | `router` | `failover` = 只做多线故障切换，不生成 GEO 分流/运营商调度（代理环境下最安全） |
-| `settings.proxy_mark` | `0x0` | `target=proxy` 时打的 mark；`0x0` = 不打 mark，交给代理插件自己的规则匹配 |
-| `settings.rule_priority` | `100` | `ip rule` 优先级基数（第 i 条线路 `priority = rule_priority + i`）。保持比代理插件（通常 1000+）小，才能让 smartwan 的选线优先 |
+| `settings.openbox_detach_iface` | `1` | 关闭内核「出口网卡绑定」（SO_BINDTODEVICE 优先于所有 ip rule，绑死网卡会让兜底/跟随失效） |
+| `settings.respect_foreign_mark` | `1` | **共存姿态总开关**。`1` = 代理优先（链优先级 `-145`），包上已有非本插件 mark 时一律 `return`；`0` = smartwan 先选线（`-190`） |
+| `settings.mode` | `router` | `failover` = 只做故障切换，不生成 GEO 分流/运营商调度（代理环境最安全） |
+| `settings.proxy_mark` | `0x0` | `target=proxy` 时打的 mark；`0x0` = 不打 mark，交给代理插件 |
+| `geo.cn_fallback_target` | `balance` | 非国内 **IPv4** 目标（main/balance/proxy/线路），仅 `respect_foreign_mark=0` 时可选 |
+| `geo.cn_fallback_target6` | `balance` | 非国内 **IPv6** 目标，同上 |
+| `settings.proxy_line` / `proxy_line6` | 空 | 代理出站兜底线路（v4/v6）；空 = 自动选非主路由线路并写回 uci |
+| `settings.proxy_follow_policy` | `1` | 代理内核跟随策略路由（按目标 IP 选线） |
+| `settings.reserved_marks` | `0x2024` | 保留 mark 绝不改写 |
+| `settings.fakeip_cidr` | `198.19.0.0/16` | FakeIP 网段不打 mark |
 
 策略侧还有 `target='proxy'`：命中就「交出去」，不指定具体线路。
-
-> `respect_foreign_mark=0` 时靠 **`ip rule` 优先级**（`rule_priority` 默认 100，代理插件通常 1000+）
-> 保证「smartwan 先选线」；两种姿态都只改自己 mark 段内的包，不碰别人的表。
 
 ### 7.2 三种典型组合
 
@@ -598,20 +573,20 @@ uci set smartwan.settings.respect_foreign_mark='1'
 uci commit smartwan && ubus call smartwan reconfigure
 ```
 
-**B. smartwan 管「国内直连」，代理管「非国内」**
+**B. 非国内走代理、smartwan 先选线（默认姿态 + 非国内分流）**
 
 ```sh
 uci set smartwan.settings.mode='router'
-uci set smartwan.geo.cn_direct='1'
-uci set smartwan.geo.cn_target='main'
-uci set smartwan.geo.cn_fallback_target='proxy'
+uci set smartwan.settings.respect_foreign_mark='0'      # 让「非国内流量目标」可配置
+uci set smartwan.geo.cn_fallback_target='proxy'         # 非国内 IPv4 → 代理
+uci set smartwan.geo.cn_fallback_target6='proxy'        # 非国内 IPv6 → 代理
 uci commit smartwan && ubus call smartwan reconfigure
 ```
 
 **C. 让代理自己决定，但给它一个专属 mark**
 
 ```sh
-uci set smartwan.settings.proxy_mark='0x80000'   # 选一段不和 fw4/代理冲突的
+uci set smartwan.settings.proxy_mark='0x80000'          # 选一段不和 fw4/代理冲突的
 uci commit smartwan && ubus call smartwan reconfigure
 ```
 
@@ -664,16 +639,15 @@ smartwan audit
 
 | 组合 | 配置 | 适用 | 代价 |
 |---|---|---|---|
-| **A（最稳）** 代理管分流、smartwan 只做多线 | `settings.mode='failover'` + `respect_foreign_mark='1'` + `geo.cn_direct='0'` | Open-Box 负责「代理/直连」判定，smartwan 只做故障切换 | 没有 GEO 分流、也没有运营商优先（`mode=failover` 下 `balance.mode=operator` 不生效，见 [§7](#7-分流模板)） |
-| **B（默认）** smartwan 先选线 | `settings.mode='router'` + `respect_foreign_mark='0'`（默认） | 想让 smartwan 也参与分流（再按需开 `cn_direct`） | 依赖三条兜底：`reserved_marks`（默认含 `0x2024`）、`fakeip_cidr`（默认 `198.19.0.0/16`）、`ip rule` 自动避让 |
-| **C** 只用多线、不装代理 | 不装 Open-Box / 其它代理插件，`geo.cn_direct='1'` 打国内直连 | 纯多线 + 国内直连分流 | 没有代理能力 |
+| **A（最稳）** 代理管分流、smartwan 只做多线 | `settings.mode='failover'` + `respect_foreign_mark='1'` | Open-Box 负责「代理/直连」判定，smartwan 只做故障切换 | 没有 GEO 分流、也没有运营商优先（`mode=failover` 下 `balance.mode=operator` 不生效） |
+| **B（默认）** smartwan 先选线 | `settings.mode='router'` + `respect_foreign_mark='0'` | 想让 smartwan 也参与分流（再按需设「非国内流量目标」） | 依赖三条兜底：`reserved_marks`（默认含 `0x2024`）、`fakeip_cidr`（默认 `198.19.0.0/16`）、`ip rule` 自动避让 |
+| **C** 只用多线、不装代理 | 不装 Open-Box / 其它代理插件，非国内按需走「非国内流量目标」 | 纯多线 + 非国内分流 | 没有代理能力 |
 
 组合 A：
 
 ```sh
 uci set smartwan.settings.mode='failover'
 uci set smartwan.settings.respect_foreign_mark='1'
-uci set smartwan.geo.cn_direct='0'
 uci commit smartwan && ubus call smartwan reconfigure
 ```
 
@@ -851,7 +825,7 @@ make package/smartwan/compile package/luci-app-smartwan/compile V=s
 | `luci-base` | LuCI 界面 |
 
 > 装完包会自动跑一次依赖自检（`ubus call smartwan deps_status`）。缺项可在
-> 「网络 → 多线管理 → 多线概览」的「运行依赖」里一键安装，等价命令
+> 「网络 → SmartWan → SmartWan 概览」的「运行依赖」里一键安装，等价命令
 > `smartwan-deps --install`。
 >
 > **注意自举**：`opkg`/`apk` 自己要用下载器拉包，所以本机连 `curl`/`wget` 都没有时
@@ -1185,12 +1159,12 @@ runner 时间，而且 6 条红叉会把真正的原因埋掉。实测踩过一�
 
 | # | 需求 | 实现位置 | 验证方式 |
 |---|---|---|---|
-| 1 | 多 WAN 接口管理 | `smartwan/files/etc/config/smartwan`（`config interface`）、`smartwan/files/usr/share/smartwan/model.uc`、`luci-app-smartwan/htdocs/luci-static/resources/view/smartwan/interfaces.js` | `ubus call smartwan interfaces`；LuCI「网络 → 多线管理 → 线路」（v2 增加「从 network 导入未纳管接口」） |
+| 1 | 多 WAN 接口管理 | `smartwan/files/etc/config/smartwan`（`config interface`）、`smartwan/files/usr/share/smartwan/model.uc`、`luci-app-smartwan/htdocs/luci-static/resources/view/smartwan/interfaces.js` | `ubus call smartwan interfaces`；LuCI「网络 → SmartWan → 线路」（v2 增加「从 network 导入未纳管接口」） |
 | 2 | WAN 运营商自动识别 | `smartwan/files/usr/share/smartwan/geo.uc`（`sw_geo_operator`，最长前缀匹配）→ `model.uc` 派生 `operator` | `ubus call smartwan status \| jsonfilter -e '@.ifaces'` 看各线路 `operator`；单 IP 核查 `/usr/sbin/smartwan-cidr match --ip 223.5.5.5 --db /usr/share/smartwan/data/telecom_v4.nft --db /usr/share/smartwan/data/unicom_v4.nft`；手填覆盖 `uci set smartwan.wan1.operator='telecom'` |
 | 3 | 国内 IPv4/IPv6 地址识别 | `nft.uc` 声明的 `cn_v4`/`cn_v6`（`flags interval; auto-merge`）+ `smartwan-geo` 生成的 `/usr/share/smartwan/data/cn_v4.nft`、`cn_v6.nft` | `nft list set inet smartwan cn_v4 \| head`；`ubus call smartwan geo_status` |
 | 4 | 电信/联通/移动/教育网 CIDR 库 | `geo.uc` + `config geo` 的 `list source`（`gaoyifan/china-operator-ip@ip-lists` 的 46 合并文件），集合 `isp_telecom_*`/`isp_unicom_*`/`isp_mobile_*`/`isp_cernet_*` | `uci show smartwan.geo`；`nft list set inet smartwan isp_telecom_v4 \| head` |
 | 5 | 多数据源自动合并 | `smartwan/files/usr/sbin/smartwan-geo`（拉取多源 → 全部成功才原子替换）→ `smartwan/src/smartwan-cidr.c`（C：`merge` 校验/去重/聚合 + `emit-nft`）→ `ubus call smartwan geo_reload` 重下发 | `smartwan geo update`（或 `ubus call smartwan geo_update`）；CI 离线回归 `sh scripts/geo-fixture-test.sh`（job `cidr-unit`，含 `6/6` geo 链路用例） |
-| 6 | 国内直连智能分流 | `config geo` 的 `cn_direct=1` → `model.uc` 合成两条内置策略（`geo_cn`：`match_geo=cn → cn_target`，priority 50；`geo_not_cn`：`match_geo=not_cn → cn_fallback_target`，priority 60），由 `nft.uc` 生成（目标解析为 `balance` 的那条不单独生成——默认调度已覆盖）；`luci-app-smartwan/htdocs/luci-static/resources/view/smartwan/split.js` | `uci set smartwan.geo.cn_direct='1'` 后 `ubus call smartwan reconfigure`；`nft list chain inet smartwan pre \| grep -n 'daddr @cn_v4'`（规则注释为 `sw_p_geo_cn`） |
+| 6 | 非国内分流（双栈） | `config geo` 的 `cn_fallback_target` / `cn_fallback_target6` → `model.uc` 合成两条内置策略（`geo_not_cn`：`match_geo=not_cn → cn_fallback_target`，family=ipv4；`geo_not_cn6`：`match_geo=not_cn → cn_fallback_target6`，family=ipv6），由 `nft.uc` 生成（目标解析为 `balance` 的那条不单独生成——默认调度已覆盖）；`luci-app-smartwan/htdocs/luci-static/resources/view/smartwan/policies.js`（代理兼容设置区块） | `nft list chain inet smartwan pre \| grep -n 'daddr != @cn_v4\|daddr != @cn_v6'`（规则注释为 `sw_p_geo_not_cn` / `sw_p_geo_not_cn6`） |
 | 7 | 设备/网段/IP/端口/协议/域名策略 | `config policy`（含 v2 新增 `src_iface`、`match_geo`）、`nft.uc`、`policies.js` | `uci show smartwan \| grep -c '=policy'`；`nft -j list table inet smartwan \| jsonfilter -e '@.nftables[*].rule.comment'` |
 | 8 | 多 WAN 负载均衡 | `config balance`（`weighted`/`failover`/`hash`）+ `nft.uc` 的 `numgen random mod N map {精确数值键}`（N=Σweight） | `uci show smartwan.balance`；`nft list chain inet smartwan sched \| grep numgen`；`ubus call smartwan status`（看 `scheduled`/`weight`） |
 | 9 | 指定运营商线路优先 | `config balance` 的 `mode='operator'` + `operator_priority`；`nft.uc`：目标命中 `@isp_<运营商>_v4/_v6` → 该运营商线路（多线按权重），零命中回落 `weighted` | `uci set smartwan.balance.mode='operator'` + `ubus call smartwan reconfigure`；`nft list chain inet smartwan sched \| grep isp_telecom_v4` |
@@ -1198,8 +1172,8 @@ runner 时间，而且 6 条红叉会把真正的原因埋掉。实测踩过一�
 | 11 | 故障自动切换 | `health.uc` 状态机 + `nft.uc` 的 `sched` 链增量刷新 | `nft list chain inet smartwan sched`；`logread -e smartwan \| tail` |
 | 12 | IPv4/IPv6 双栈 | `route.uc`（同一 mark/表号的 v4+v6 默认路由与 `ip -6 rule`）、`inet` 表 | `ip -6 rule show \| grep fwmark`；`ip -6 route show table 100` |
 | 13 | DNS 动态解析 + 地址集合维护 | `dns.uc` 维护 `/etc/config/dhcp` 中的 `smartwan_*` `config ipset` 段（dnsmasq init 生成 `--nftset=…`）+ 域名集合 `d_*` + 集合 TTL/容量维护 | `uci show dhcp \| grep smartwan_`；`nft list set inet smartwan d_p1_v4`；`logread -e dnsmasq \| tail` |
-| 14 | 与 OpenClash/Open-Box/sing-box/PassWall 兼容 | `settings.respect_foreign_mark`（默认 `0`：smartwan 先选线、链优先级 `-190`、不看外部 mark；设 `1`：代理优先、链优先级 `-145`、对已有外部 mark 的包 `return`）+ `settings.reserved_marks`（默认 `0x2024` 绝不改写）+ `settings.fakeip_cidr`（默认 `198.19.0.0/16` 不打 mark）+ `target=proxy`（不干预/打 `proxy_mark`）+ `settings.mode=failover` + `proxy.uc`（`sw_proxy_audit`） | `ubus call smartwan audit`（或 `smartwan audit`）；`nft list table inet smartwan \| grep -n '0x2024'`（保留 mark 的 `return`）；`nft list chain inet smartwan pre` 看链优先级 `-190`/`-145`，`respect_foreign_mark=1` 时第 3 条才是 `meta mark != 0x0 return` |
-| 15 | 完整 LuCI | `luci-app-smartwan/htdocs/luci-static/resources/view/smartwan/{overview,interfaces,balance,policies,domains,log,geo,split,proxy,tools}.js` | `ls /www/luci-static/resources/view/smartwan/`（10 个页面）；LuCI 菜单「网络 → 多线管理」8 项（线路/负载均衡/策略路由/域名分流/运行日志/GEO 库/分流模板/代理兼容）+「状态」3 项（多线概览/多线日志/多线工具） |
+| 14 | 与 OpenClash/Open-Box/sing-box/PassWall 兼容 | `settings.respect_foreign_mark`（默认 `1`：代理优先、链优先级 `-145`、对已有外部 mark 的包 `return`；设 `0`：smartwan 先选线、链优先级 `-190`、不看外部 mark）+ `settings.reserved_marks`（默认 `0x2024` 绝不改写）+ `settings.fakeip_cidr`（默认 `198.19.0.0/16` 不打 mark）+ `target=proxy`（不干预/打 `proxy_mark`）+ `settings.mode=failover` + `proxy.uc`（`sw_proxy_audit`） | `ubus call smartwan audit`（或 `smartwan audit`）；`nft list table inet smartwan \| grep -n '0x2024'`（保留 mark 的 `return`）；`nft list chain inet smartwan pre` 看链优先级 `-190`/`-145`，`respect_foreign_mark=1` 时第 3 条才是 `meta mark != 0x0 return` |
+| 15 | 完整 LuCI | `luci-app-smartwan/htdocs/luci-static/resources/view/smartwan/{overview,settings,interfaces,balance,policies,domains,subscriptions,geo,tools,log}.js` | `ls /www/luci-static/resources/view/smartwan/`（10 个页面）；LuCI 菜单「网络 → SmartWan」10 项（概览/全局设置/线路/负载均衡/策略路由/域名分流/订阅出口/GEO 库/工具与诊断/运行日志）+「状态」2 项（SmartWan 概览/SmartWan 日志） |
 | 16 | 持久化/事务更新/日志/诊断/回滚 | `txn.uc`：`nft -c -f` 预检 → `snapshot.uc` 快照 → 应用 → 校验 → 失败自动回滚；日志环形缓冲；`diag.uc` 打包诊断；快照目录 `/etc/smartwan/snapshots/` | `ubus call smartwan snapshots`；`ubus call smartwan diag`；`smartwan rollback`；`nft -c -f /var/run/smartwan/ruleset.nft`（干跑校验） |
 | 17 | 安装/升级/卸载不破坏原有网络与代理 | `smartwan/Makefile` 的 `postinst`/`postrm`：只动自有 `inet smartwan` 表、自有 mark/表号、`/etc/config/dhcp` 的 `smartwan_*` ipset 段；**绝不**改 `inet fw4`、`/etc/config/network`、代理插件文件 | `opkg remove smartwan` 后：`nft list tables \| grep -c smartwan` 应为 0、`ip rule show` 无本插件规则、`uci show dhcp \| grep smartwan_` 为空；详见 [`docs/troubleshooting.md`](docs/troubleshooting.md) 第 6 节 |
 
@@ -1236,7 +1210,7 @@ Smartwan/
 │   ├── Makefile                         # 独立包模板（不依赖 luci.mk，见注释）
 │   ├── htdocs/luci-static/resources/view/smartwan/
 │   │   ├── overview.js interfaces.js balance.js policies.js domains.js log.js
-│   │   ├── geo.js split.js proxy.js tools.js
+│   │   ├── geo.js tools.js
 │   │   └── smartwan.css
 │   ├── root/usr/share/luci/menu.d/luci-app-smartwan.json
 │   ├── root/usr/share/rpcd/acl.d/luci-app-smartwan.json

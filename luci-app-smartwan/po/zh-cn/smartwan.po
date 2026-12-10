@@ -232,8 +232,8 @@ msgid "提示：一键切换只对当前运行期有效，重新下发或重启�
 msgstr "提示：一键切换只对当前运行期有效，重新下发或重启后自动清除。"
 
 #: htdocs/luci-static/resources/view/smartwan/overview.js:453
-msgid "还没有配置任何线路，请先在「网络 → 多线管理 → 线路」中添加。"
-msgstr "还没有配置任何线路，请先在「网络 → 多线管理 → 线路」中添加。"
+msgid "还没有配置任何线路，请先在「网络 → SmartWan → 线路」中添加。"
+msgstr "还没有配置任何线路，请先在「网络 → SmartWan → 线路」中添加。"
 
 #: htdocs/luci-static/resources/view/smartwan/overview.js:504
 msgid "参与调度"

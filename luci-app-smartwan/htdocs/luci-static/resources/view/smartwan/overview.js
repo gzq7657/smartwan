@@ -478,7 +478,7 @@ return view.extend({
 
 		if (!nodes.length)
 			nodes.push(E('div', { 'class': 'alert-message warning' }, [
-				_('还没有配置任何线路，请先在「网络 → 多线管理 → 线路」中添加。')
+				_('还没有配置任何线路，请先在「网络 → SmartWan → 线路」中添加。')
 			]));
 
 		replaceChildren(this.cardsNode, nodes);

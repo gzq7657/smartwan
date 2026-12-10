@@ -27,7 +27,7 @@ ubus call smartwan status | jsonfilter -e '@.ifaces'
 # 期望看到 "operator":"telecom"、"operator_source":"ipip" 之类；实际是 "operator":"unknown"
 ```
 
-LuCI「网络 → 多线管理 → 线路」里运营商列显示 `unknown`；`balance.mode='operator'`
+LuCI「网络 → SmartWan → 线路」里运营商列显示 `unknown`；`balance.mode='operator'`
 的运营商优先调度完全不生效。
 
 ### 排查（按概率排序）

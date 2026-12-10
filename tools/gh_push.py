@@ -25,6 +25,7 @@
 
 import argparse
 import base64
+import http.client
 import json
 import os
 import re
@@ -48,7 +49,9 @@ SKIP_FILES = {"push.bat", "push_now.py", "run_push.bat", "push_new_token.bat",
               "watch_ci.py", "getlog.py", "getlog2.py", "g2.py", "push_fix.py",
               "tag_release.py",
               # 读取本机令牌再调用本脚本的发布包装器：绝不能进仓库
-              "_publish.py"}
+              "_publish.py",
+              # 本地令牌变量文件（.gitignore 也排除了，这里再兜一层）
+              ".env"}
 # 仓库推送前的最后一道闸：任何文件里出现 GitHub 令牌/常见密钥形态就整批拒绝。
 # 理由：GitHub 的 push protection 会在 **blob 上传**阶段就 422 拒绝整次推送
 # （提示 "Secret detected in content"），排错时很难看出是哪个文件，
@@ -127,7 +130,8 @@ def _urllib_api(path, token, method, payload, accept):
         except ValueError:
             parsed = {"message": body[:400]}
         return exc.code, parsed
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+    except (urllib.error.URLError, TimeoutError, ConnectionError,
+            http.client.IncompleteRead, http.client.HTTPException, OSError) as exc:
         return 599, {"message": f"网络错误: {exc}"}
 
 

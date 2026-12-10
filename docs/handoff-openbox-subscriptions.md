@@ -10,7 +10,7 @@
 
 ## 1. 项目速览
 
-- 项目：OpenWrt 25.12（fw4 / nftables）多线负载与策略路由插件，中文名「多线管理」。
+- 项目：OpenWrt 25.12（fw4 / nftables）多线负载与策略路由插件，中文名「SmartWan」。
 - 两个包：
   - `smartwan/`：内核侧。`files/` 放 uci 默认配置、init.d、ucode 模块、CLI；`src/` 放 C 探测器。
   - `luci-app-smartwan/`：LuCI 前端（纯客户端 JS + rpcd/ucode ubus），不写 Lua CBI。

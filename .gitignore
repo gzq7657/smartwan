@@ -17,5 +17,7 @@ dist/
 deliverables/
 # 本机临时脚本（用完即删，可能含令牌）
 watch8.py
+# 发布令牌（本地变量文件，绝不进 Git）
+.env
 # 构建 / 检查临时目录（任意位置）
 .syntax-tmp*/
