@@ -603,7 +603,7 @@ cmd_geo_status() {
 
 	gen=$(jf "$gj" '@.enabled')
 	gauto=$(jf "$gj" '@.auto_update')
-	giv=$(jf "$gj" '@.update_interval')
+	gdt=$(jf "$gj" '@.daily_time')
 	glast=$(jf "$gj" '@.last_update')
 	gdir=$(jf "$gj" '@.dir')
 	gcn=$(jf "$gj" '@.cn_direct')
@@ -613,7 +613,7 @@ cmd_geo_status() {
 	gerr=$(jf "$gj" '@.errors[*]')
 
 	echo "== GEO 数据状态 =="
-	echo "  GEO 总开关 : $(onoff_cn "$gen")   自动更新: $(yesno_cn "$gauto")   间隔: $(p_or_dash "$giv") 小时"
+	echo "  GEO 总开关 : $(onoff_cn "$gen")   自动更新: $(yesno_cn "$gauto")   每天: $(p_or_dash "$gdt")"
 	echo "  最近更新   : $(p_or_dash "$glast")"
 	echo "  数据目录   : $(p_or_dash "$gdir")"
 	echo "  国内分流   : $(yesno_cn "$gcn")   国内目标: $(p_or_dash "$gcnt")   非国内目标: $(p_or_dash "$gfall")"

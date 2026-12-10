@@ -36,6 +36,12 @@ var callRollback = rpc.declare({
 	reject: true
 });
 
+var callResetConfig = rpc.declare({
+	object: 'smartwan',
+	method: 'reset_config',
+	reject: true
+});
+
 var callDiag = rpc.declare({
 	object: 'smartwan',
 	method: 'diag',
@@ -239,12 +245,22 @@ return view.extend({
 			}
 		}, [ _('刷新诊断') ]);
 
+		this.resetResultNode = E('div', {}, []);
+
+		this.resetBtn = E('button', {
+			'type': 'button',
+			'class': 'cbi-button cbi-button-negative',
+			'click': function(ev) {
+				return self.handleResetConfig(ev);
+			}
+		}, [ _('恢复默认配置') ]);
+
 		this.updateSnapshotView();
 		this.updateDiagView();
 
 		return E('div', {}, [
 			E('div', { 'class': 'cbi-map' }, [
-				E('h2', {}, [ _('多线工具与诊断') ]),
+				E('h2', {}, [ _('工具与诊断') ]),
 				E('div', { 'class': 'cbi-map-descr' }, [
 					_('快照保存在 /etc/smartwan/snapshots/<时间戳>/，包含 uci 配置、dhcp 的 ipset 段、nft 规则集与应用记录。回滚会同时恢复配置与数据面。')
 				]),
@@ -253,7 +269,7 @@ return view.extend({
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, [ _('快照与回滚') ]),
 				E('div', { 'class': 'cbi-section-descr' }, [
-					_('每次重新下发前守护进程会自动创建一个快照；也可以在这里手动创建。回滚前会二次确认。')
+					_('快照就是一份配置备份（含 uci 配置、ipset 段、nft 规则集）：「创建快照」＝备份当前配置，「回滚」＝从某份快照还原配置与数据面。每次重新下发前守护进程会自动创建一份，也可以手动创建。回滚前会二次确认。')
 				]),
 				this.snapshotNode,
 				E('div', { 'class': 'sw-actions' }, [
@@ -272,6 +288,16 @@ return view.extend({
 					this.diagBtn,
 					this.copyBtn
 				])
+			]),
+			E('div', { 'class': 'cbi-section' }, [
+				E('h3', {}, [ _('危险操作') ]),
+				E('div', { 'class': 'cbi-section-descr' }, [
+					_('「恢复默认配置」会把 /etc/config/smartwan 整体换回出厂默认值 —— 线路、负载、策略、'
+					  + '域名分流、订阅出口、GEO、代理共存全部重置。操作前会自动备份到 '
+					  + '/etc/config/smartwan.bak.&lt;时间戳&gt;，需要时可用文件管理或 SSH 拷回。')
+				]),
+				E('div', { 'class': 'sw-actions' }, [ this.resetBtn ]),
+				this.resetResultNode
 			])
 		]);
 	},
@@ -503,6 +529,58 @@ return view.extend({
 	/* -------------------------------------------------------------- */
 	/* 创建 / 回滚                                                     */
 	/* -------------------------------------------------------------- */
+
+	handleResetConfig: function(ev) {
+		var self = this;
+
+		if (ev != null)
+			ev.preventDefault();
+
+		return ui.showModal(_('确认恢复默认配置'), [
+			E('p', {}, [
+				_('这会清空当前的全部配置：线路、负载均衡、策略路由、域名分流、订阅出口、GEO 与代理共存设置，'
+				  + '全部回到出厂默认值。')
+			]),
+			E('p', {}, [
+				E('strong', {}, [ _('现有配置会先备份到 /etc/config/smartwan.bak.<时间戳>') ]),
+				_('，恢复后如需找回可用 SSH 或文件管理拷回。')
+			]),
+			E('div', { 'class': 'right' }, [
+				E('button', {
+					'class': 'cbi-button',
+					'click': ui.hideModal
+				}, [ _('取消') ]),
+				' ',
+				E('button', {
+					'class': 'cbi-button cbi-button-negative',
+					'click': function() {
+						ui.hideModal();
+
+						return callResetConfig().then(function(res) {
+							var out = res || {};
+
+							if (out.ok === true) {
+								self.notify(_('已恢复默认配置') + (out.backup
+									? _('；原配置备份在 ') + out.backup : ''), 'info');
+
+								window.setTimeout(function() { window.location.reload(); }, 1500);
+							}
+							else {
+								var msg = (Array.isArray(out.errors) && out.errors.length)
+									? out.errors.join('；') : _('未知原因');
+
+								self.notify(_('恢复默认配置失败：') + msg, 'danger');
+							}
+
+							return out;
+						}).catch(function(err) {
+							self.notify(_('恢复默认配置失败：') + errText(err), 'danger');
+						});
+					}
+				}, [ _('确认恢复') ])
+			])
+		]);
+	},
 
 	notify: function(msg, type) {
 		ui.addNotification(null, E('p', {}, [ msg ]), type || 'info');

@@ -68,6 +68,30 @@
 	margin-right: 0;
 }
 
+/* ---- 订阅出口页 ---- */
+
+.sw-subs {
+	margin-top: .5em;
+}
+
+.sw-subs-table {
+	width: 100%;
+}
+
+.sw-subs-table .th,
+.sw-subs-table .td {
+	vertical-align: top;
+	padding: .4em .5em;
+}
+
+.sw-subs-table .sw-sub-line {
+	min-width: 12em;
+}
+
+.sw-subs .alert-message {
+	margin: .5em 0;
+}
+
 /* ---- 日志框 ---- */
 
 .sw-log {

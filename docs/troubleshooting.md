@@ -523,6 +523,27 @@ uci add_list smartwan.some_policy.dst_ip='203.0.113.0/24'
 uci commit smartwan && ubus call smartwan reconfigure
 ```
 
+### 7.6 订阅出口没有生成策略 / 出口不生效
+
+**先看运行态**
+
+```sh
+ubus call smartwan openbox_status | jsonfilter -e '@.ok' -e '@.state' -e '@.errors'
+ubus call smartwan openbox_sync          # 立即读一次
+logread -e smartwan | grep -i openbox | tail -n 20
+```
+
+| 现象 | 原因 / 处置 |
+|---|---|
+| `state:false` 或 `subscriptions:[]` | Open-Box 没有部署过 / 配置路径不对；确认 `/opt/open-box/etc/config.json` 存在且里面有带 `server` 的 `outbounds[]` |
+| 订阅列表有，但某订阅 0 地址 | 该订阅的服务器都是私网/回环/FakeIP，或 `server` 不是合法域名/IP；看 `stats.skip_reason` |
+| 域名类服务器没有“按目标 IP”规则 | `settings.dns.mode=off` 时不自建解析；改成 `self`（默认）并等一轮解析 |
+| 改了线路但代理出站没变 | 确认目标线路在线（`ip rule` 只会指向有默认路由的表）；`logread -e smartwan` 里看“代理出站跟随”条数；全局最多 32 条，超出会截断 |
+| 订阅名对不上 | `config subscription.name` 必须与 Open-Box 节点 tag 的 `订阅名 | 节点名` 前缀完全一致（含空格/中文） |
+
+> 本插件只读 `/opt/open-box/etc/config.json` 与 `mihomo.yaml`，不修改 Open-Box。
+> 排查时也不要手工改这两个文件（Open-Box 下次部署会覆盖）。
+
 ---
 
 ## 8. 提交诊断信息

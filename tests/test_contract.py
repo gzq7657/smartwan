@@ -60,6 +60,8 @@ class TestDocumentedFunctions(unittest.TestCase):
                       "sw_write_json", "sw_mono", "sw_hex", "sw_hexstr", "sw_parse_ports",
                       "sw_validate_cidr", "sw_validate_mac", "sw_validate_domain"],
         "model.uc": ["sw_model_load", "sw_model_iface", "sw_model_effective", "sw_model_policy_targets"],
+        "openbox.uc": ["sw_ob_conf", "sw_ob_read_state", "sw_ob_sync", "sw_ob_tick",
+                       "sw_ob_status", "sw_ob_default_line"],
         "route.uc": ["sw_route_status", "sw_route_apply", "sw_route_cleanup", "sw_route_flush_conntrack"],
         "nft.uc": ["sw_nft_apply", "sw_nft_counters", "sw_nft_clear"],
         "dns.uc": ["sw_dns_sync", "sw_dns_clear"],
@@ -99,8 +101,8 @@ class TestUbusContract(unittest.TestCase):
                   "notify", "log", "geo_status", "geo_update", "geo_reload", "audit",
                   "snapshots", "snapshot", "rollback", "diag",
                   "version", "update_check", "update_status", "update_do",
-                  "deps_status", "deps_install"]
-
+                  "deps_status", "deps_install",
+                  "openbox_status", "openbox_sync"]
     def _daemon_methods(self):
         text = read(os.path.join(SBIN, "smartwand"))
         return set(re.findall(r"^\s{1,8}([a-z][a-z0-9_]*)\s*:\s*(?:d_method_wrap\(|\{\s*$)", text, re.M))
@@ -311,7 +313,9 @@ class TestConfigDefaults(unittest.TestCase):
             "enabled": "1", "ipv6": "1", "mark": "0x10000", "mark_mask": "0x1f000",
             "table_start": "100", "switch_mode": "secured", "mode": "router",
             # 用户拍板：默认 smartwan 先选线（0），代理优先时才 1
-            "respect_foreign_mark": "0", "rule_priority": "100",
+            # 用户拍板：基数 1000 让「按目标 IP 的 to-rule」有 999 个槽位
+            # （订阅出口的服务器地址很多，100 只有 99 个槽位不够用）
+            "respect_foreign_mark": "1", "rule_priority": "1000",
             "fakeip_cidr": "198.18.0.0/15",  # Open-Box 实际使用的 FakeIP 网段
             "auto_rollback": "1",
             # 自建域名解析：默认 self = 自己解析域名并填集合，不再让 dnsmasq 写 FakeIP
@@ -618,7 +622,7 @@ class TestUcodeHygiene(unittest.TestCase):
 # --------------------------------------------------------------------------- 8
 class TestLuCiCoverage(unittest.TestCase):
     def test_po_covers_all_translations(self):
-        po = read(os.path.join(ROOT, "luci-app-smartwan", "po", "zh_Hans", "smartwan.po"))
+        po = read(os.path.join(ROOT, "luci-app-smartwan", "po", "zh-cn", "smartwan.po"))
         msgids = set(re.findall(r'^msgid "(.*)"$', po, re.M))
         missing = []
         for f in os.listdir(LUCI_VIEW):
@@ -741,6 +745,83 @@ class TestOperatorIpip(unittest.TestCase):
         body = self.model[idx:idx+800]
         for kw in ["电信", "联通", "移动", "教育", "telecom", "unicom", "mobile", "cernet", "other"]:
             self.assertIn(kw, body, f"缺少映射 {kw}")
+
+
+class TestOpenBoxSubscriptions(unittest.TestCase):
+    """v3 订阅出口：直接读 Open-Box 运行配置，不碰 SQLite / 面板 API。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ob = core("openbox.uc")
+        cls.model = core("model.uc")
+        cls.nft = core("nft.uc")
+        cls.route = core("route.uc")
+        cls.dns = core("dns.uc")
+        cls.daemon = read(os.path.join(SBIN, "smartwand"))
+        cls.cfg = read(CFG)
+
+    def test_reads_runtime_config_files_only(self):
+        for token in ("/opt/open-box/etc/config.json", "/opt/open-box/etc/mihomo.yaml"):
+            self.assertIn(token, self.ob)
+        for forbidden in ("openbox.sqlite", "/api/auth", "/api/openbox/subscriptions"):
+            self.assertNotIn(forbidden, self.ob,
+                             f"订阅读取出处必须是运行配置文件，不应依赖 {forbidden}")
+
+    def test_subscription_tag_convention(self):
+        self.assertIn(" | ", self.ob)
+        self.assertIn("sbo_split_tag", self.ob)
+        self.assertIn("订阅名", self.ob)
+
+    def test_state_and_interval(self):
+        self.assertIn('SBO_STATE_PATH = "/var/run/smartwan/openbox.json"', self.ob)
+        self.assertIn("md5sum", self.ob)
+        self.assertIn("sw_ob_tick", self.daemon)
+
+    def test_default_line_is_not_standby(self):
+        idx = self.model.index("function sw__model_ob_default_line")
+        body = self.model[idx:idx + 1400]
+        self.assertIn('f["standby"]', body)
+        self.assertIn("primary", body)
+        self.assertIn("backup", body)
+
+    def test_synthetic_policies_marked_openbox_and_aggregate(self):
+        idx = self.model.index("function sw_model_openbox_policies")
+        body = self.model[idx:idx + 4200]
+        self.assertIn("openbox: true", body)
+        self.assertIn("agg_only: true", body)
+        self.assertIn('label: name', body)
+        self.assertIn("sw_ob_policy_name", body)
+
+    def test_nft_aggregate_domain_rule(self):
+        self.assertIn('ip daddr @', self.nft)
+        self.assertIn('ip6 daddr @', self.nft)
+        self.assertIn('sw_bool(p["agg_only"])', self.nft)
+        # 聚合分支必须同时用于集合声明与规则生成（不是只建集合不写规则）
+        self.assertGreaterEqual(self.nft.count('sw_bool(p["agg_only"])'), 2)
+
+    def test_dns_skips_per_domain_sets_for_subscriptions(self):
+        self.assertIn('r["agg_only"] == true', self.dns)
+
+    def test_route_generates_ip_rule_for_subscriptions(self):
+        idx = self.route.index("订阅出口策略")
+        body = self.route[idx:idx + 1200]
+        self.assertIn("openbox", body)
+        self.assertIn("ip rule", body)
+        self.assertIn("sw_model_policy_targets", self.route)
+
+    def test_default_config_has_openbox_section(self):
+        self.assertIn("config openbox 'openbox'", self.cfg)
+        for field in ("enabled", "config", "yaml", "auto_policy"):
+            self.assertIn("option " + field, self.cfg)
+
+    def test_daemon_methods_and_periodic_tick(self):
+        for m in ("openbox_status", "openbox_sync"):
+            self.assertIn(m + ": d_method_wrap(", self.daemon)
+        self.assertIn("d_openbox_initial", self.daemon)
+        self.assertIn("d_openbox_tick", self.daemon)
+        # 域名类服务器要等自建解析拿到 IP 后再补一次 to-rule
+        self.assertIn("d_openbox_dns_replan", self.daemon)
+        self.assertIn("openbox_dns_reapplied", self.daemon)
 
 
 class TestSafeApplyCommit(unittest.TestCase):

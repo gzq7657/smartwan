@@ -664,11 +664,20 @@ function sw__route_head(arr, n) {
  * 刻意与 proxy_line 的 rule_base - 5（95/96）拉开，避免两组规则撞同一优先级。
  * 同时给 rule_base 很小的场景兜底（最低 50）。
  */
+/*
+ * 按目标 IP 的 to-rule 优先级：从 1 起，往上排到 rule_base - 1 为止。
+ *
+ * 不设人为条数上限（用户要求）：能用多少 priority 槽位就用多少。
+ * 槽位数量 = rule_base - 1（默认 rule_base=100 → 99 条）；
+ * 订阅/服务器特别多时可以调高 settings.rule_priority 来扩容
+ * （例如 1000 → 999 条槽位，线路规则相应从 1000 起）。
+ *
+ * 全部仍排在线路规则（rule_base 起）之前，所以「按目标选路」优先于「按 mark 兜底」。
+ */
 function sw__route_policy_prio(rule_base, idx) {
-	let base = int(rule_base) - 40;
-	let p = ((base > 50) ? base : 50) + int(idx);
+	let p = 1 + int(idx);
 
-	return (p > 0) ? p : 50;
+	return (p > 0) ? p : 1;
 }
 
 /*
@@ -776,6 +785,42 @@ function sw__route_drop_proxy_rules(list) {
 		sw__exec_quiet(sprintf("%s rule del fwmark %s/%s table %d priority %d",
 		                       pre, r["mark"], r["mask"], int(r["table"]), int(r["prio"])), 10);
 	}
+}
+
+/*
+ * 第一条「非主路由表」的线路：index 0 是本插件的主路由线路（默认路由走它），
+ * 其余线路才参与「代理出站固定走线路」的默认选择。
+ * fam 为 "v4"/"v6"，返回该族可用且 index 最小的非主路由线路名；找不到返回 null。
+ */
+function sw__route_first_non_main(plan, fam) {
+	let best = null;
+	let best_idx = 1 << 30;
+
+	for (let k in plan) {
+		let e = plan[k];
+
+		if (type(e) != "object")
+			continue;
+
+		if (int(e["index"]) <= 0)
+			continue;
+
+		if (e["state"] != "online")
+			continue;
+
+		if (fam == "v4" && type(e["v4"]) != "object")
+			continue;
+
+		if (fam == "v6" && type(e["v6"]) != "object")
+			continue;
+
+		if (int(e["index"]) < best_idx) {
+			best_idx = int(e["index"]);
+			best = k;
+		}
+	}
+
+	return best;
 }
 
 function sw_route_apply(m, status) {
@@ -986,7 +1031,17 @@ function sw_route_apply(m, status) {
 		let fam = pf["fam"];
 		let pline = pf["line"];
 
-		if (!enabled || length(pline) == 0)
+		if (!enabled)
+			continue;
+
+		/* none / main = 显式不干预（走主路由）；空 = 自动选第一条非主路由线路 */
+		if (pline == "none" || pline == "main")
+			continue;
+
+		if (length(pline) == 0)
+			pline = sw__route_first_non_main(plan, fam);
+
+		if (length(pline) == 0)
 			continue;
 
 		let pt = plan[pline];
@@ -1021,93 +1076,135 @@ function sw_route_apply(m, status) {
 		                       sw__route_proxy_prio(rule_base, 0)));
 	}
 
-	/* ---- ③c 代理出站按目标 IP 跟随策略（settings.proxy_follow_policy） ---- */
+	/* ---- ③c 代理出站按目标 IP 跟随策略 ----
+	 *
+	 * 两类策略共用这段逻辑：
+	 *   - 用户策略：仅在 settings.proxy_follow_policy=1 时生成（保持原行为）；
+	 *   - 订阅出口策略（v3，openbox=true）：始终生成。代理内核的出站包带 reserved mark，
+	 *     nft 的 policy 规则对它们无效，只能靠 `ip rule to <服务器地址>` 让它们走所选线路。
+	 */
 	let policy_rules = [];
 
-	if (enabled && sw_bool(settings["proxy_follow_policy"])) {
-		let pols = (type(m["policies"]) == "array") ? m["policies"] : [];
-		let pidx = 0;
+	/*
+	 * 跨策略去重：同一个目标 IP 可能同时被「用户策略」和「订阅策略」覆盖，
+	 * 两份都生成 to-rule 时，priority 大的那条永远不会命中（被小的遮蔽），纯属浪费槽位。
+	 * 这里只保留先出现的（即优先级更高、按 model 顺序在前的那个策略）。
+	 */
+	let seen_dst = {};
 
-		for (let i = 0; i < length(pols); i++) {
+	if (enabled) {
+		let follow = sw_bool(settings["proxy_follow_policy"]);
+		let pols = [];
+
+		try { pols = sw_model_policy_targets(m); } catch (e) { pols = []; }
+
+		let pidx = 0;
+		let prio_base = sw__route_policy_prio(rule_base, 0);
+
+		/* 上限 = priority 窗口本身（1 .. rule_base-1），不再额外设 32/96 之类的人为上限 */
+		let max_rules = (rule_base > 1) ? (int(rule_base) - 1) : 0;
+
+		/* 自建解析缓存：域名策略按解析出的真实 IP 生成 to-rule */
+		let ddoc = null;
+
+		if (type(sw_dns_self_status) == "function") {
+			try { ddoc = sw_dns_self_status(); } catch (e) { ddoc = null; }
+		}
+
+		let dom_map = (type(ddoc) == "object" && type(ddoc["domains"]) == "object")
+		              ? ddoc["domains"] : {};
+
+		for (let i = 0; i < length(pols) && pidx < max_rules; i++) {
 			let p = pols[i];
 
-			if (type(p) != "object" || !sw_bool(p["enabled"]))
+			if (type(p) != "object")
 				continue;
 
-			/* 只处理指向具体线路的策略；balance/proxy/main/block 没有确定的表 */
+			let is_ob = (p["openbox"] == true);
+
+			if (!follow && !is_ob)
+				continue;
+
+			/* 只处理指向具体线路的策略；balance/main/proxy/block 没有确定的表 */
 			let tgt = (type(p["target"]) == "string") ? p["target"] : "";
 			let pt = plan[tgt];
 
 			if (type(pt) != "object" || pt["state"] != "online")
 				continue;
 
-			/* 有源条件时 `to` 规则无法表达（会误伤其它源），跳过并提示一次 */
-			let src_ip = (type(p["src_ip"]) == "array") ? p["src_ip"] : [];
-			let src_mac = (type(p["src_mac"]) == "array") ? p["src_mac"] : [];
+			/* 有源条件时 `to` 规则无法表达（会误伤其它源），跳过 */
+			let src4 = (type(p["src4"]) == "array") ? p["src4"] : [];
+			let src6 = (type(p["src6"]) == "array") ? p["src6"] : [];
+			let src_mac = (type(p["mac"]) == "array") ? p["mac"] : [];
 			let src_if = (type(p["src_iface"]) == "array") ? p["src_iface"] : [];
 
-			if (length(src_ip) > 0 || length(src_mac) > 0 || length(src_if) > 0) {
-				if (length(src_ip) + length(src_mac) + length(src_if) > 0)
-					sw_logx("policy", "debug", sprintf("策略 %s 含源条件，代理出站跟随跳过（ip rule to 无法表达源匹配）", p["name"]));
+			if (length(src4) + length(src6) + length(src_mac) + length(src_if) > 0) {
+				sw_logx("policy", "debug", sprintf("策略 %s 含源条件，代理出站跟随跳过（ip rule to 无法表达源匹配）",
+				                       p["name"]));
 				continue;
 			}
 
-			/*
-			 * 目标来源两种：
-			 *   ① dst_ip          —— 直接是 CIDR；
-			 *   ② dst_domain      —— 用自建解析缓存里的真实 IP（域名策略在 nft 层是集合匹配，
-			 *                        代理出站被 reserved mark 提前 return，够不到；这里退一步按 IP 选路）
-			 */
 			let targets = [];
+			let d4 = (type(p["dst4"]) == "array") ? p["dst4"] : [];
+			let d6 = (type(p["dst6"]) == "array") ? p["dst6"] : [];
+			let pfam = (type(p["family"]) == "string") ? p["family"] : "both";
+			let allow4 = (pfam != "ipv6");
+			let allow6 = (pfam != "ipv4");
 
-			let dsts = (type(p["dst_ip"]) == "array") ? p["dst_ip"] : [];
+			/*
+			 * 顺序很重要：**域名解析出的 IP 先入列**，字面 IP 后入列。
+			 * 字面 IP 往往是「优选 IP 池」（CF-All 有 132 个），实际同时只用一个；
+			 * 而域名解析出的是当前节点真正在用的地址。截断时若让池子先占满，
+			 * 就会把真正在用的地址挤掉。
+			 */
+			let lit4 = d4, lit6 = d6;
 
-			for (let k = 0; k < length(dsts); k++) {
-				let c = sw__parse_cidr(dsts[k]);
+			let doms = (type(p["domain"]) == "array") ? p["domain"] : [];
 
-				if (c == null) {
-					sw_logx("policy", "warn", sprintf("策略 %s 的 dst_ip '%s' 非法，代理出站跟随跳过", p["name"], dsts[k]));
+			for (let k = 0; k < length(doms); k++) {
+				let dom = sw__lc(sw__trim(doms[k]));
+
+				if (length(dom) == 0)
+					continue;
+
+				let e = dom_map[dom];
+
+				if (type(e) != "object") {
+					sw_logx("policy", "debug", sprintf("策略 %s 的域名 %s 还没解析过，代理出站跟随本次跳过",
+					                       p["name"], dom));
 					continue;
 				}
 
-				sw__push(targets, { fam: (c["family"] == "v6") ? "v6" : "v4", dst: c["text"] });
-			}
+				/*
+				 * 只要**有地址**就生成 to-rule，不要看 ok。
+				 * 真机踩到：ok=false 有两种含义 ——「本轮预算用完」和「沿用上次结果」，
+				 * 这两种情况下 v4/v6 里都是可用的真实地址。原来要求 ok==true，
+				 * 导致 80+ 域名的订阅场景里 to-rule 一条都生不出来（ip rule 计数恒为 0）。
+				 */
+				let v4 = (allow4 && type(e["v4"]) == "array") ? e["v4"] : [];
+				let v6 = (allow6 && type(e["v6"]) == "array") ? e["v6"] : [];
 
-			let doms = (type(p["dst_domain"]) == "array") ? p["dst_domain"] : [];
-
-			if (length(doms) > 0) {
-				let ddoc = null;
-
-				if (type(sw_dns_self_status) == "function") {
-					try { ddoc = sw_dns_self_status(); } catch (e) { ddoc = null; }
+				if ((length(v4) + length(v6)) == 0) {
+					sw_logx("policy", "debug", sprintf("策略 %s 的域名 %s 还没有有效地址，本次跳过",
+					                       p["name"], dom));
+					continue;
 				}
 
-				let dom_map = (type(ddoc) == "object" && type(ddoc["domains"]) == "object")
-				              ? ddoc["domains"] : {};
+				for (let m = 0; m < length(v4); m++)
+					sw__push(targets, { fam: "v4", dst: v4[m] + "/32" });
 
-				for (let k = 0; k < length(doms); k++) {
-					let dom = sw__lc(sw__trim(doms[k]));
-
-					if (length(dom) == 0)
-						continue;
-
-					let e = dom_map[dom];
-
-					if (type(e) != "object" || e["ok"] != true) {
-						sw_logx("policy", "debug", sprintf("策略 %s 的域名 %s 还没解析出地址，代理出站跟随本次跳过", p["name"], dom));
-						continue;
-					}
-
-					let v4 = (type(e["v4"]) == "array") ? e["v4"] : [];
-					let v6 = (type(e["v6"]) == "array") ? e["v6"] : [];
-
-					for (let m = 0; m < length(v4); m++)
-						sw__push(targets, { fam: "v4", dst: v4[m] + "/32" });
-
-					for (let m = 0; m < length(v6); m++)
-						sw__push(targets, { fam: "v6", dst: v6[m] + "/128" });
-				}
+				for (let m = 0; m < length(v6); m++)
+					sw__push(targets, { fam: "v6", dst: v6[m] + "/128" });
 			}
+
+			/* 字面 IP 排在域名解析结果之后（详见上面的注释） */
+			if (allow4)
+				for (let k = 0; k < length(lit4); k++)
+					sw__push(targets, { fam: "v4", dst: lit4[k] });
+
+			if (allow6)
+				for (let k = 0; k < length(lit6); k++)
+					sw__push(targets, { fam: "v6", dst: lit6[k] });
 
 			/* 去重：多个域名常解析到同一 IP（同一台服务器/CDN），重复的 to-rule 没有意义 */
 			let uniq = {};
@@ -1125,17 +1222,33 @@ function sw_route_apply(m, status) {
 
 			targets = tdedup;
 
-			/* ip rule 是线性匹配，条目太多会拖慢路由查找：每条策略最多 16 条、全局最多 32 条 */
-			if (length(targets) > 16) {
-				sw_logx("policy", "notice", sprintf("策略 %s 的代理出站跟随目标过多（%d 条），只取前 16 条", p["name"], length(targets)));
-				targets = sw__route_head(targets, 16);
+			/* 剩余多少槽位就吃多少；只有真的耗尽窗口才截断（并明确记日志） */
+			let left_rules = max_rules - pidx;
+			let per_cap = (left_rules > 0) ? left_rules : 0;
+
+			if (per_cap < 1) {
+				sw_logx("policy", "warn", sprintf("ip rule 优先级窗口已用尽（%d 条，rule_priority=%d），策略 %s 的其余目标本次无法生成；"
+				                                  + "如需更多请调高 settings.rule_priority",
+				                       pidx, rule_base, p["name"]));
+				break;
 			}
 
-			for (let k = 0; k < length(targets) && pidx < 32; k++) {
+			if (length(targets) > per_cap) {
+				sw_logx("policy", "notice", sprintf("策略 %s 的代理出站跟随目标过多（%d 条），本次取前 %d 条",
+				                       p["name"], length(targets), per_cap));
+				targets = sw__route_head(targets, per_cap);
+			}
+
+			for (let k = 0; k < length(targets) && pidx < max_rules; k++) {
 				let tg = targets[k];
 				let fam = tg["fam"];
 
 				if (type(pt[fam]) != "object")
+					continue;
+
+				let dkey = fam + "|" + tg["dst"];
+
+				if (seen_dst[dkey] == true)
 					continue;
 
 				let prio = sw__route_policy_prio(rule_base, pidx);
@@ -1144,7 +1257,9 @@ function sw_route_apply(m, status) {
 				                   pre, tg["dst"], int(pt["table"]), prio);
 
 				if (sw__exec_rule(spec, res["errors"],
-				                  sprintf("策略 %s 目标 %s → 线路 %s（代理出站跟随）", p["name"], tg["dst"], tgt))) {
+				                  sprintf("策略 %s 目标 %s → 线路 %s（代理出站跟随）",
+				                          p["name"], tg["dst"], tgt))) {
+					seen_dst[dkey] = true;
 					sw__push(policy_rules, { fam: fam, dst: tg["dst"], table: int(pt["table"]), prio: prio });
 					pidx = pidx + 1;
 				}
@@ -1154,6 +1269,8 @@ function sw_route_apply(m, status) {
 		if (length(policy_rules) > 0)
 			sw_logx("policy", "notice", sprintf("代理出站跟随策略：已生成 %d 条按目标 IP 选路规则（priority %d 起）",
 			                       length(policy_rules), sw__route_policy_prio(rule_base, 0)));
+		else if (max_rules == 0)
+			sw_logx("policy", "warn", "ip rule 优先级基数过小，没有空间生成代理出站跟随规则（跳过）");
 	}
 
 	/* ---- ④ 落盘 ---- */

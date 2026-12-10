@@ -534,7 +534,7 @@ function sw__nft_build_ctx(m, status, opts) {
 		proxy_mark: pm,
 		ipv6: ipv6,
 		router: router,
-		mode: router ? ((type(bal["mode"]) == "string") ? bal["mode"] : "weighted") : "failover",
+		mode: router ? ((type(bal["mode"]) == "string") ? bal["mode"] : "hash") : "failover",
 		balance_enabled: sw_bool(bal["enabled"]),
 		default_balance: (settings["default_target"] == "balance"),
 		respect_foreign_mark: sw_bool(settings["respect_foreign_mark"]),
@@ -601,9 +601,16 @@ function sw__nft_sets(ctx) {
 
 	for (let i = 0; i < length(pols); i++) {
 		let p = pols[i];
-		let dom = p["domain"];
+		let dom = (type(p["domain"]) == "array") ? p["domain"] : [];
+		let agg = sw_bool(p["agg_only"]);
+		let lit4 = (type(p["dst4"]) == "array") ? p["dst4"] : [];
+		let lit6 = (type(p["dst6"]) == "array") ? p["dst6"] : [];
 
-		if (type(dom) != "array" || length(dom) == 0)
+		/*
+		 * 订阅策略（agg_only）的字面 IP 也并入聚合集合（规则不再内联 dst），
+		 * 所以即使没有域名，只要存在字面 IP 也必须建集合，否则规则会引用不存在的集合。
+		 */
+		if (length(dom) == 0 && !(agg && (length(lit4) + length(lit6)) > 0))
 			continue;
 
 		/* 注意：target=main / proxy 的策略同样会引用域名集合（规则体只是 return），
@@ -614,6 +621,12 @@ function sw__nft_sets(ctx) {
 		/* 聚合集合（兼容旧逻辑 / dnsmasq nftset 通道） */
 		sw__push(out, { name: base + "_v4", type: "ipv4_addr" });
 		sw__push(out, { name: base + "_v6", type: "ipv6_addr" });
+
+		/* 订阅策略（agg_only）：所有订阅域名共用一个聚合集合。
+		 * 500 个节点若逐域名建集合/规则会产生上千个 set + rule，低端路由器扛不住；
+		 * 订阅出口只需要「这些服务器地址走哪条线」，聚合完全够用。 */
+		if (sw_bool(p["agg_only"]))
+			continue;
 
 		/* 每个域名独立集合（供逐域名计数器） */
 		for (let di = 0; di < length(dom); di++) {
@@ -690,31 +703,57 @@ function sw__nft_weight_lines(ctx, list, flavor) {
 		return out;
 	}
 
-	let plan = sw__nft_weight_plan(list);
+	/*
+	 * 按地址族拆分：IPv4 流量只能调度到 IPv4 线路，IPv6 只能调度到 IPv6 线路。
+	 *
+	 * 真机踩到：以前 weighted 用「所有线路」的 map（numgen mod N），IPv4 流量
+	 * 有 50% 概率被打上 IPv6 线路的 mark，而 IPv4 的 ip rule 里没有那个 fwmark
+	 * 映射 → 落主表（等于没均衡）。hash 模式虽然加了 meta nfproto 前缀，但 map
+	 * 仍含全部线路，同样会打错。所以两族必须各自拆线路、各自算 plan/map。
+	 */
+	let v4l = [];
+	let v6l = [];
 
-	/* 只有一条份额（单线路，或权重和约简后为 1）：直接赋 mark，
-	 * 避免生成某些 nft 版本会拒绝的 `numgen random mod 1` / `jhash ... mod 1` */
-	if (int(plan["mod"]) <= 1) {
-		sw__push(out["any"], "meta mark set " + sw_hexstr(int(list[0]["mark"]))
-		                     + " ct mark set meta mark return");
-		return out;
+	for (let i = 0; i < length(list); i++) {
+		let f = list[i];
+
+		if (type(f) != "object")
+			continue;
+
+		if (f["family"] == "ipv6")
+			sw__push(v6l, f);
+		else
+			sw__push(v4l, f);
 	}
 
-	let mapstr = sw__nft_map_literal(list, plan);
+	let emit = function(dst, nfproto, sub) {
+		if (length(sub) == 0)
+			return;
 
-	if (flavor == "hash") {
-		sw__push(out["v4"], sprintf("meta nfproto ipv4 meta mark set %s map %s ct mark set meta mark return",
-		                            sw__nft_hash_expr("v4", plan["mod"]), mapstr));
+		let p = sw__nft_weight_plan(sub);
+		let m = sw__nft_map_literal(sub, p);
 
-		if (ctx["ipv6"]) {
-			sw__push(out["v6"], sprintf("meta nfproto ipv6 meta mark set %s map %s ct mark set meta mark return",
-			                            sw__nft_hash_expr("v6", plan["mod"]), mapstr));
+		/* 单线路/权重约简为 1：直接赋 mark，避免 numgen/jhash mod 1 被 nft 拒绝 */
+		if (int(p["mod"]) <= 1) {
+			sw__push(dst, sprintf("meta nfproto %s meta mark set %s ct mark set meta mark return",
+			                      nfproto, sw_hexstr(int(sub[0]["mark"]))));
+			return;
 		}
-	}
-	else {
-		sw__push(out["any"], sprintf("meta mark set numgen random mod %d map %s ct mark set meta mark return",
-		                             plan["mod"], mapstr));
-	}
+
+		if (flavor == "hash") {
+			sw__push(dst, sprintf("meta nfproto %s meta mark set %s map %s ct mark set meta mark return",
+			                      nfproto, sw__nft_hash_expr((nfproto == "ipv6") ? "v6" : "v4", int(p["mod"])), m));
+		}
+		else {
+			sw__push(dst, sprintf("meta nfproto %s meta mark set numgen random mod %d map %s ct mark set meta mark return",
+			                      nfproto, int(p["mod"]), m));
+		}
+	};
+
+	emit(out["v4"], "ipv4", v4l);
+
+	if (ctx["ipv6"])
+		emit(out["v6"], "ipv6", v6l);
 
 	return out;
 }
@@ -965,8 +1004,13 @@ function sw__nft_target_stmts(ctx, p, fam, markstr) {
 
 	/* balance */
 	if (ctx["router"]) {
+		/*
+		 * jump 是终结语句：后面**不能**再跟 return。
+		 * 真机踩到：nft 报 "Statement after terminal statement has no effect"，
+		 * 整个 ruleset 应用失败 —— 结果是这条 balance 策略的集合与规则全都没建起来，
+		 * 而且其它策略看起来也一起失效（因为事务整体失败并回滚）。
+		 */
 		sw__push(stmts, "jump sched");
-		sw__push(stmts, "return");
 		return stmts;
 	}
 
@@ -1109,6 +1153,23 @@ function sw__nft_policy_lines(ctx, p, chain) {
 		}
 	}
 
+	/*
+	 * 安全门禁：没有任何匹配条件的策略会退化成「全匹配」（例如只剩 meta nfproto ipv4），
+	 * 等于把整片流量导到某条线，极易造成断网。
+	 *
+	 * 真机踩到：uci 里把域名写进了 `domain` 而不是 `dst_domain`，模型读不到，
+	 * 策略就变成零条件，nft 里真的下发了一条「所有 IPv4 → 某线路」的规则。
+	 */
+	let n_cond = length(src4) + length(src6) + length(dst4) + length(dst6)
+	             + length(domains) + length(macs) + length(srcif) + length(protos);
+
+	if (n_cond == 0 && length(geoq) == 0 && sport == null && dport == null) {
+		sw__nft_warn_once("nocond|" + p["name"],
+		                  sprintf("策略 %s 没有任何匹配条件（src/dst/域名/端口/GEO 全为空），已跳过以免匹配全部流量",
+		                          p["name"]));
+		return out;
+	}
+
 	let fams = [];
 
 	if (v4_ok)
@@ -1116,6 +1177,46 @@ function sw__nft_policy_lines(ctx, p, chain) {
 
 	if (v6_ok && sw_bool(settings["ipv6"]))
 		sw__push(fams, "v6");
+
+	/*
+	 * 目标线路可能只支持单栈（PPPoE 双栈里 wan=移动V4、wan16=联通V6 很常见）。
+	 *
+	 * 真机踩到：family=both 的策略 target=wan1（纯 IPv4 线路）会生成 v6 规则并打上
+	 * wan1 的 mark —— 而 wan1 没有 v6 路由表，`ip -6 rule` 里也没有对应的 fwmark 映射，
+	 * 那个 mark 只会让流量落到「非代理 mark → openbox-tun」的规则上：
+	 * 策略对 v6 完全失效，看起来却像「已经按策略走了」。
+	 *
+	 * 正确做法：剔除目标线路不支持的地址族，并明确告诉用户该族的策略未生效。
+	 */
+	let tifc = (type(p["iface"]) == "object") ? p["iface"] : null;
+
+	if (kind == "iface" && tifc != null) {
+		let ifam = (type(tifc["family"]) == "string") ? tifc["family"] : "both";
+		let keep = [];
+
+		for (let fi = 0; fi < length(fams); fi++) {
+			let f = fams[fi];
+
+			if (f == "v6" && ifam == "ipv4") {
+				sw__nft_warn_once("famskip|" + p["name"] + "|v6",
+				                  sprintf("策略 %s 的目标线路 %s 只支持 IPv4，IPv6 部分的规则已跳过（该策略对 IPv6 不生效；"
+				                          + "如需按策略走 IPv6，请把地址族改成 IPv4 或另建一条指向 IPv6 线路的策略）",
+				                          p["name"], tifc["name"]));
+				continue;
+			}
+
+			if (f == "v4" && ifam == "ipv6") {
+				sw__nft_warn_once("famskip|" + p["name"] + "|v4",
+				                  sprintf("策略 %s 的目标线路 %s 只支持 IPv6，IPv4 部分的规则已跳过",
+				                          p["name"], tifc["name"]));
+				continue;
+			}
+
+			sw__push(keep, f);
+		}
+
+		fams = keep;
+	}
 
 	if (length(fams) == 0)
 		return out;
@@ -1142,7 +1243,6 @@ function sw__nft_policy_lines(ctx, p, chain) {
 		let f = fams[fi];
 		let srcF = (f == "v4") ? src4 : src6;
 		let dstF = (f == "v4") ? dst4 : dst6;
-
 		/* match_geo：集合必须已声明；not_cn 是“取反”条件，元素缺失会导致全量命中，
 		 * 因此要求对应族的元素文件已就绪，否则跳过该族（宁可漏判，不可误判）。 */
 		let geocond = null;
@@ -1177,11 +1277,20 @@ function sw__nft_policy_lines(ctx, p, chain) {
 		/* dst_ip 与 dst_domain 之间是“或”关系：必须拆成多条规则，不能堆在一起变成“与” */
 		let dvars = [];
 
-		if (length(dstF) > 0)
-			sw__push(dvars, "ip");
-
-		if (length(domains) > 0)
+		if (sw_bool(p["agg_only"])) {
+			/*
+			 * 订阅策略：字面 IP 已并入聚合集合（见 sw__nft_sets 的注释），
+			 * 规则只引用集合。这样 132 个字面 IP 不再拼成一条 2000+ 字符的规则。
+			 */
 			sw__push(dvars, "domain");
+		}
+		else {
+			if (length(dstF) > 0)
+				sw__push(dvars, "ip");
+
+			if (length(domains) > 0)
+				sw__push(dvars, "domain");
+		}
 
 		if (length(dvars) == 0)
 			sw__push(dvars, null);
@@ -1213,6 +1322,53 @@ function sw__nft_policy_lines(ctx, p, chain) {
 					sw__push(conds, ((f == "v4") ? "ip daddr " : "ip6 daddr ") + sw__nft_addrset(dstF));
 
 				if (dv == "domain") {
+					/* 订阅策略：一个订阅的域名共用一个聚合集合，只出一条规则 */
+					if (sw_bool(p["agg_only"])) {
+						let dconds = [];
+
+						for (let ci = 0; ci < length(conds); ci++)
+							sw__push(dconds, conds[ci]);
+
+						sw__push(dconds, sprintf("%s daddr @%s_%s",
+						                        (f == "v4") ? "ip" : "ip6",
+						                        sw__nft_setbase(p["name"]), f));
+
+						if (geocond != null)
+							sw__push(dconds, geocond);
+
+						if (length(macs) > 0)
+							sw__push(dconds, "ether saddr " + sw__nft_addrset(macs));
+
+						if (pr == "tcp" || pr == "udp") {
+							if (sport != null)
+								sw__push(dconds, pr + " sport " + sport);
+							if (dport != null)
+								sw__push(dconds, pr + " dport " + dport);
+							if (sport == null && dport == null)
+								sw__push(dconds, "meta l4proto " + pr);
+						}
+						else if (pr == "icmp") {
+							sw__push(dconds, "meta l4proto 1");
+						}
+						else if (pr == "icmpv6") {
+							sw__push(dconds, "meta l4proto 58");
+						}
+
+						let astmts = [];
+
+						if (sw_bool(p["counter"]))
+							sw__push(astmts, "counter");
+
+						let aact = sw__nft_target_stmts(ctx, p, f, markstr);
+
+						for (let k = 0; k < length(aact); k++)
+							sw__push(astmts, aact[k]);
+
+						sw__push(astmts, "comment " + sw__nft_comment(p["name"] + ":domains"));
+						sw__push(out, sw__join(dconds, " ") + " " + sw__join(astmts, " "));
+						continue;
+					}
+
 					/* 每个域名独立一条规则（各自带计数器），日志可逐域名输出 */
 					for (let dmi = 0; dmi < length(domains); dmi++) {
 						let dconds = [];
@@ -1490,6 +1646,105 @@ function sw__nft_dns_guard_mark(ctx, d) {
 		        line, ("" + list[0]["name"])), "dns");
 
 	return int(list[0]["mark"]);
+}
+
+/*
+ * 运行时把 dns_guard 的线路 mark 切到指定线路。
+ *
+ * 为什么需要：
+ *   CDN（尤其是 Cloudflare 优选）会按「查询来源的出口线路」返回最近/最快的 IP。
+ *   所以解析某个订阅的服务器域名时，DNS 查询必须从**该订阅自己的出口线路**发出，
+ *   否则拿到的是别的线路的最优 IP，实际连过去绕远。
+ *
+ * 为什么只能「整条规则换 mark」而不做精细分流：
+ *   DNS 查询包的目的地址是 DNS 服务器，域名在载荷里，nft 看不到 ——
+ *   无法按「查的是哪个域名」分流。所以只能按时间窗口：先把 mark 切成线路 A，
+ *   并发解析 A 组域名；再切成 B，解析 B 组。组内并发是安全的（mark 相同）。
+ *
+ * 实现要点：
+ *   * 用 `nft insert rule` 插到链首 —— `add rule` 会追加到链尾，
+ *     那样查询会先被 reserved_marks / fakeip 等前置规则吃掉，guard 失效。
+ *   * 先删掉现有 sw_dns_guard（按 handle），再插入新的，保证幂等、不重复堆叠。
+ *
+ * 返回 { ok, mark, rules }
+ */
+function sw__nft_dns_guard_switch(conf, mark) {
+	let out = { ok: false, mark: null, rules: 0, error: null };
+
+	let d = (type(conf) == "object") ? conf : null;
+
+	if (d == null || type(d["servers"]) != "array")
+		return out;
+
+	let v4 = [], v6 = [];
+
+	for (let i = 0; i < length(d["servers"]); i++) {
+		let a = d["servers"][i];
+		let n = null;
+
+		try { n = sw__norm_v4(a); } catch (e) { n = null; }
+
+		if (n != null) {
+			sw__push(v4, n);
+			continue;
+		}
+
+		try { n = sw__norm_v6(a); } catch (e) { n = null; }
+
+		if (n != null)
+			sw__push(v6, n);
+	}
+
+	if (length(v4) == 0 && length(v6) == 0)
+		return out;
+
+	let mk = int(mark);
+	let markstr = sw_hexstr(mk);
+
+	/* ① 删掉现有 guard（v4/v6 各一条，按 handle 精确删除） */
+	let r = sw_run("nft -a list chain inet smartwan out 2>/dev/null"
+	               + " | grep 'sw_dns_guard' | grep -o 'handle [0-9]*' | awk '{print $2}'", 10);
+
+	if (type(r) == "object" && type(r["out"]) == "string" && length(sw__trim(r["out"])) > 0) {
+		let hs = split(sw__trim(r["out"]), "\n");
+
+		for (let i = 0; i < length(hs); i++) {
+			let h = sw__trim(hs[i]);
+
+			if (length(h) == 0)
+				continue;
+
+			sw_run("nft delete rule inet smartwan out handle " + h, 10);
+		}
+	}
+
+	/* ② 插到链首 */
+	let head = "meta mark 0x0 meta l4proto { tcp, udp } th dport 53 ";
+	let nadded = 0;
+
+	if (length(v4) > 0) {
+		let rr = sw_run("nft insert rule inet smartwan out ip daddr { " + sw__join(v4, ", ") + " } "
+		                + head + "meta mark set " + markstr + " return comment \"sw_dns_guard\"", 10);
+
+		if (type(rr) == "object" && rr["code"] == 0)
+			nadded++;
+		else
+			out["error"] = sw__trim((type(rr) == "object" && type(rr["out"]) == "string") ? rr["out"] : "nft insert 失败");
+	}
+
+	if (length(v6) > 0) {
+		let rr = sw_run("nft insert rule inet smartwan out ip6 daddr { " + sw__join(v6, ", ") + " } "
+		                + head + "meta mark set " + markstr + " return comment \"sw_dns_guard\"", 10);
+
+		if (type(rr) == "object" && rr["code"] == 0)
+			nadded++;
+	}
+
+	out["ok"] = (nadded > 0);
+	out["mark"] = mk;
+	out["rules"] = nadded;
+
+	return out;
 }
 
 function sw__nft_protect_lines(ctx) {

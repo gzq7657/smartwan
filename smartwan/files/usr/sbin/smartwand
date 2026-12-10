@@ -1,7 +1,7 @@
 #!/usr/bin/ucode
 // ============================================================================
 //  自动生成文件，请勿手改。
-//  源码：smartwan/files/usr/share/smartwan/common.uc / model.uc / geo.uc / route.uc / nft.uc / dns.uc / health.uc / snapshot.uc / txn.uc / proxy.uc / diag.uc / daemon.uc
+//  源码：smartwan/files/usr/share/smartwan/common.uc / model.uc / openbox.uc / geo.uc / route.uc / nft.uc / dns.uc / health.uc / snapshot.uc / txn.uc / proxy.uc / diag.uc / daemon.uc
 //  生成：python tools/bundle_ucode.py
 //
 //  为什么打成一个文件：真机实测 ucode 的 include() 会把被包含文件放进子作用域，
@@ -14,85 +14,97 @@ let sw__make_set = null, sw__index_of = null, sw__lc = null, sw__trim = null, sw
 let sw__join = null, sw__is_digits = null, sw__all_in = null, sw__is_token = null, sw__sh_quote = null, sw__obj = null;
 let sw__push = null, sw__keys = null, sw__errstr = null, sw__dirname = null, sw__log_open = null, sw__log_emit = null;
 let sw_log = null, sw_logx = null, sw__split_ws = null, sw_bool = null, sw_state_dir = null, sw_mono = null;
-let sw__hexval = null, sw__parse_hex = null, sw_hex = null, sw_hexstr = null, sw__ensure_dir = null, sw__fs_read = null;
-let sw__fs_write = null, sw__fs_rename = null, sw_read_json = null, sw_write_json = null, sw__timeout_available = null, sw_run = null;
-let sw__exec_ok = null, sw__exec_quiet = null, sw__exec_rule = null, sw__parse_ports_ex = null, sw_parse_ports = null, sw__norm_v4 = null;
-let sw__is_hexgroup = null, sw__norm_v6 = null, sw__v4_class = null, sw__v6_class = null, sw__is_public_ip = null, sw__is_cgnat = null;
-let sw__is_link_local = null, sw__parse_cidr = null, sw_validate_cidr = null, sw__norm_mac = null, sw_validate_mac = null, sw_validate_domain = null;
-let sw__ubus_module = null, sw__ubus_call = null, sw__status_find = null, sw__state_of = null, sw__model_op_known = null, sw__ifaces_of = null;
-let sw__sec_obj = null, sw__sec_name = null, sw__uci_sec = null, sw__uci_str = null, sw__uci_bool = null, sw__uci_int = null;
-let sw__uci_list = null, sw__model_mask_covers = null, sw__model_bits_overlap = null, sw__model_and = null, sw__model_or = null, sw__model_mask_auto = null;
-let sw__model_mask_ok = null, sw__model_mark_is_line = null, sw__model_devname = null, sw__model_is_hostname = null, sw__model_settings = null, sw__model_ifaces = null;
-let sw__model_balance = null, sw__model_resolve_target = null, sw__model_geo_target = null, sw__model_geo = null, sw__model_operator_of = null, sw__model_src_ips = null;
-let swo_cache = null, swo_save = null, swo_org_code = null, swo_resolve4 = null, swo_parse = null, swo_safe_dev = null;
-let swo_try = null, swo_quiet = null, swo_curl = null, sw_model_operator_ipip = null, sw_model_operator_line4 = null, sw_model_operator_resolve = null;
-let sw__sort_by_priority = null, sw__model_policies = null, sw_model_load = null, sw_model_iface = null, sw_model_effective = null, sw_model_policy_targets = null;
-let sw_model_geo_split = null, sw__geo_in = null, sw__geo_index = null, sw__geo_split = null, sw__geo_trim = null, sw__geo_lower = null;
-let sw__geo_is_digits = null, sw__geo_is_name = null, sw__geo_shq = null, sw__geo_str = null, sw__geo_int = null, sw__geo_bool = null;
-let sw__geo_str_list = null, sw__geo_set_base = null, sw__geo_uci_section = null, sw__geo_conf = null, sw__geo_parse_source = null, sw__geo_sources = null;
-let sw__geo_exists = null, sw__geo_count_elements = null, sw__geo_days_from_civil = null, sw__geo_iso_to_ts = null, sw__geo_manifest = null, sw__geo_set_info = null;
-let sw__geo_expected = null, sw__geo_first_int = null, sw__geo_cidr_match = null, sw__geo_op_cache_check = null, sw_geo_status = null, sw_geo_sets = null;
-let sw_geo_operator = null, sw_geo_update_needed = null, sw__route_rule_is_ours = null, sw__route_prio_collect = null, sw__route_prio_scan = null, sw__route_prio_pick = null;
-let sw__ubus_addr4 = null, sw__ubus_addr6 = null, sw__ubus__mask_is_zero = null, sw__ubus_pick_v6 = null, sw_route_status = null, sw__route_l3 = null;
-let sw__route_cmd_v4 = null, sw__route_cmd_v6 = null, sw__route_cmd_rule = null, sw__route_records = null, sw__route_drop_record = null, sw__route_tokens = null;
-let sw__route_gc_rules = null, sw__route_head = null, sw__route_policy_prio = null, sw__route_resolve_target = null, sw__route_drop_policy_rules = null, sw__route_proxy_prio = null;
-let sw__route_drop_proxy_rules = null, sw_route_apply = null, sw_route_cleanup = null, sw_route_flush_conntrack = null, sw__nft_log_once = null, sw__nft_warn_once = null;
+let sw__hexval = null, sw__parse_hex = null, sw_hex = null, sw_hexstr = null, sw__ensure_dir = null, sw__uci_new_cursor = null;
+let sw__fs_read = null, sw__fs_write = null, sw__fs_rename = null, sw_read_json = null, sw_write_json = null, sw__timeout_available = null;
+let sw_run = null, sw__exec_ok = null, sw__exec_quiet = null, sw__exec_rule = null, sw__parse_ports_ex = null, sw_parse_ports = null;
+let sw__norm_v4 = null, sw__is_hexgroup = null, sw__norm_v6 = null, sw__v4_class = null, sw__v6_class = null, sw__is_public_ip = null;
+let sw__is_cgnat = null, sw__is_link_local = null, sw__parse_cidr = null, sw_validate_cidr = null, sw__norm_mac = null, sw_validate_mac = null;
+let sw_validate_domain = null, sw__ubus_module = null, sw__ubus_call = null, sw__status_find = null, sw__state_of = null, sw__model_op_known = null;
+let sw__ifaces_of = null, sw__sec_obj = null, sw__sec_name = null, sw__uci_sec = null, sw__uci_str = null, sw__uci_bool = null;
+let sw__uci_int = null, sw__uci_list = null, sw__model_mask_covers = null, sw__model_bits_overlap = null, sw__model_and = null, sw__model_or = null;
+let sw__model_mask_auto = null, sw__model_mask_ok = null, sw__model_mark_is_line = null, sw__model_devname = null, sw__model_is_hostname = null, sw__model_settings = null;
+let sw__model_fw_nets = null, sw__model_netifd_status = null, sw__model_auto_label = null, sw__model_write_labels = null, sw__model_first_persist_done = null, sw__model_mark_first_persist = null;
+let sw__model_persist_ifaces = null, sw__model_ifaces = null, sw__model_balance = null, sw__model_ob_family_ok = null, sw__model_ob_default_line = null, sw__model_ob_pick_target = null;
+let sw__model_openbox = null, sw_model_openbox_policies = null, sw__model_resolve_target = null, sw__model_geo_target = null, sw__model_geo = null, sw__model_operator_of = null;
+let sw__model_src_ips = null, swo_cache = null, swo_save = null, swo_org_code = null, swo_resolve4 = null, swo_parse = null;
+let swo_safe_dev = null, swo_try = null, swo_quiet = null, swo_curl = null, sw_model_operator_ipip = null, sw_model_operator_line4 = null;
+let sw_model_operator_resolve = null, sw__sort_by_priority = null, sw__model_family_norm = null, sw__model_policies = null, sw__model_first_non_main = null, sw__model_auto_policies = null;
+let sw__model_write_policies = null, sw__model_same_op_line = null, sw_model_load = null, sw_model_iface = null, sw_model_effective = null, sw_model_policy_targets = null;
+let sw_model_geo_split = null, sbo_is_num = null, sbo_trim = null, sbo_lc = null, sbo_in_list = null, sbo_unquote = null;
+let sbo_file_sig = null, sw_ob_conf = null, sbo_slug = null, sbo_hash = null, sw_ob_key = null, sw_ob_policy_name = null;
+let sw_ob_read_state = null, sw_ob_write_state = null, sbo_strip_host = null, sw__ob_server = null, sbo_split_tag = null, sbo_new_sub = null;
+let sbo_add_addr = null, sbo_add_node = null, sw__ob_parse_config_json = null, sw__ob_parse_mihomo_json = null, sw_ob_kernel = null, sbo_yaml_kv = null;
+let sw__ob_parse_yaml = null, sbo_subs_to_array = null, sbo_source_sig = null, sbo_load_source = null, sbo_state_subs_sig = null, sw_ob_sync = null;
+let sw_ob_tick = null, sw_ob_lines = null, sw_ob_default_line = null, sw_ob_uci_subs = null, sw_ob_status = null, sw__geo_in = null;
+let sw__geo_index = null, sw__geo_split = null, sw__geo_trim = null, sw__geo_lower = null, sw__geo_is_digits = null, sw__geo_is_name = null;
+let sw__geo_shq = null, sw__geo_str = null, sw__geo_int = null, sw__geo_bool = null, sw__geo_str_list = null, sw__geo_set_base = null;
+let sw__geo_uci_section = null, sw__geo_conf = null, sw__geo_parse_source = null, sw__geo_sources = null, sw__geo_exists = null, sw__geo_count_elements = null;
+let sw__geo_days_from_civil = null, sw__geo_iso_to_ts = null, sw__geo_manifest = null, sw__geo_set_info = null, sw__geo_expected = null, sw__geo_first_int = null;
+let sw__geo_cidr_match = null, sw__geo_op_cache_check = null, sw_geo_status = null, sw_geo_sets = null, sw_geo_operator = null, sw_geo_update_needed = null;
+let sw__geo_parse_daily_time = null, sw__route_rule_is_ours = null, sw__route_prio_collect = null, sw__route_prio_scan = null, sw__route_prio_pick = null, sw__ubus_addr4 = null;
+let sw__ubus_addr6 = null, sw__ubus__mask_is_zero = null, sw__ubus_pick_v6 = null, sw_route_status = null, sw__route_l3 = null, sw__route_cmd_v4 = null;
+let sw__route_cmd_v6 = null, sw__route_cmd_rule = null, sw__route_records = null, sw__route_drop_record = null, sw__route_tokens = null, sw__route_gc_rules = null;
+let sw__route_head = null, sw__route_policy_prio = null, sw__route_resolve_target = null, sw__route_drop_policy_rules = null, sw__route_proxy_prio = null, sw__route_drop_proxy_rules = null;
+let sw__route_first_non_main = null, sw_route_apply = null, sw_route_cleanup = null, sw_route_flush_conntrack = null, sw__nft_log_once = null, sw__nft_warn_once = null;
 let sw__nft_path = null, sw__nft_last_path = null, sw__nft_prev_path = null, sw__nft_sched_path = null, sw__nft_exists = null, sw__nft_file_exists = null;
 let sw__nft_domain_suffix = null, sw__nft_setbase = null, sw__nft_comment = null, sw__nft_policy_from_comment = null, sw__nft_addrset = null, sw__nft_devset = null;
 let sw__nft_mask_expr = null, sw__nft_gcd = null, sw__nft_weight_plan = null, sw__nft_map_literal = null, sw__nft_hash_expr = null, sw__nft_op_priority = null;
 let sw__nft_build_ctx = null, sw__nft_sets = null, sw__nft_include_lines = null, sw__nft_member_devs = null, sw__nft_weight_lines = null, sw__nft_operator_lines = null;
 let sw__nft_failover_lines = null, sw__nft_failover_comment = null, sw__nft_sched_lines = null, sw__nft_geo_setname = null, sw__nft_target_stmts = null, sw__nft_policy_lines = null;
-let sw__nft_announce_policies = null, sw__nft_announce_last = null, sw__nft_dns_guard = null, sw__nft_dns_guard_mark = null, sw__nft_protect_lines = null, sw__nft_chain_lines = null;
-let sw__nft_chain_prio = null, sw__nft_generate = null, sw__nft_generate_sched = null, sw__nft_snapshot = null, sw__nft_dns_setnames = null, sw__nft_set_exists = null;
-let sw__nft_set_replace = null, sw__nft_set_elements = null, sw__nft_dns_snapshot = null, sw__nft_dns_restore = null, sw__nft_commit = null, sw__nft_last_resort = null;
-let sw__nft_apply_sched = null, sw__nft_variants = null, sw_nft_render = null, sw_nft_render_variants = null, sw_nft_apply = null, sw_nft_counters = null;
-let sw_nft_counters_detail = null, sw_nft_clear = null, sdf_is_num = null, sdf_unquote = null, sdf_set_base = null, sdf_section_name = null;
-let sdf_parse_show = null, sdf_dhcp_show = null, sdf_opt_first = null, sdf_current_sections = null, sdf_section_sig = null, sw_dns_nftset_supported = null;
-let sdf_desired = null, sdf_desired_sig = null, sdf_current_sig = null, sdf_run_uci = null, sdf_delete_sections = null, sdf_write_section = null;
-let sdf_commit = null, sdf_reload_dnsmasq = null, sw_dns_sync = null, sw_dns_clear = null, sds_bad_count = null, sds_bad_mark = null;
-let sds_cooling = null, sds_servers_ordered = null, sds_head = null, sds_v4_int = null, sds_v6_groups = null, sds_in_cidr = null;
-let sds_conf = null, sdf_int_or = null, sdf_self_owns_sets = null, sw_dns_self_conf = null, sw_dns_self_enabled = null, sds_strip_port = null;
-let sds_nslookup = null, sds_resolve = null, sds_online_lines = null, sds_switch_guard_mark = null, sds_resolve_failover = null, sds_filter_addrs = null;
-let sds_targets = null, sdf_is_ip_literal = null, sds_write_sets = null, sds_prev_domain = null, sds_cache_write = null, sw_dns_self_status = null;
-let sw_dns_self_clear = null, sw_dns_self_refresh = null, shf_is_num = null, shf_int = null, shf_num = null, shf_safe = null;
-let shf_phase_public = null, shf_ext_state = null, shf_mark_str = null, shf_sys_read = null, shf_sys_stats = null, shf_rec_params = null;
-let shf_record_new = null, shf_refresh_route = null, shf_probe_cmd = null, shf_target_family = null, shf_json_obj = null, shf_probe_unreachable = null;
-let shf_probe_one = null, shf_aggregate = null, shf_run_probe = null, shf_interval = null, shf_verdict = null, shf_apply_round = null;
-let shf_notify = null, shf_step = null, shf_timer_arm = null, shf_timer_stop = null, shf_tick = null, shf_tick_run = null;
-let sw_health_start = null, sw_health_probe_now = null, shf_conn_mask = null, shf_conn_tally = null, shf_conn_of = null, shf_conn_refresh = null;
-let sw_health_status = null, sw_health_stop = null, sw__snap_root = null, sw__snap_now = null, sw__snap_time_str = null, sw__snap_safe = null;
-let sw__snap_valid_id = null, sw__snap_slug = null, sw__snap_ts_of = null, sw__snap_seq_of = null, sw__snap_dir = null, sw__snap_exists = null;
-let sw__snap_fsize = null, sw__snap_size = null, sw__snap_version = null, sw__snap_count = null, sw_snap_names = null, sw__snap_pick_id = null;
-let sw__snap_ruleset_text = null, sw__snap_host = null, sw_snap_take = null, sw_snap_list = null, sw_snap_latest = null, sw_snap_resolve = null;
-let sw__snap_write_atomic = null, sw_snap_restore = null, sw_snap_rollback = null, sw_snap_prune = null, sw__txn_pending_path = null, sw__txn_ruleset_path = null;
-let sw__txn_nft_exists = null, sw__txn_render = null, sw__txn_nft_apply_fn = null, sw__txn_is_full = null, sw__txn_prepare_text = null, sw__txn_generate = null;
-let sw__txn_expect = null, sw__txn_rule_in = null, sw__txn_rules = null, sw__txn_verify = null, sw__txn_applied_map = null, sw__txn_route_extras = null;
-let sw__txn_stale = null, sw_txn_apply = null, sw__txn_applied_map_list = null, sw__txn_apply_via_nft_uc = null, sw__txn_fail = null, sw__pxy_has = null;
-let sw__pxy_hex_at = null, sw__pxy_int_at = null, sw__pxy_is_mask_pos = null, sw__pxy_lower3 = null, sw__pxy_tables = null, sw__pxy_table_text = null;
-let sw__pxy_scan_marks = null, sw__pxy_parse_rule = null, sw__pxy_rules = null, sw__pxy_rules_all = null, sw__pxy_hooks = null, sw__pxy_dhcp_ipsets = null;
-let sw__pxy_ls = null, sw__pxy_match_plugin = null, sw__pxy_setbase = null, sw__pxy_stat_mode = null, sw__pxy_is_dir = null, sw__pxy_is_file = null;
-let sw__pxy_uci_get = null, sw__pxy_reserved_marks = null, sw__pxy_fakeip = null, sw__pxy_line_has_port = null, sw__pxy_listen_text = null, sw__pxy_redirect_hits = null;
-let sw__pxy_obox_cfg_dns_hint = null, sw__pxy_obox_dns_mode = null, sw__pxy_obox_presence = null, sw__pxy_obox_mark_in_tables = null, sw__pxy_obox_analyze = null, sw_proxy_audit = null;
-let sw__diag_geo_status = null, sw__diag_snap_list = null, sw__diag_proxy_audit = null, sw__diag_hms = null, sw__diag_now_str = null, sw__diag_append = null;
-let sw__diag_head = null, sw__diag_status = null, sw__diag_nft_own = null, sw__diag_nft_all = null, sw__diag_rules = null, sw__diag_routes = null;
-let sw__diag_conntrack = null, sw__diag_log = null, sw__diag_geo = null, sw__diag_snaps = null, sw__diag_audit = null, sw_diag = null;
-let sw__diag_dns = null, d_now = null, d_hexstr = null, d_num = null, d_bool = null, d_hms = null;
-let d_logc = null, d_log = null, d_try_note = null, d_try0 = null, d_try1 = null, d_try2 = null;
-let d_try3 = null, d_timer_new = null, d_timer_kill = null, d_lock_beat = null, d_lock_beat_age = null, d_lock_wipe = null;
-let d_lock_mkdir = null, d_lock_acquire = null, d_lock_release = null, d_collect_states = null, d_effective_model = null, d_scheduled_names = null;
-let d_online_count = null, d_counters_flush = null, d_policy_target_text = null, d_ct_proto_port = null, d_counters_emit = null, d_openbox_proc = null;
-let d_proxy_routes = null, d_proxy_routes_tick = null, d_counters_tick = null, d_counters = null, d_dns_tick = null, d_dns_nftset = null;
-let d_iface_public = null, d_balance_info = null, d_snapshot = null, d_write_status = null, d_txn_norm = null, d_legacy_apply = null;
-let d_txn_apply = null, d_auto_rollback_on = null, d_watch_cancel = null, d_watch_reason_ok = null, d_watch_arm = null, d_watch_fire = null;
-let d_geo_conf = null, d_geo_busy_clear = null, d_geo_spawn = null, d_geo_tick = null, d_geo_timer_start = null, d_geo_timer_kill = null;
-let d_teardown = null, d_apply_inner = null, d_apply = null, swd_on_health_change = null, d_reconf_timer_cb = null, d_schedule_reconfigure = null;
-let d_log_parse = null, d_log_match = null, d_read_log = null, swd_method_status = null, d_dns_public = null, swd_method_dns_status = null;
-let swd_method_dns_resolve = null, swd_method_interfaces = null, swd_method_reconfigure = null, swd_method_switch = null, swd_method_flush = null, swd_method_probe = null;
-let swd_method_notify = null, swd_method_log = null, swd_method_geo_status = null, swd_method_geo_update = null, swd_method_geo_reload = null, d_dep_ok = null;
-let d_deps_check = null, d_deps_install_state = null, d_deps_spawn = null, d_geo_ready = null, swd_method_deps_status = null, swd_method_deps_install = null;
-let d_update_script = null, d_update_script_ok = null, d_update_state = null, d_update_spawn = null, d_version = null, d_ui_version = null;
-let swd_method_version = null, swd_method_update_check = null, swd_method_update_status = null, swd_method_update_do = null, swd_method_audit = null, swd_method_snapshots = null;
-let swd_method_snapshot = null, swd_method_rollback = null, swd_method_diag = null, d_method_wrap = null, d_methods = null, d_heartbeat = null;
+let sw__nft_announce_policies = null, sw__nft_announce_last = null, sw__nft_dns_guard = null, sw__nft_dns_guard_mark = null, sw__nft_dns_guard_switch = null, sw__nft_protect_lines = null;
+let sw__nft_chain_lines = null, sw__nft_chain_prio = null, sw__nft_generate = null, sw__nft_generate_sched = null, sw__nft_snapshot = null, sw__nft_dns_setnames = null;
+let sw__nft_set_exists = null, sw__nft_set_replace = null, sw__nft_set_elements = null, sw__nft_dns_snapshot = null, sw__nft_dns_restore = null, sw__nft_commit = null;
+let sw__nft_last_resort = null, sw__nft_apply_sched = null, sw__nft_variants = null, sw_nft_render = null, sw_nft_render_variants = null, sw_nft_apply = null;
+let sw_nft_counters = null, sw_nft_counters_detail = null, sw_nft_clear = null, sdf_is_num = null, sdf_unquote = null, sdf_set_base = null;
+let sdf_section_name = null, sdf_parse_show = null, sdf_dhcp_show = null, sdf_opt_first = null, sdf_current_sections = null, sdf_section_sig = null;
+let sw_dns_nftset_supported = null, sdf_desired = null, sdf_desired_sig = null, sdf_current_sig = null, sdf_run_uci = null, sdf_delete_sections = null;
+let sdf_write_section = null, sdf_commit = null, sdf_reload_dnsmasq = null, sw_dns_sync = null, sw_dns_clear = null, sds_bad_count = null;
+let sds_bad_mark = null, sds_cooling = null, sds_servers_ordered = null, sds_head = null, sds_v4_int = null, sds_v6_groups = null;
+let sds_in_cidr = null, sds_conf = null, sdf_int_or = null, sdf_self_owns_sets = null, sw_dns_self_conf = null, sw_dns_self_enabled = null;
+let sds_strip_port = null, sds_nslookup = null, sds_dns_guard_current_mark = null, sds_mark_for_target = null, sds_dns_guard_default_mark = null, sds_group_by_egress = null;
+let sds_batch_resolve = null, sds_resolve = null, sds_online_lines = null, sds_switch_guard_mark = null, sds_resolve_failover = null, sds_filter_addrs = null;
+let sds_targets = null, sdf_is_ip_literal = null, sds_write_sets = null, sds_restore_sets = null, sds_prev_domain = null, sds_cache_write = null;
+let sw_dns_self_status = null, sw_dns_self_clear = null, sw_dns_self_refresh = null, sds_refresh_impl = null, shf_is_num = null, shf_int = null;
+let shf_num = null, shf_safe = null, shf_phase_public = null, shf_ext_state = null, shf_mark_str = null, shf_sys_read = null;
+let shf_sys_stats = null, shf_rec_params = null, shf_record_new = null, shf_refresh_route = null, shf_probe_cmd = null, shf_target_family = null;
+let shf_json_obj = null, shf_probe_unreachable = null, shf_probe_one = null, shf_aggregate = null, shf_run_probe = null, shf_interval = null;
+let shf_verdict = null, shf_apply_round = null, shf_notify = null, shf_step = null, shf_timer_arm = null, shf_timer_stop = null;
+let shf_tick = null, shf_tick_run = null, sw_health_start = null, sw_health_probe_now = null, shf_conn_mask = null, shf_conn_tally = null;
+let shf_conn_of = null, shf_conn_refresh = null, sw_health_status = null, sw_health_stop = null, sw__snap_root = null, sw__snap_now = null;
+let sw__snap_time_str = null, sw__snap_safe = null, sw__snap_valid_id = null, sw__snap_slug = null, sw__snap_ts_of = null, sw__snap_seq_of = null;
+let sw__snap_dir = null, sw__snap_exists = null, sw__snap_fsize = null, sw__snap_size = null, sw__snap_version = null, sw__snap_count = null;
+let sw_snap_names = null, sw__snap_pick_id = null, sw__snap_ruleset_text = null, sw__snap_host = null, sw_snap_take = null, sw_snap_list = null;
+let sw_snap_latest = null, sw_snap_resolve = null, sw__snap_write_atomic = null, sw_snap_restore = null, sw_snap_rollback = null, sw_snap_prune = null;
+let sw__txn_pending_path = null, sw__txn_ruleset_path = null, sw__txn_nft_exists = null, sw__txn_render = null, sw__txn_nft_apply_fn = null, sw__txn_is_full = null;
+let sw__txn_prepare_text = null, sw__txn_generate = null, sw__txn_expect = null, sw__txn_rule_in = null, sw__txn_rules = null, sw__txn_verify = null;
+let sw__txn_applied_map = null, sw__txn_route_extras = null, sw__txn_stale = null, sw_txn_apply = null, sw__txn_applied_map_list = null, sw__txn_apply_via_nft_uc = null;
+let sw__txn_fail = null, sw__pxy_has = null, sw__pxy_hex_at = null, sw__pxy_int_at = null, sw__pxy_is_mask_pos = null, sw__pxy_lower3 = null;
+let sw__pxy_tables = null, sw__pxy_table_text = null, sw__pxy_scan_marks = null, sw__pxy_parse_rule = null, sw__pxy_rules = null, sw__pxy_rules_all = null;
+let sw__pxy_hooks = null, sw__pxy_dhcp_ipsets = null, sw__pxy_ls = null, sw__pxy_match_plugin = null, sw__pxy_setbase = null, sw__pxy_stat_mode = null;
+let sw__pxy_is_dir = null, sw__pxy_is_file = null, sw__pxy_uci_get = null, sw__pxy_reserved_marks = null, sw__pxy_fakeip = null, sw__pxy_line_has_port = null;
+let sw__pxy_listen_text = null, sw__pxy_redirect_hits = null, sw__pxy_obox_cfg_dns_hint = null, sw__pxy_obox_dns_mode = null, sw__pxy_obox_presence = null, sw__pxy_obox_mark_in_tables = null;
+let sw__pxy_obox_analyze = null, sw_proxy_audit = null, sw__diag_geo_status = null, sw__diag_snap_list = null, sw__diag_proxy_audit = null, sw__diag_hms = null;
+let sw__diag_now_str = null, sw__diag_append = null, sw__diag_head = null, sw__diag_status = null, sw__diag_nft_own = null, sw__diag_nft_all = null;
+let sw__diag_rules = null, sw__diag_routes = null, sw__diag_conntrack = null, sw__diag_log = null, sw__diag_geo = null, sw__diag_snaps = null;
+let sw__diag_audit = null, sw_diag = null, sw__diag_dns = null, d_now = null, d_hexstr = null, d_num = null;
+let d_bool = null, d_hms = null, d_logc = null, d_log = null, d_try_note = null, d_try0 = null;
+let d_try1 = null, d_try2 = null, d_try3 = null, d_timer_new = null, d_timer_kill = null, d_lock_beat = null;
+let d_lock_beat_age = null, d_lock_wipe = null, d_lock_mkdir = null, d_lock_acquire = null, d_lock_release = null, d_collect_states = null;
+let d_effective_model = null, d_scheduled_names = null, d_online_count = null, d_counters_flush = null, d_policy_target_text = null, d_ct_proto_port = null;
+let d_counters_emit = null, d_openbox_proc = null, d_proxy_routes = null, d_proxy_routes_tick = null, d_counters_tick = null, d_counters = null;
+let d_dns_tick = null, d_dns_nftset = null, d_iface_public = null, d_balance_info = null, d_snapshot = null, d_write_status = null;
+let d_txn_norm = null, d_legacy_apply = null, d_txn_apply = null, d_auto_rollback_on = null, d_watch_cancel = null, d_watch_reason_ok = null;
+let d_watch_arm = null, d_watch_fire = null, d_geo_conf = null, d_geo_busy_clear = null, d_geo_spawn = null, d_geo_tick = null;
+let d_geo_timer_start = null, d_geo_timer_kill = null, d_teardown = null, d_apply_inner = null, d_apply = null, swd_on_health_change = null;
+let d_reconf_timer_cb = null, d_schedule_reconfigure = null, d_log_parse = null, d_log_match = null, d_read_log = null, swd_method_status = null;
+let d_dns_public = null, d_dns_detail_slim = null, swd_method_dns_status = null, swd_method_dns_resolve = null, swd_method_restart = null, swd_method_reset_config = null;
+let swd_method_openbox_status = null, swd_method_openbox_sync = null, swd_method_interfaces = null, swd_method_reconfigure = null, swd_method_switch = null, swd_method_flush = null;
+let swd_method_probe = null, swd_method_notify = null, swd_method_log = null, swd_method_geo_status = null, swd_method_geo_update = null, swd_method_geo_reload = null;
+let d_dep_ok = null, d_deps_check = null, d_deps_install_state = null, d_deps_spawn = null, d_geo_ready = null, swd_method_deps_status = null;
+let swd_method_deps_install = null, d_update_script = null, d_update_script_ok = null, d_update_state = null, d_update_spawn = null, d_version = null;
+let d_ui_version = null, swd_method_version = null, swd_method_update_check = null, swd_method_update_status = null, swd_method_update_do = null, swd_method_audit = null;
+let swd_method_snapshots = null, swd_method_snapshot = null, swd_method_rollback = null, swd_method_diag = null, d_method_wrap = null, d_methods = null;
+let d_openbox_initial = null, d_openbox_tick = null, d_openbox_dns_observe = null, d_openbox_dns_replan = null, d_dns_tick_and_replan = null, d_heartbeat = null;
 let d_heartbeat_start = null, d_main = null;
 
 // ===== common.uc =========================================================
@@ -139,6 +151,18 @@ try {
 } catch (e) {
 	sw__log_mod = null;
 }
+
+/*
+ * uci 模块（ucode-mod-uci）。
+ *
+ * 必须放在 common.uc：本文件的 sw__uci_new_cursor() 会引用它，而 ucode **没有前向引用**
+ * —— 顶层 let 若被「前面定义的函数」引用，即使函数调用时变量早已赋值，取的仍是 null。
+ * 这个变量原来定义在 model.uc（common.uc 之后），导致 sw__uci_new_cursor 拿到 null，
+ * 防火墙自动发现 / 订阅覆盖读不到任何段（真机现象：0 条线路、零日志）。
+ */
+let sw__uci_mod = null;
+
+try { sw__uci_mod = require("uci"); } catch (e) { sw__uci_mod = null; }
 
 /* ------------------------------------------------------------------ 字符集合 */
 
@@ -697,6 +721,31 @@ sw__ensure_dir = function(dir) {
 		return false;
 
 	return true;
+};
+
+/*
+ * 新建一个**独立**的 uci cursor。
+ *
+ * 为什么需要这个函数（真机踩过三次，都是「完全不生效且没有任何日志」）：
+ *   同一个 cursor 在 `foreach(config, typeA, cb)` 之后再 `foreach(config, typeB, cb)`
+ *   有可能**一个段都遍历不到**。已知会触发的场景：
+ *     * 跨配置文件（在 smartwan 的 cursor 上再读 firewall 的 zone）；
+ *     * 同配置文件但换 section type（读 smartwan/interface 之后再读 smartwan/subscription）。
+ *   而 smartwan/interface → smartwan/policy 这种组合又是正常的 —— 规律不可靠，
+ *   所以约定：**凡是要遍历第二种 section type，一律新建 cursor**。
+ *
+ * 具体表现（两次都是先排查很久）：
+ *   1) Open-Box 订阅覆盖（`line4`/`line6`）全被当成空 → 所有订阅静默回退默认线路；
+ *   2) 防火墙外网接口自动发现完全不生效 → 没有任何 auto 线路、日志里也没有「自动纳入」。
+ *
+ * 返回 cursor；失败返回 null（调用方自行判空）。
+ */
+sw__uci_new_cursor = function() {
+	let c = null;
+
+	try { c = sw__uci_mod.cursor(); } catch (e) { c = null; }
+
+	return c;
 };
 
 sw__fs_read = function(path) {
@@ -1578,6 +1627,10 @@ sw__state_of = function(status, name) {
  *     policies: [ { name, enabled, priority, seq, label, src_ip:[], src_mac:[],
  *                   src_port, dst_ip:[], dst_domain:[], dst_port, proto:[],
  *                   src_iface:[], match_geo, target, counter } ],
+ *     openbox: { enabled, interval, config, yaml, auto_policy,
+ *                subscriptions: [ { name, key, nodes, domains:[], dst4:[], dst6:[],
+ *                                   line4, line6, target4, target6,
+ *                                   default4, default6, enabled } ] },   // v3
  *     byName: { name: iface }
  *   }
  *   注：iface 额外带 track_method/track_port 别名（与 design 3.2 的 uci 字段名
@@ -1599,10 +1652,6 @@ sw__state_of = function(status, name) {
  *   包在 try/catch 里，函数缺失时降级而不是崩溃。
  * -----------------------------------------------------------------------------
  */
-
-let sw__uci_mod = null;
-
-try { sw__uci_mod = require("uci"); } catch (e) { sw__uci_mod = null; }
 
 /* 单条线路最大值（design.md 2：i = 0..15） */
 let sw__model_max_ifaces = 16;
@@ -2066,11 +2115,11 @@ sw__model_settings = function(m, cursor) {
 	 *   1 -> pre/out 链用 mangle + 5（在所有代理插件之后），生成 `meta mark != 0x0 return`
 	 * 由 nft.uc 落实；这里只做取值归一化。
 	 */
-	st["respect_foreign_mark"] = sw__uci_bool(s, "respect_foreign_mark", false);
+	st["respect_foreign_mark"] = sw__uci_bool(s, "respect_foreign_mark", true);
 
 	/* rule_priority：ip rule 优先级基数（priority = rule_priority + 线路序号），
 	 * 默认 100（比代理插件常用的 1000+ 更靠前，保证“smartwan 先选线”）。route.uc 使用。 */
-	st["rule_priority"] = sw__uci_int(s, "rule_priority", 100, 1, 32000);
+	st["rule_priority"] = sw__uci_int(s, "rule_priority", 1000, 1, 32000);
 
 	/* proxy_mark：target=proxy 时打的 mark；0x0 = 不打标（交给代理插件自己的规则） */
 	let pm = sw_hex(sw__uci_str(s, "proxy_mark", "0x0"));
@@ -2156,7 +2205,7 @@ sw__model_settings = function(m, cursor) {
 	 *     ip rule add to <目标 CIDR> lookup <该策略目标线路的表> priority <rule_base - 10 + i>
 	 * 优先级高于 proxy_line 与 Open-Box 自己的 9000，且**不改写 mark**。
 	 */
-	st["proxy_follow_policy"] = sw__uci_bool(s, "proxy_follow_policy", false);
+	st["proxy_follow_policy"] = sw__uci_bool(s, "proxy_follow_policy", true);
 
 	/*
 	 * design-v2 9.2-4：fakeip_cidr —— FakeIP 网段（默认 198.19.0.0/16），其目标一律让
@@ -2276,6 +2325,303 @@ sw__model_settings = function(m, cursor) {
 };
 
 /* ------------------------------------------------------------------ ifaces */
+
+/*
+ * 从 OpenWrt 防火墙区域自动发现外网接口。
+ *
+ * 为什么需要：手工维护 config interface 很麻烦，而防火墙本来就列全了所有外网接口
+ * （真机 wan 区域就是 network = 'wan' 'wan6' 'wan1' 'wan16'）。这里读**除 lan 以外**
+ * 的所有 zone，收集其中的 netifd 接口名，供模型自动补成线路。
+ *
+ * 落盘策略：自动发现的线路只进内存模型（auto=true），**不写 /etc/config/smartwan**。
+ * 这样开箱即用，又不会让守护进程擅自改用户配置；需要持久化时在「线路」页点「固化」。
+ */
+sw__model_fw_nets = function(cursor) {
+	let out = [];
+	let seen = { };
+
+	/*
+	 * 必须**自己新建一个 cursor**，不能复用传进来的那个。
+	 * 调用点 sw__model_ifaces 已经在这个 cursor 上 foreach("smartwan","interface") 过，
+	 * 同一个 cursor 再 foreach 另一个 section type（firewall/zone）会拿不到任何段 ——
+	 * 真机现象就是「自动发现完全不生效、也没有任何日志」。
+	 * （这个坑在 openbox.uc 的订阅覆盖上已经踩过一次，这里是第三次。）
+	 */
+	let cur = sw__uci_new_cursor();
+
+	if (cur == null) {
+		if (type(cursor) == "object")
+			cur = cursor;
+		else
+			return out;
+	}
+
+	let cb = function(sec) {
+		let o = sw__sec_obj(cur, sec);
+
+		if (type(o) != "object")
+			return;
+
+		let zname = sw__lc(sw__trim(sw__uci_str(o, "name", "")));
+
+		if (length(zname) == 0 || zname == "lan" || zname == "loopback")
+			return;
+
+		let nets = o["network"];
+
+		if (type(nets) != "array")
+			nets = (type(nets) == "string") ? [ nets ] : [];
+
+		for (let i = 0; i < length(nets); i++) {
+			let raw = (type(nets[i]) == "string") ? nets[i] : "";
+
+			/* 有的固件写成 option network 'wan wan6'（空格分隔的单值） */
+			let parts = split(raw, " ");
+
+			for (let k = 0; k < length(parts); k++) {
+				let nm = sw__trim(parts[k]);
+
+				if (length(nm) == 0 || seen[nm] == true)
+					continue;
+
+				seen[nm] = true;
+				sw__push(out, nm);
+			}
+		}
+	};
+
+	try { cur.foreach("firewall", "zone", cb); } catch (e) { }
+
+	return out;
+};
+
+/*
+ * netifd 接口状态（一次 dump 拿全部）：返回 { name: { up, v4, v6 } }。
+ * 用来判断自动发现接口的能力：有全局 v4 地址 → 支持 ipv4；有全局 v6（非 fe80::/10）→ 支持 ipv6。
+ */
+sw__model_netifd_status = function() {
+	let out = { };
+	let r = null;
+
+	try { r = sw_run("ubus call network.interface dump 2>/dev/null", 8); } catch (e) { r = null; }
+
+	if (type(r) != "object" || type(r["out"]) != "string" || length(r["out"]) == 0)
+		return out;
+
+	let doc = null;
+
+	try { doc = json(r["out"]); } catch (e) { doc = null; }
+
+	if (type(doc) != "object" || type(doc["interface"]) != "array")
+		return out;
+
+	for (let i = 0; i < length(doc["interface"]); i++) {
+		let it = doc["interface"][i];
+
+		if (type(it) != "object")
+			continue;
+
+		let nm = it["interface"];
+
+		if (type(nm) != "string" || length(nm) == 0)
+			continue;
+
+		let v4 = false;
+		let v6 = false;
+		let src4 = null;
+		let src6 = null;
+
+		let adds4 = (type(it["ipv4-address"]) == "array") ? it["ipv4-address"] : [];
+
+		for (let k = 0; k < length(adds4); k++) {
+			let a = (type(adds4[k]) == "object") ? adds4[k]["address"] : null;
+
+			if (type(a) != "string" || length(a) == 0)
+				continue;
+
+			v4 = true;
+
+			if (src4 == null)
+				src4 = a;
+		}
+
+		let adds6 = (type(it["ipv6-address"]) == "array") ? it["ipv6-address"] : [];
+
+		for (let k = 0; k < length(adds6); k++) {
+			let a = (type(adds6[k]) == "object") ? adds6[k]["address"] : null;
+
+			if (type(a) != "string" || length(a) == 0)
+				continue;
+
+			if (substr(a, 0, 4) == "fe80")
+				continue;
+
+			v6 = true;
+
+			if (src6 == null)
+				src6 = a;
+		}
+
+		out[nm] = { up: (it["up"] == true), v4: v4, v6: v6, src4: src4, src6: src6 };
+	}
+
+	return out;
+};
+
+/*
+ * 运营商英文名 → 中文显示名（与 LuCI 界面的文案保持一致）。
+ * 用于自动固化线路时生成显示名（label）。
+ */
+let sw__model_op_cn_map = {
+	telecom: "电信",
+	unicom: "联通",
+	mobile: "移动",
+	cernet: "教育网",
+	other: "其他"
+};
+
+/*
+ * 自动发现线路的显示名：运营商中文名 + IP 栈，如「移动-V4」「联通-V6」。
+ *
+ * 运营商用 GEO 库本地查公网 IP（sw_geo_operator 在 geo.uc，调用必须发生在
+ * sw_model_load() 执行时——本函数正是在 sw__model_ifaces 里被调用，满足要求，且包 try/catch）。
+ * 查不到（GEO 未启用/无数据/地址不在库内）就退化为「接口名-V4」，至少保留 IP 栈信息。
+ */
+sw__model_auto_label = function(m, net, fam, info) {
+	let suffix = (fam == "ipv4") ? "V4" : (fam == "ipv6") ? "V6" : "双栈";
+	let ip = null;
+
+	if (type(info) == "object") {
+		if ((fam == "ipv4" || fam == "both") && type(info["src4"]) == "string" && length(info["src4"]) > 0)
+			ip = info["src4"];
+		else if ((fam == "ipv6" || fam == "both") && type(info["src6"]) == "string" && length(info["src6"]) > 0)
+			ip = info["src6"];
+	}
+
+	let op = null;
+
+	if (ip != null) {
+		try { op = sw_geo_operator(m, ip); } catch (e) { op = null; }
+	}
+
+	let cn = (type(op) == "string") ? sw__model_op_cn_map[op] : null;
+
+	if (cn != null)
+		return cn + "-" + suffix;
+
+	return net + "-" + suffix;
+};
+
+/* 批量写回线路 label（用于自动固化后、运营商识别完成时的 label 补全） */
+sw__model_write_labels = function(list) {
+	if (type(list) != "array" || length(list) == 0)
+		return;
+
+	if (sw__uci_mod == null)
+		return;
+
+	let cur = sw__uci_new_cursor();
+
+	if (cur == null)
+		return;
+
+	try {
+		for (let i = 0; i < length(list); i++) {
+			let it = list[i];
+
+			if (type(it) != "object" || type(it["name"]) != "string" || type(it["label"]) != "string")
+				continue;
+
+			cur.set("smartwan", it["name"], "label", it["label"]);
+		}
+
+		cur.commit("smartwan");
+	}
+	catch (e) {
+		sw_logx("balance", "warn", "写回自动固化线路 label 失败：" + sw__errstr(e));
+	}
+};
+
+/*
+ * 把自动发现的线路**写入 uci**（首次自动固化）。
+ *
+ * 触发条件：配置里一条线路段都没有（config interface = 0），即「插件第一次发现线路」。
+ * 此时直接把防火墙外网接口固化进 /etc/config/smartwan，开箱即用、无需用户点按钮；
+ * 之后（已有线路）再发现新接口，只标 auto，交给用户在「线路」页手动点「固化」。
+ *
+ * 用独立 cursor 写（与读分开），写完 commit；不触发 reconfigure（由调用方统一重下发）。
+ */
+/*
+ * 「首次自动固化」的持久化标记。
+ *
+ * 为什么需要标记：不能只靠「config interface 数量 == 0」判断首次 ——
+ * reset（恢复默认）和用户在 UI 里删光所有线路，都会让 interface 归零，
+ * 若此时还当「首次」自动固化，用户刚清空的线路又会立刻被写回来（真机已踩到）。
+ *
+ * 所以用 /etc/smartwan/auto_persist.done 标记「已经做过首次固化」：
+ *   - 无标记 且 interface=0  → 真·首次 → 自动固化 + 写标记
+ *   - 有标记（哪怕 interface=0）→ 不自动固化，只标 auto 等用户手动点
+ *
+ * 标记文件放在 /etc/smartwan（不在 /etc/config/smartwan 里），
+ * 因此 reset_config 覆盖 uci 不会清掉它；重启也保留。
+ * 想重新触发首次固化：删掉这个文件（rm /etc/smartwan/auto_persist.done）。
+ */
+const D_FIRST_PERSIST_MARK = "/etc/smartwan/auto_persist.done";
+
+sw__model_first_persist_done = function() {
+	let r = null;
+
+	try { r = sw_run("test -f " + D_FIRST_PERSIST_MARK, 8); } catch (e) { r = null; }
+
+	return (type(r) == "object" && r["code"] == 0);
+};
+
+sw__model_mark_first_persist = function() {
+	try { sw_run("mkdir -p /etc/smartwan && touch " + D_FIRST_PERSIST_MARK, 8); } catch (e) { }
+};
+
+sw__model_persist_ifaces = function(list) {
+	if (type(list) != "array" || length(list) == 0)
+		return false;
+
+	if (sw__uci_mod == null)
+		return false;
+
+	let cur = sw__uci_new_cursor();
+
+	if (cur == null)
+		return false;
+
+	try {
+		for (let i = 0; i < length(list); i++) {
+			let f = list[i];
+
+			if (type(f) != "object")
+				continue;
+
+			let name = f["name"];
+
+			cur.set("smartwan", name, "interface");
+			cur.set("smartwan", name, "network", f["network"]);
+			cur.set("smartwan", name, "label", (type(f["label"]) == "string" && length(f["label"]) > 0) ? f["label"] : name);
+			cur.set("smartwan", name, "family", f["family"]);
+			cur.set("smartwan", name, "enabled", "1");
+			cur.set("smartwan", name, "weight", "1");
+			cur.set("smartwan", name, "track_method", "tcp");
+			cur.set("smartwan", name, "track_port", "443");
+			cur.set("smartwan", name, "track", [ "baidu.com", "163.com" ]);
+		}
+
+		cur.commit("smartwan");
+
+		return true;
+	}
+	catch (e) {
+		sw_logx("balance", "warn", "首次自动固化线路失败：" + sw__errstr(e));
+
+		return false;
+	}
+};
 
 sw__model_ifaces = function(m, cursor) {
 	let st = m["settings"];
@@ -2438,6 +2784,124 @@ sw__model_ifaces = function(m, cursor) {
 	} catch (e) {
 		sw_logx("run", "err", "uci foreach(interface) 失败：" + sw__errstr(e));
 	}
+
+	/* ---- 自动发现：防火墙非 lan 区域里、配置还没覆盖到的接口 ---- */
+	let fw_nets = sw__model_fw_nets(cursor);
+
+	if (length(fw_nets) == 0)
+		return;
+
+	let netmap = { };
+
+	for (let i = 0; i < length(m["ifaces"]); i++)
+		netmap[m["ifaces"][i]["network"]] = true;
+
+	/*
+	 * 「首次」= 配置里没有任何线路段，**且**还没做过首次固化（无持久化标记）。
+	 * 首次 → 自动固化进 uci（开箱即用）；其余（reset/删光线路/已有线路）→ 只标 auto。
+	 */
+	let first_run = (length(m["ifaces"]) == 0) && !sw__model_first_persist_done();
+
+	let fdump = null;
+	let added = [];
+	let persist = [];
+
+	for (let i = 0; i < length(fw_nets); i++) {
+		let net = fw_nets[i];
+
+		if (netmap[net] == true)
+			continue;
+
+		/* 逻辑名要合规：后续会用在 nft 集合名与策略引用上 */
+		if (length(net) > 15 || !sw__all_in(net, sw__cs_name)) {
+			sw_logx("balance", "warn", sprintf("防火墙接口 %s 的名字不符合 [A-Za-z0-9_]{1,15}，无法自动纳入线路", net));
+			continue;
+		}
+
+		if (idx >= sw__model_max_ifaces) {
+			sw_logx("balance", "warn", sprintf("自动发现接口 %s 时线路数量已达上限 %d，忽略", net, sw__model_max_ifaces));
+			continue;
+		}
+
+		if (fdump == null)
+			fdump = sw__model_netifd_status();
+
+		let info = fdump[net];
+		let fam = "both";
+
+		if (type(info) == "object") {
+			if (info["v4"] == true && info["v6"] != true)
+				fam = "ipv4";
+			else if (info["v6"] == true && info["v4"] != true)
+				fam = "ipv6";
+		}
+
+		let f = {
+			index: idx,
+			name: net,
+			network: net,
+			label: sw__model_auto_label(m, net, fam, info),
+			enabled: true,
+			family: fam,
+			weight: 1,
+			standby: false,
+			track: [ "baidu.com", "163.com" ],
+			method: "tcp",
+			port: 443,
+			interval: 10,
+			failure_interval: 3,
+			recovery_interval: 5,
+			timeout: 2,
+			count: 1,
+			reliability: 1,
+			down: 3,
+			up: 3,
+			latency_fail: 300,
+			latency_recover: 150,
+			loss_fail: 40,
+			loss_recover: 10,
+			quality_check: false,
+			flush_conntrack: true,
+			operator: "auto",
+			operator_resolved: "unknown",
+			operator_source: "pending",
+			mark: int(st["mark"]) + idx * 0x1000,
+			table: int(st["table_start"]) + idx,
+			/* 首次：直接固化（auto=false）；非首次：标 auto，UI 显示「自动发现」面板供手动固化 */
+			auto: !first_run,
+			/* 标记「本次是自动固化的线路」：operator_resolve 识别出运营商后，把 label
+			   从「接口名-V4」升级为「移动-V4」（CGNAT 的 IPv4 只有 ipip 能识别） */
+			auto_persisted: first_run
+		};
+
+		f["track_method"] = f["method"];
+		f["track_port"] = f["port"];
+
+		sw__push(m["ifaces"], f);
+		m["byName"][net] = f;
+
+		if (first_run)
+			sw__push(persist, f);
+
+		sw__push(added, sprintf("%s(%s)", net, fam));
+		idx = idx + 1;
+	}
+
+	if (first_run && length(persist) > 0) {
+		if (sw__model_persist_ifaces(persist)) {
+			sw__model_mark_first_persist();
+			/* 标记「本次是首次固化」：sw_model_load 末尾据此自动生成运营商分流策略 */
+			m["first_persist"] = true;
+			sw_logx("balance", "notice", sprintf(
+				"首次发现线路，已自动固化 %d 条到配置：%s",
+				length(persist), sw__join(added, ", ")));
+		}
+	}
+	else if (length(added) > 0) {
+		sw_logx("balance", "notice", sprintf(
+			"从防火墙外网区域自动纳入 %d 条新线路：%s（未写入配置；可在「线路」页点「固化」持久化）",
+			length(added), sw__join(added, ", ")));
+	}
 };
 
 /* ------------------------------------------------------------------ balance */
@@ -2448,11 +2912,11 @@ sw__model_balance = function(m, cursor) {
 
 	bal["enabled"] = sw__uci_bool(b, "enabled", true);
 
-	let mode = sw__lc(sw__trim(sw__uci_str(b, "mode", "weighted")));
+	let mode = sw__lc(sw__trim(sw__uci_str(b, "mode", "hash")));
 
 	if (mode != "weighted" && mode != "failover" && mode != "hash" && mode != "operator") {
-		sw_logx("run", "warn", sprintf("balance.mode '%s' 非法（weighted/failover/hash/operator），回退 weighted", mode));
-		mode = "weighted";
+		sw_logx("run", "warn", sprintf("balance.mode '%s' 非法（weighted/failover/hash/operator），回退 hash", mode));
+		mode = "hash";
 	}
 
 	bal["mode"] = mode;
@@ -2508,6 +2972,314 @@ sw__model_balance = function(m, cursor) {
 	bal["sticky"] = sw__uci_int(b, "sticky", 0, 0, 86400);
 };
 
+/* ------------------------------------------------------------------ openbox */
+
+/*
+ * 订阅出口（v3）：
+ *   - 订阅列表 / 服务器地址来自 openbox.uc 的运行态（/var/run/smartwan/openbox.json）；
+ *   - 每个订阅的 IPv4 / IPv6 出口来自 config subscription 段；
+ *   - 未设置（auto）时默认取「非兜底线路」：第一条启用的非 standby 线路；
+ *     standby 只有在没有主线路时才用；完全没有可用线路则回退 main（不干预）。
+ */
+sw__model_ob_family_ok = function(fam, want) {
+	if (fam == "both")
+		return true;
+
+	return (fam == want);
+};
+
+sw__model_ob_default_line = function(m, fam, status) {
+	let want = (fam == "ipv6") ? "ipv6" : "ipv4";
+	let ifaces = sw__ifaces_of(m);
+	let primary = "";
+	let backup = "";
+
+	for (let i = 0; i < length(ifaces); i++) {
+		let f = ifaces[i];
+
+		if (type(f) != "object" || !sw_bool(f["enabled"]))
+			continue;
+
+		if (!sw__model_ob_family_ok(f["family"], want))
+			continue;
+
+		let st = sw__state_of(status, f["name"]);
+
+		if (st == "offline" || st == "disabled")
+			continue;
+
+		if (sw_bool(f["standby"])) {
+			if (length(backup) == 0)
+				backup = f["name"];
+		}
+		else {
+			if (length(primary) == 0)
+				primary = f["name"];
+		}
+	}
+
+	if (length(primary) > 0)
+		return primary;
+
+	if (length(backup) > 0)
+		return backup;
+
+	return "";
+};
+
+/* 订阅出口值归一化：auto/空 -> 默认线；balance/main/已定义线路名才接受 */
+sw__model_ob_pick_target = function(byName, raw, dflt, sub, fam) {
+	let v = sw__lc(sw__trim((type(raw) == "string") ? raw : ""));
+
+	/* 空串 = 用户没为该地址族设置出口 → 不生成策略（默认值，不干扰既有部署） */
+	if (length(v) == 0)
+		return "";
+
+	if (v == "auto")
+		return (length(dflt) > 0) ? dflt : "main";
+
+	if (v == "balance" || v == "main")
+		return v;
+
+	if (type(byName[v]) == "object") {
+		let f = byName[v];
+		let famv = (type(f["family"]) == "string") ? f["family"] : "both";
+
+		if (!sw_bool(f["enabled"])) {
+			sw_logx("policy", "warn", sprintf("订阅 %s 的 %s 出口 '%s' 已禁用，回退默认线路 %s",
+			                       sub, (fam == "ipv6") ? "IPv6" : "IPv4", raw,
+			                       (length(dflt) > 0) ? dflt : "main"));
+
+			return (length(dflt) > 0) ? dflt : "main";
+		}
+
+		if ((fam == "ipv4" && famv == "ipv6") || (fam == "ipv6" && famv == "ipv4")) {
+			sw_logx("policy", "warn", sprintf("订阅 %s 的 %s 出口 '%s' 不支持该地址族，回退默认线路 %s",
+			                       sub, (fam == "ipv6") ? "IPv6" : "IPv4", raw,
+			                       (length(dflt) > 0) ? dflt : "main"));
+
+			return (length(dflt) > 0) ? dflt : "main";
+		}
+
+		return v;
+	}
+
+	sw_logx("policy", "warn", sprintf("订阅 %s 的 %s 出口 '%s' 不是已定义线路，回退默认线路 %s",
+	                       sub, (fam == "ipv6") ? "IPv6" : "IPv4", raw,
+	                       (length(dflt) > 0) ? dflt : "main"));
+
+	return (length(dflt) > 0) ? dflt : "main";
+};
+
+sw__model_openbox = function(m, cursor, status) {
+	let s = sw__uci_sec(cursor, "openbox", "openbox");
+	let o = {
+		enabled: false,
+		interval: 4,
+		config: "/opt/open-box/etc/config.json",
+		yaml: "/opt/open-box/etc/mihomo.yaml",
+		auto_policy: true,
+		state: null,
+		subscriptions: [],
+		byName: {}
+	};
+
+	if (type(s) == "object") {
+		o["enabled"] = sw__uci_bool(s, "enabled", false);
+		o["auto_policy"] = sw__uci_bool(s, "auto_policy", true);
+		o["interval"] = sw__uci_int(s, "interval", 4, 1, 168);
+
+		let cfg = sw__trim(sw__uci_str(s, "config", ""));
+
+		if (length(cfg) > 0)
+			o["config"] = cfg;
+
+		let yml = sw__trim(sw__uci_str(s, "yaml", ""));
+
+		if (length(yml) > 0)
+			o["yaml"] = yml;
+	}
+
+	let state = null;
+
+	if (o["enabled"]) {
+		try { state = sw_ob_read_state(); } catch (e) { state = null; }
+	}
+
+	o["state"] = state;
+
+	/*
+	 * UCI 覆盖值：按订阅名匹配，段名可以是任意合法 uci 段名。
+	 *
+	 * 这里刻意复用 openbox.uc 的 sw_ob_uci_subs()，而不是拿共享 cursor 再 foreach 一遍：
+	 * 真机验证过，sw_model_load 里那个共享 cursor 在 sw__model_ifaces 的 foreach 之后
+	 * 再 foreach 另一个 section type 会拿不到任何段，于是所有订阅都静默回退到默认线路
+	 * （uci 里明明写了 line4=wan1，nft 规则却全是首条线路的 mark，且没有任何日志）。
+	 * sw_ob_uci_subs 自己新建 cursor，已在「订阅出口」界面验证可靠。
+	 */
+	let ov = {};
+
+	try {
+		let us = sw_ob_uci_subs();
+
+		if (type(us) == "object" && type(us["by_name"]) == "object")
+			ov = us["by_name"];
+	}
+	catch (e) { ov = {}; }
+
+	let subs = (state != null && type(state["subscriptions"]) == "array") ? state["subscriptions"] : [];
+	let d4 = sw__model_ob_default_line(m, "ipv4", status);
+	let d6 = sw__model_ob_default_line(m, "ipv6", status);
+	let list = [];
+
+	for (let i = 0; i < length(subs); i++) {
+		let one = subs[i];
+
+		if (type(one) != "object")
+			continue;
+
+		let name = (type(one["name"]) == "string") ? one["name"] : "";
+
+		if (length(name) == 0)
+			continue;
+
+		let u = (type(ov[name]) == "object") ? ov[name] : null;
+		let line4 = (u != null && type(u["line4"]) == "string") ? sw__trim(u["line4"]) : "";
+		let line6 = (u != null && type(u["line6"]) == "string") ? sw__trim(u["line6"]) : "";
+
+		let rec = {
+			name: name,
+			key: (type(one["key"]) == "string" && length(one["key"]) > 0)
+			     ? one["key"] : sw_ob_key(name),
+			nodes: (type(one["nodes"]) == "int") ? one["nodes"] : 0,
+			domains: (type(one["domains"]) == "array") ? one["domains"] : [],
+			dst4: (type(one["dst4"]) == "array") ? one["dst4"] : [],
+			dst6: (type(one["dst6"]) == "array") ? one["dst6"] : [],
+			enabled: (u != null) ? u["enabled"] : true,
+			section: (u != null) ? u["section"] : null,
+			line4: line4,
+			line6: line6,
+			default4: d4,
+			default6: d6,
+			target4: sw__model_ob_pick_target(m["byName"], line4, d4, name, "ipv4"),
+			target6: sw__model_ob_pick_target(m["byName"], line6, d6, name, "ipv6")
+		};
+
+		sw__push(list, rec);
+		o["byName"][name] = rec;
+	}
+
+	o["subscriptions"] = list;
+	m["openbox"] = o;
+};
+
+/*
+ * 订阅策略（与 sw_model_policy_targets 元素同构，额外标记 openbox/agg_only）。
+ *
+ * 每个订阅最多两条：v4 / v6 各一条，各自匹配该订阅服务器地址的对应地址族；
+ * 域名类服务器统一进聚合集合（agg_only），避免 500 节点产生上千条 nft 规则。
+ * 策略显示名 label = 订阅名，nft 内部名用稳定 key（避免中文/空格/重名）。
+ */
+sw_model_openbox_policies = function(m) {
+	let out = [];
+
+	if (type(m) != "object")
+		return out;
+
+	let o = sw__obj(m["openbox"]);
+
+	if (!sw_bool(o["enabled"]) || !sw_bool(o["auto_policy"]))
+		return out;
+
+	let byName = sw__obj(m["byName"]);
+	let subs = o["subscriptions"];
+
+	if (type(subs) != "array")
+		return out;
+
+	let seq = 100000;
+
+	for (let i = 0; i < length(subs); i++) {
+		let s = subs[i];
+
+		if (type(s) != "object" || !sw_bool(s["enabled"]))
+			continue;
+
+		let name = (type(s["name"]) == "string") ? s["name"] : "";
+		let key = (type(s["key"]) == "string" && length(s["key"]) > 0)
+		          ? s["key"] : sw_ob_key(name);
+
+		if (length(name) == 0)
+			continue;
+
+		let domains = (type(s["domains"]) == "array") ? s["domains"] : [];
+		let dst4 = (type(s["dst4"]) == "array") ? s["dst4"] : [];
+		let dst6 = (type(s["dst6"]) == "array") ? s["dst6"] : [];
+
+		let fams = [];
+
+		/* 出口没设置（空串）就不为该地址族生成策略 —— 默认完全不干扰 */
+		if (length(s["target4"]) > 0 && (length(dst4) > 0 || length(domains) > 0))
+			sw__push(fams, { fam: "v4", family: "ipv4", dst: dst4,
+			                 target: s["target4"], raw: s["line4"] });
+
+		if (length(s["target6"]) > 0 && (length(dst6) > 0 || length(domains) > 0))
+			sw__push(fams, { fam: "v6", family: "ipv6", dst: dst6,
+			                 target: s["target6"], raw: s["line6"] });
+
+		for (let k = 0; k < length(fams); k++) {
+			let f = fams[k];
+			let tgt = (type(f["target"]) == "string" && length(f["target"]) > 0)
+			          ? f["target"] : "main";
+			let rt = sw__model_resolve_target(byName, tgt);
+
+			if (rt == null) {
+				sw_logx("policy", "warn", sprintf("订阅 %s 的 %s 出口 '%s' 无法解析，跳过该地址族",
+				                       name, f["family"], tgt));
+				continue;
+			}
+
+			/* 订阅出口只允许具体线路 / 负载均衡 / 主路由；block/proxy 不适合代理服务器目标 */
+			if (rt["kind"] != "iface" && rt["kind"] != "balance" && rt["kind"] != "main") {
+				sw_logx("policy", "warn", sprintf("订阅 %s 的 %s 出口类型 %s 不受支持，按 main 处理",
+				                       name, f["family"], rt["kind"]));
+				tgt = "main";
+				rt = sw__model_resolve_target(byName, "main");
+			}
+
+			seq = seq + 1;
+
+			sw__push(out, {
+				name: sw_ob_policy_name(key, f["fam"]),
+				priority: 5000 + i * 2 + (k == 0 ? 0 : 1),
+				seq: seq,
+				label: name,
+				family: f["family"],
+				target: tgt,
+				kind: rt["kind"],
+				iface: rt["iface"],
+				counter: true,
+				src4: [],
+				src6: [],
+				dst4: (f["fam"] == "v4") ? f["dst"] : [],
+				dst6: (f["fam"] == "v6") ? f["dst"] : [],
+				mac: [],
+				domain: domains,
+				src_iface: [],
+				match_geo: "",
+				protos: [],
+				sport: null,
+				dport: null,
+				synthetic: true,
+				openbox: true,
+				agg_only: true
+			});
+		}
+	}
+
+	return out;
+};
+
 /* ------------------------------------------------------------------ geo */
 
 /*
@@ -2561,7 +3333,7 @@ sw__model_geo = function(m, cursor) {
 
 	geo["enabled"] = sw__uci_bool(g, "enabled", true);
 	geo["auto_update"] = sw__uci_bool(g, "auto_update", true);
-	geo["update_interval"] = sw__uci_int(g, "update_interval", 24, 1, 8760);
+	geo["daily_time"] = sw__uci_str(g, "daily_time", "04:00");
 	geo["cn_direct"] = sw__uci_bool(g, "cn_direct", false);
 
 	/* 只读透传字段（由 smartwan-geo / daemon 维护，本文件不改写） */
@@ -2571,6 +3343,8 @@ sw__model_geo = function(m, cursor) {
 	geo["cn_target"] = sw__model_geo_target(m, sw__uci_str(g, "cn_target", "main"), "main", "cn_target");
 	geo["cn_fallback_target"] = sw__model_geo_target(m, sw__uci_str(g, "cn_fallback_target", "balance"),
 	                                                 "balance", "cn_fallback_target");
+	geo["cn_fallback_target6"] = sw__model_geo_target(m, sw__uci_str(g, "cn_fallback_target6", "balance"),
+	                                                  "balance", "cn_fallback_target6");
 
 	if (sw_bool(geo["cn_direct"]) && !sw_bool(geo["enabled"])) {
 		sw_logx("geo", "warn", "geo.cn_direct=1 但 geo.enabled=0，国内分流规则不会生成");
@@ -3171,6 +3945,42 @@ sw_model_operator_resolve = function(m, status) {
 		iface["operator_cgnat"] = (type(st2) == "object") ? sw__is_cgnat(st2["src4"]) : false;
 	}
 
+	/*
+	 * 自动固化线路的 label 补全：识别到运营商后，把「接口名-V4」升级为「移动-V4」。
+	 *
+	 * 为什么在这里做：首次固化发生在 sw__model_ifaces（模型加载早期），那时 IPv4 线路
+	 * 的运营商只能用 GEO 库本地查；而 CGNAT 大内网线路（wan=100.92.x.x）GEO 库永远查不到，
+	 * 必须等这里的 ipip 实测（sw_model_operator_ipip，curl 本线路出口）才拿得到。
+	 * 这里已经在同一次模型加载的末尾、operator_resolved 已就绪，所以一次性写回。
+	 */
+	let relabel = [];
+
+	for (let i = 0; i < length(ifaces); i++) {
+		let iface = ifaces[i];
+
+		if (type(iface) != "object" || iface["auto_persisted"] != true)
+			continue;
+
+		let op = iface["operator_resolved"];
+		let cn = (type(op) == "string") ? sw__model_op_cn_map[op] : null;
+
+		if (cn == null)
+			continue;
+
+		let fam = iface["family"];
+		let suffix = (fam == "ipv4") ? "V4" : (fam == "ipv6") ? "V6" : "双栈";
+		let newlabel = cn + "-" + suffix;
+
+		if (iface["label"] == newlabel)
+			continue;
+
+		iface["label"] = newlabel;
+		sw__push(relabel, { name: iface["name"], label: newlabel });
+	}
+
+	if (length(relabel) > 0)
+		sw__model_write_labels(relabel);
+
 	return m;
 };
 
@@ -3206,6 +4016,35 @@ sw__sort_by_priority = function(arr) {
 	return out;
 };
 
+/*
+ * 策略的地址族归一化：ipv4 / ipv6 / both 三选一，默认 ipv4。
+ *
+ * both 是合法的：目标为 balance（调度器自动按 nfproto 分族）或 main 时，一条策略即可
+ * 同时管 v4/v6；目标为**具体单栈线路**时，nft.uc 会剔除该线路不支持的地址族并记 warn，
+ * 不会再把 v6 流量打上纯 IPv4 线路的 mark（那个「v6 静默失效」的坑已在 nft.uc 修掉）。
+ *
+ * 兼容：简写(v4,v6) 归一化；空 / 乱填 归 ipv4 并记 warn。
+ */
+sw__model_family_norm = function(o, name) {
+	let fam = sw__lc(sw__trim(sw__uci_str(o, "family", "ipv4")));
+
+	if (fam == "ipv4" || fam == "ipv6" || fam == "both")
+		return fam;
+
+	if (fam == "v4")
+		return "ipv4";
+
+	if (fam == "v6")
+		return "ipv6";
+
+	if (length(fam) == 0)
+		return "ipv4";
+
+	sw_logx("policy", "warn", sprintf("策略 %s 的地址族「%s」非法，已按 IPv4 处理", name, fam));
+
+	return "ipv4";
+};
+
 sw__model_policies = function(m, cursor) {
 	let seq = 0;
 	let raw = [];
@@ -3235,7 +4074,8 @@ sw__model_policies = function(m, cursor) {
 			enabled: sw__uci_bool(o, "enabled", true),
 			priority: sw__uci_int(o, "priority", 100, 1, 9999),
 			label: sw__uci_str(o, "label", ""),
-			family: sw__lc(sw__trim(sw__uci_str(o, "family", "both"))),
+			/* 地址族必选二选一；both 已废弃（一条策略只有一个 target，双栈必须拆两条） */
+			family: sw__model_family_norm(o, name),
 			src_ip: sw__uci_list(o, "src_ip", []),
 			src_mac: sw__uci_list(o, "src_mac", []),
 			src_port: sw__uci_str(o, "src_port", ""),
@@ -3265,6 +4105,231 @@ sw__model_policies = function(m, cursor) {
 
 /* ------------------------------------------------------------------ 导出 */
 
+/*
+ * 第一条「非主路由表」线路（index>0 且该地址族可用）。
+ * 供 proxy_line / proxy_line6 空值的「自动选线」展示；实际下发仍由 route.uc
+ * 校验在线状态后再生成 ip rule。找不到返回 null。
+ */
+sw__model_first_non_main = function(m, fam) {
+	let best = null;
+	let best_idx = 1 << 30;
+	let ifaces = sw__ifaces_of(m);
+
+	for (let i = 0; i < length(ifaces); i++) {
+		let f = ifaces[i];
+
+		if (type(f) != "object")
+			continue;
+
+		if (!sw_bool(f["enabled"]))
+			continue;
+
+		if (int(f["index"]) <= 0)
+			continue;
+
+		let ffam = (type(f["family"]) == "string") ? f["family"] : "both";
+
+		if (fam == "v4" && !(ffam == "both" || ffam == "ipv4"))
+			continue;
+
+		if (fam == "v6" && !(ffam == "both" || ffam == "ipv6"))
+			continue;
+
+		if (int(f["index"]) < best_idx) {
+			best_idx = int(f["index"]);
+			best = f["name"];
+		}
+	}
+
+	return best;
+};
+
+/*
+ * 首次自动固化后，自动生成运营商分流 + 国内负载均衡策略。
+ *
+ * 触发条件：本次是首次固化（m.first_persist=true）且识别出的运营商数量 > 1。
+ * 规则（N = 运营商数量，N>1 才生成，N×2+1 条）：
+ *   每个运营商 2 条：目的运营商 v4→该运营商 v4 线路、v6→该运营商 v6 线路；
+ *   +1 条：国内负载均衡（family=both, match_geo=cn, target=balance）。
+ * 备注：运营商规则 =「线路label走线路label」（如 移动-V4走移动-V4）；国内 = 国内-负载均衡。
+ */
+sw__model_auto_policies = function(m) {
+	if (type(m) != "object")
+		return;
+
+	let ifaces = sw__ifaces_of(m);
+	let ops = {};
+	let order = [];
+
+	for (let i = 0; i < length(ifaces); i++) {
+		let f = ifaces[i];
+
+		if (type(f) != "object")
+			continue;
+
+		let op = f["operator_resolved"];
+
+		if (type(op) != "string" || op == "unknown" || op == "other")
+			continue;
+
+		if (op != "telecom" && op != "unicom" && op != "mobile" && op != "cernet")
+			continue;
+
+		let fam = (type(f["family"]) == "string") ? f["family"] : "both";
+		let lbl = (type(f["label"]) == "string" && length(f["label"]) > 0) ? f["label"] : f["name"];
+
+		if (ops[op] == null) {
+			ops[op] = {};
+			sw__push(order, op);
+		}
+
+		if (fam == "both" || fam == "ipv4") {
+			ops[op]["v4"] = f["name"];
+			ops[op]["v4l"] = lbl;
+		}
+
+		if (fam == "both" || fam == "ipv6") {
+			ops[op]["v6"] = f["name"];
+			ops[op]["v6l"] = lbl;
+		}
+	}
+
+	if (length(order) <= 1) {
+		sw_logx("policy", "info", sprintf("首次固化识别到 %d 个运营商（不足 2 个），不自动生成运营商分流策略", length(order)));
+		return;
+	}
+
+	let pols = [];
+	let prio = 100;
+
+	for (let i = 0; i < length(order); i++) {
+		let op = order[i];
+		let o = ops[op];
+
+		if (type(o["v4"]) == "string") {
+			sw__push(pols, { match_geo: op, family: "ipv4", target: o["v4"],
+			                 label: o["v4l"] + "走" + o["v4l"], priority: prio });
+			prio = prio + 100;
+		}
+
+		if (type(o["v6"]) == "string") {
+			sw__push(pols, { match_geo: op, family: "ipv6", target: o["v6"],
+			                 label: o["v6l"] + "走" + o["v6l"], priority: prio });
+			prio = prio + 100;
+		}
+	}
+
+	sw__push(pols, { match_geo: "cn", family: "both", target: "balance",
+	                 label: "国内-负载均衡", priority: prio });
+
+	if (sw__model_write_policies(pols))
+		sw_logx("policy", "notice", sprintf("首次固化后自动生成 %d 条策略：%d 个运营商分流 + 1 条国内负载均衡",
+		                                    length(pols), length(order)));
+};
+
+/* 把自动生成的策略写回 uci（独立 cursor；段名 auto_<op>_v4/v6、auto_cn_balance，冲突加后缀） */
+sw__model_write_policies = function(list) {
+	if (type(list) != "array" || length(list) == 0)
+		return false;
+
+	if (sw__uci_mod == null)
+		return false;
+
+	let cur = sw__uci_new_cursor();
+
+	if (cur == null)
+		return false;
+
+	try {
+		for (let i = 0; i < length(list); i++) {
+			let p = list[i];
+			let base = (p["match_geo"] == "cn")
+			           ? "auto_cn_balance"
+			           : sprintf("auto_%s_%s", p["match_geo"], (p["family"] == "ipv6") ? "v6" : "v4");
+			let name = base;
+			let n = 2;
+
+			while (cur.get_all("smartwan", name) != null) {
+				name = base + "_" + n;
+				n = n + 1;
+			}
+
+			cur.set("smartwan", name, "policy");
+			cur.set("smartwan", name, "enabled", "1");
+			cur.set("smartwan", name, "priority", sprintf("%d", p["priority"]));
+			cur.set("smartwan", name, "family", p["family"]);
+			cur.set("smartwan", name, "target", p["target"]);
+			cur.set("smartwan", name, "match_geo", p["match_geo"]);
+			cur.set("smartwan", name, "label", p["label"]);
+		}
+
+		cur.commit("smartwan");
+		return true;
+	}
+	catch (e) {
+		sw_logx("policy", "warn", "自动生成策略写回失败：" + sw__errstr(e));
+		return false;
+	}
+};
+
+/*
+ * 找「与 ref_name 线路同运营商」的 fam 线路（index>0、非主路由）。
+ * 用于 proxy_line6 默认值 = 与 proxy_line(v4) 同运营商的 v6 线路。
+ * 找不到（参考线路无运营商 / 无同运营商线路）返回 null。
+ */
+sw__model_same_op_line = function(m, ref_name, fam, allow_main) {
+	if (type(ref_name) != "string" || length(ref_name) == 0)
+		return null;
+
+	let ref = m["byName"][ref_name];
+
+	if (type(ref) != "object")
+		return null;
+
+	let ref_op = ref["operator_resolved"];
+
+	if (type(ref_op) != "string" || ref_op == "unknown" || ref_op == "other")
+		return null;
+
+	let best = null;
+	let best_idx = 1 << 30;
+	let ifaces = sw__ifaces_of(m);
+
+	for (let i = 0; i < length(ifaces); i++) {
+		let f = ifaces[i];
+
+		if (type(f) != "object")
+			continue;
+
+		if (f["name"] == ref_name)
+			continue;
+
+		if (!sw_bool(f["enabled"]))
+			continue;
+
+		if (int(f["index"]) <= 0 && !sw_bool(allow_main))
+			continue;
+
+		let ffam = (type(f["family"]) == "string") ? f["family"] : "both";
+
+		if (fam == "v4" && !(ffam == "both" || ffam == "ipv4"))
+			continue;
+
+		if (fam == "v6" && !(ffam == "both" || ffam == "ipv6"))
+			continue;
+
+		if (f["operator_resolved"] != ref_op)
+			continue;
+
+		if (int(f["index"]) < best_idx) {
+			best_idx = int(f["index"]);
+			best = f["name"];
+		}
+	}
+
+	return best;
+};
+
 sw_model_load = function(status) {
 	let m = {
 		settings: {
@@ -3278,25 +4343,26 @@ sw_model_load = function(status) {
 			default_target: "balance",
 			/* design-v2 2.1 */
 			mode: "router",
-			respect_foreign_mark: false,
+			respect_foreign_mark: true,
 			proxy_mark: 0,
 			auto_rollback: true,
-			rule_priority: 100,
+			rule_priority: 1000,
 			/* design-v2 9.2：与 Open-Box/sing-box 共存的保留 mark 与 FakeIP 排除网段 */
 			reserved_marks: [0x2024],
 			fakeip_cidrs: ["198.19.0.0/16"],
 			fakeip_cidr: "198.19.0.0/16"
 		},
 		ifaces: [],
-		balance: { enabled: true, mode: "weighted", members: [], sticky: 0, operator_priority: [] },
+		balance: { enabled: true, mode: "hash", members: [], sticky: 0, operator_priority: [] },
 		/* design-v2 2.4 */
 		geo: {
 			enabled: true,
 			auto_update: true,
-			update_interval: 24,
+			daily_time: "04:00",
 			cn_direct: false,
 			cn_target: "main",
 			cn_fallback_target: "balance",
+			cn_fallback_target6: "balance",
 			source: [],
 			last_update: ""
 		},
@@ -3329,12 +4395,61 @@ sw_model_load = function(status) {
 	sw__model_settings(m, cursor);
 	sw__model_ifaces(m, cursor);
 	sw__model_balance(m, cursor);
+	/* v3 订阅出口：依赖 ifaces（默认线路）与运行态 openbox.json */
+	sw__model_openbox(m, cursor, status);
 	/* geo 段依赖 byName 校验 cn_target，必须排在 ifaces 之后 */
 	sw__model_geo(m, cursor);
 	sw__model_policies(m, cursor);
 
 	/* design-v2 2.2：运营商识别（auto 时查 GEO 库）——放在最后，确保所有线路已就绪 */
 	sw_model_operator_resolve(m, status);
+
+	/*
+	 * proxy_line / proxy_line6 空值 = 自动选「第一条非主路由线路」，并**写回 uci**：
+	 * 用户在 uci / LuCI 里直接看到选中的实际线路名（不再是一团「空 = 自动」）。
+	 * 幂等：写回后下次加载读到非空值，不会再自动改写。
+	 * （route.uc 仍保留空值兜底解析，写回失败也不影响数据面。）
+	 */
+	let pline = m["settings"]["proxy_line"];
+	let pline6 = m["settings"]["proxy_line6"];
+	let auto_commit = false;
+	let ref4 = (type(pline) == "string") ? pline : "";
+
+	/* 1) proxy_line（v4）空 → 自动选第一条非主路由 v4 线路 */
+	if (type(pline) != "string" || length(pline) == 0) {
+		let auto4 = sw__model_first_non_main(m, "v4");
+
+		if (auto4 != null) {
+			m["settings"]["proxy_line"] = auto4;
+			m["settings"]["proxy_line_resolved"] = auto4;
+			try { sw_run("uci set smartwan.settings.proxy_line='" + auto4 + "'", 10); auto_commit = true; } catch (e) { }
+			ref4 = auto4;
+		}
+	}
+
+	/* 2) proxy_line6（v6）空 → 自动选「与 v4 参考线路同运营商」的 v6 线路；找不到则退化第一条非主路由 v6 */
+	if (type(pline6) != "string" || length(pline6) == 0) {
+		let auto6 = sw__model_same_op_line(m, ref4, "v6");
+
+		if (auto6 == null)
+			auto6 = sw__model_first_non_main(m, "v6");
+
+		if (auto6 != null) {
+			m["settings"]["proxy_line6"] = auto6;
+			m["settings"]["proxy_line6_resolved"] = auto6;
+			try { sw_run("uci set smartwan.settings.proxy_line6='" + auto6 + "'", 10); auto_commit = true; } catch (e) { }
+		}
+	}
+
+	if (auto_commit) {
+		try { sw_run("uci commit smartwan", 10); } catch (e) { }
+	}
+
+	/* 首次固化后：若识别出多个运营商，自动生成运营商分流 + 国内负载均衡策略 */
+	if (m["first_persist"] == true) {
+		try { sw__model_auto_policies(m); }
+		catch (e) { sw_logx("policy", "warn", "自动生成策略异常：" + sw__errstr(e)); }
+	}
 
 	return m;
 };
@@ -3378,7 +4493,7 @@ sw_model_effective = function(m, status) {
 		states: {},
 		standby_used: false,
 		none: true,
-		mode: "weighted",
+		mode: "hash",
 		enabled: true
 	};
 
@@ -3401,7 +4516,7 @@ sw_model_effective = function(m, status) {
 	if (settings["mode"] == "failover")
 		res["mode"] = "failover";
 	else
-		res["mode"] = (type(bal["mode"]) == "string") ? bal["mode"] : "weighted";
+		res["mode"] = (type(bal["mode"]) == "string") ? bal["mode"] : "hash";
 
 	let members = bal["members"];
 	let has_members = (type(members) == "array" && length(members) > 0);
@@ -3752,6 +4867,14 @@ sw_model_policy_targets = function(m) {
 	 * 用户写的「某域名/某 IP 走某条线」永远轮不到 —— 域名的线路分配看起来完全不生效。
 	 */
 	let user = sw__sort_by_priority(out);
+
+	/* v3：订阅策略排在所有用户策略之后、内置 GEO 兜底之前。
+	 * 用户手写的同名目标策略优先；订阅策略只是把代理服务器地址固定到所选出口。 */
+	let obs = sw_model_openbox_policies(m);
+
+	for (let oi = 0; oi < length(obs); oi++)
+		sw__push(user, obs[oi]);
+
 	let extra = sw__sort_by_priority(sw_model_geo_split(m));
 
 	for (let i = 0; i < length(extra); i++)
@@ -3781,7 +4904,9 @@ sw_model_geo_split = function(m) {
 	let geo = sw__obj(m["geo"]);
 	let settings = sw__obj(m["settings"]);
 
-	if (!sw_bool(geo["enabled"]) || !sw_bool(geo["cn_direct"]))
+	/* 非国内分流独立生效：不再依赖 cn_direct（国内直连分流已移除，避免抢占策略路由）。
+	 * 只要 GEO 启用且非 failover 模式，就按 cn_fallback_target / cn_fallback_target6 生成规则。 */
+	if (!sw_bool(geo["enabled"]))
 		return out;
 
 	if (settings["mode"] == "failover")
@@ -3789,7 +4914,7 @@ sw_model_geo_split = function(m) {
 
 	let byName = sw__obj(m["byName"]);
 
-	let mk = function(name, prio, sq, label, geoq, tgt) {
+	let mk = function(name, prio, sq, label, geoq, tgt, fam) {
 		let t = (type(tgt) == "string" && length(tgt) > 0) ? tgt : "balance";
 		let rt = sw__model_resolve_target(byName, t);
 
@@ -3813,6 +4938,7 @@ sw_model_geo_split = function(m) {
 			target: t,
 			kind: rt["kind"],
 			iface: rt["iface"],
+			family: fam,
 			counter: true,
 			src4: [], src6: [], dst4: [], dst6: [],
 			mac: [], domain: [],
@@ -3825,17 +4951,1296 @@ sw_model_geo_split = function(m) {
 		};
 	};
 
-	let a = mk("geo_cn", 50, -2, "内置：国内直连", "cn", geo["cn_target"]);
+	/* 国内直连分流（cn_target）已移除：国内流量交回策略路由（运营商分流/负载均衡），
+	 * 不再生成 auto_cn 抢占。只保留「非国内」分流，拆双栈，接口按族过滤。 */
+	let b4 = mk("geo_not_cn", 60, -1, "内置：非国内分流", "not_cn", geo["cn_fallback_target"], "ipv4");
 
-	if (type(a) == "object")
-		sw__push(out, a);
+	if (type(b4) == "object")
+		sw__push(out, b4);
 
-	let b = mk("geo_not_cn", 60, -1, "内置：非国内分流", "not_cn", geo["cn_fallback_target"]);
+	let b6 = mk("geo_not_cn6", 60, -1, "内置：非国内分流（IPv6）", "not_cn", geo["cn_fallback_target6"], "ipv6");
 
-	if (type(b) == "object")
-		sw__push(out, b);
+	if (type(b6) == "object")
+		sw__push(out, b6);
 
 	return sw__sort_by_priority(out);
+};
+
+// ===== openbox.uc ========================================================
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// openbox.uc —— smartwan 的 Open-Box 订阅发现与「订阅出口」策略
+//
+// 需求（v3）：
+//   1) 定时读取 Open-Box 的全部订阅，默认 4 小时（可配），以及每个订阅内的
+//      所有服务器地址（server 可能是域名，也可能是 IPv4/IPv6）；
+//   2) 为每个订阅自动生成策略路由，策略的显示名 = 订阅名；
+//   3) 每个订阅的出口线路默认取「非兜底线路」，并按地址族分别设置 IPv4/IPv6
+//      出口，用户可在 LuCI「订阅出口」页修改。
+//
+// 为什么直接读配置文件，而不是查 SQLite / 调面板 API：
+//   Open-Box 每次部署都会生成两份可直接读取的运行配置：
+//     /opt/open-box/etc/config.json      sing-box 配置（outbounds[].server）
+//     /opt/open-box/etc/mihomo.yaml      mihomo 配置（proxies[].server）
+//   节点 tag 的约定是「订阅名 | 节点名」，因此订阅归属无需访问它的私有数据库
+//   或面板密码，也不会因为 Open-Box 升级 / 面板重启而失效。
+//   本模块只读这两个文件，绝不修改 /opt/open-box 下的任何内容。
+//
+// 导出：
+//   sw_ob_conf()                 归一化后的 config openbox 设置
+//   sw_ob_read_state()           读运行态 /var/run/smartwan/openbox.json
+//   sw_ob_sync(m, opts)          立即读一次 Open-Box 配置并写运行态
+//   sw_ob_tick()                 周期检查（到点 / 文件变化才真正 sync）
+//   sw_ob_status()               给 ubus / LuCI 的只读摘要（含 UCI 覆盖值）
+//   sw_ob_default_line(fam)      取默认「非兜底线路」（无状态版，供 UI 预览）
+//   sw_ob_write_state(state)     原子写运行态（内部使用，导出便于测试/诊断）
+
+/* ------------------------------------------------------------------ 常量 */
+
+const SBO_STATE_PATH = "/var/run/smartwan/openbox.json";
+const SBO_DEFAULT_CONFIG = "/opt/open-box/etc/config.json";
+const SBO_DEFAULT_YAML = "/opt/open-box/etc/mihomo.yaml";
+const SBO_MAX_DOMAINS = 256;             /* 单订阅最多保留多少个唯一域名 */
+/*
+ * 单订阅单地址族最多保留多少个地址。
+ *
+ * 真机数据（CF-All 订阅）：181 个节点 → 22 个域名 + 132 个唯一字面 IPv4。
+ * 原来的 64 会把 2/3 的地址直接丢掉，而这些地址对应的节点出站就不会被策略覆盖。
+ * nft 集合放几百个元素没有性能压力（真正受限制的是 ip rule 的 32 条，由 route.uc 管），
+ * 所以这里放宽到 256。
+ */
+const SBO_MAX_ADDRS = 256;
+
+/* 进程内的小状态：错误日志节流（Open-Box 未安装时不要每 5 分钟刷一次日志） */
+let SBO = { err_at: 0, err_msg: null };
+
+/* 这些 outbound 是内核自身的控制/策略组，不是可选的代理服务器 */
+const SBO_SKIP_TYPES = [ "direct", "block", "dns", "selector", "urltest",
+                         "loadbalance", "group", "endpoint", "reject", "tun" ];
+
+/* ------------------------------------------------------------------ 小工具 */
+
+sbo_is_num = function(v) {
+	return (type(v) == "int") || (type(v) == "double");
+};
+
+sbo_trim = function(v) {
+	return sw__trim((type(v) == "string") ? v : "");
+};
+
+sbo_lc = function(v) {
+	return sw__lc(sbo_trim(v));
+};
+
+/* 字符串是否在数组里（不区分大小写由调用方先 lc） */
+sbo_in_list = function(list, v) {
+	if (type(list) != "array")
+		return false;
+
+	for (let i = 0; i < length(list); i++)
+		if (list[i] == v)
+			return true;
+
+	return false;
+};
+
+/* 去掉字符串两端的单/双引号 */
+sbo_unquote = function(s) {
+	let t = sbo_trim(s);
+	let n = length(t);
+
+	if (n >= 2) {
+		let a = substr(t, 0, 1);
+		let b = substr(t, n - 1, 1);
+
+		if ((a == "'" && b == "'") || (a == "\"" && b == "\""))
+			return substr(t, 1, n - 2);
+	}
+
+	return t;
+};
+
+/*
+ * 配置文件哈希（md5）。读不到返回 "-"。
+ * 哈希值与上次读取的不一致（或没有哈希记录）就重新读订阅配置，
+ * 不再按固定周期读（interval 已删除）。
+ */
+sbo_file_sig = function(path) {
+	let r = null;
+
+	try { r = sw_run("md5sum " + path + " 2>/dev/null", 10); } catch (e) { r = null; }
+
+	if (type(r) != "object" || r["code"] != 0 || type(r["out"]) != "string")
+		return "-";
+
+	let out = sbo_trim(r["out"]);
+
+	if (length(out) == 0)
+		return "-";
+
+	let parts = split(out, " ");
+
+	return (length(parts) > 0) ? parts[0] : "-";
+};
+
+/* ------------------------------------------------------------------ 配置 */
+
+/*
+ * config openbox 'openbox'
+ *   enabled      总开关（默认 1：默认启用订阅出口）
+ *   config       sing-box 运行配置路径
+ *   yaml         mihomo 运行配置路径
+ *   auto_policy  是否自动生成订阅策略（默认 1）
+ */
+sw_ob_conf = function() {
+	let out = {
+		enabled: true,
+		config: SBO_DEFAULT_CONFIG,
+		yaml: SBO_DEFAULT_YAML,
+		auto_policy: true
+	};
+
+	let cur = null;
+
+	try { cur = sw__uci_mod.cursor(); } catch (e) { cur = null; }
+
+	if (cur == null)
+		return out;
+
+	let s = null;
+
+	try { s = sw__uci_sec(cur, "openbox", "openbox"); } catch (e) { s = null; }
+
+	if (type(s) != "object")
+		return out;
+
+	out["enabled"] = sw__uci_bool(s, "enabled", true);
+	out["auto_policy"] = sw__uci_bool(s, "auto_policy", true);
+
+	let cfg = sbo_trim(sw__uci_str(s, "config", ""));
+
+	if (length(cfg) > 0)
+		out["config"] = cfg;
+
+	let yml = sbo_trim(sw__uci_str(s, "yaml", ""));
+
+	if (length(yml) > 0)
+		out["yaml"] = yml;
+
+	return out;
+};
+
+/* ------------------------------------------------------------------ 订阅 key */
+
+/* ASCII 字母数字 -> 小写；其余折叠为单个 "_"，最长 24 字符 */
+sbo_slug = function(name) {
+	let raw = (type(name) == "string") ? name : "";
+	let out = "";
+	let prev_us = false;
+
+	for (let i = 0; i < length(raw); i++) {
+		let c = sw__lc(substr(raw, i, 1));
+
+		if (sw__cs_alnum[c]) {
+			out = out + c;
+			prev_us = false;
+		}
+		else if (!prev_us) {
+			out = out + "_";
+			prev_us = true;
+		}
+
+		if (length(out) >= 24)
+			break;
+	}
+
+	while (length(out) > 0 && substr(out, length(out) - 1, 1) == "_")
+		out = substr(out, 0, length(out) - 1);
+
+	while (length(out) > 0 && substr(out, 0, 1) == "_")
+		out = substr(out, 1);
+
+	if (length(out) == 0)
+		out = "sub";
+
+	return out;
+};
+
+/*
+ * 稳定短哈希（4 位十六进制）。用 JSON 转义后的字符串做输入，
+ * 这样中文/空格/emoji 都能变成稳定的 ASCII 字节序列，不需要 ord()。
+ */
+sbo_hash = function(name) {
+	let js = sprintf("%J", (type(name) == "string") ? name : "");
+	let alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-. |:/\\\"{}[],";
+	let h = 5381;
+
+	for (let i = 0; i < length(js); i++) {
+		let c = substr(js, i, 1);
+		let v = index(alphabet, c);
+
+		if (v < 0)
+			v = 63;
+
+		h = (h * 33 + v) % 65521;
+	}
+
+	return sprintf("%04x", h);
+};
+
+/* 订阅名 -> 稳定 key（用于运行态、策略名与 UCI 段名） */
+sw_ob_key = function(name) {
+	return sbo_slug(name) + "_" + sbo_hash(name);
+};
+
+/* 策略名：nft 集合 / 计数器使用；显示名见 policy.label = 订阅名 */
+sw_ob_policy_name = function(key, fam) {
+	return "ob_" + key + "_" + fam;
+};
+
+/* ------------------------------------------------------------------ 运行态 */
+
+sw_ob_read_state = function() {
+	let doc = null;
+
+	try { doc = sw_read_json(SBO_STATE_PATH); } catch (e) { doc = null; }
+
+	if (type(doc) != "object")
+		return null;
+
+	if (type(doc["subscriptions"]) != "array")
+		doc["subscriptions"] = [];
+
+	return doc;
+};
+
+sw_ob_write_state = function(state) {
+	if (type(state) != "object")
+		return false;
+
+	return sw_write_json(SBO_STATE_PATH, state);
+};
+
+/* ------------------------------------------------------------------ 地址归一化 */
+
+/* 去掉 [v6] 的括号、IPv4:port 的端口后缀 */
+sbo_strip_host = function(raw) {
+	let s = sbo_unquote(raw);
+
+	if (length(s) == 0)
+		return "";
+
+	if (substr(s, 0, 1) == "[" && substr(s, length(s) - 1, 1) == "]")
+		s = substr(s, 1, length(s) - 2);
+
+	/* 只有一个冒号且尾部是 1..5 位数字 -> IPv4:port（IPv6 有多个冒号，不截） */
+	let colons = 0;
+	let colon_at = -1;
+
+	for (let i = 0; i < length(s); i++) {
+		if (substr(s, i, 1) == ":") {
+			colons++;
+			colon_at = i;
+		}
+	}
+
+	if (colons == 1 && colon_at > 0) {
+		let tail = substr(s, colon_at + 1);
+		let digits = length(tail) > 0 && length(tail) <= 5;
+
+		for (let i = 0; i < length(tail); i++)
+			if (index("0123456789", substr(tail, i, 1)) < 0)
+				digits = false;
+
+		if (digits)
+			s = substr(s, 0, colon_at);
+	}
+
+	return s;
+};
+
+/*
+ * server -> { kind: "v4"|"v6"|"domain", value } | { skip: true, reason }
+ * 私网 / 回环 / 链路本地地址不作为选路目标（本地服务器不需要走 WAN）。
+ */
+sw__ob_server = function(raw) {
+	let host = sbo_strip_host(raw);
+
+	if (length(host) == 0 || host == "*" || host == "0.0.0.0" || host == "::")
+		return { skip: true, reason: "空地址或通配地址" };
+
+	let ip = null;
+
+	try { ip = sw__norm_v4(host); } catch (e) { ip = null; }
+
+	if (ip != null) {
+		let pub = false;
+
+		try { pub = sw__is_public_ip(ip); } catch (e) { pub = false; }
+
+		if (pub != true)
+			return { skip: true, reason: "非公网 IPv4" };
+
+		return { kind: "v4", value: ip };
+	}
+
+	try { ip = sw__norm_v6(host); } catch (e) { ip = null; }
+
+	if (ip != null) {
+		let cls = null;
+
+		try { cls = sw__v6_class(ip); } catch (e) { cls = null; }
+
+		if (cls != "public")
+			return { skip: true, reason: "非公网 IPv6" };
+
+		return { kind: "v6", value: ip };
+	}
+
+	let ok = false;
+
+	try { ok = (sw_validate_domain(host) == true); } catch (e) { ok = false; }
+
+	if (!ok)
+		return { skip: true, reason: "不是合法域名/IP" };
+
+	return { kind: "domain", value: sw__lc(sbo_trim(host)) };
+};
+
+/* 节点 tag -> { sub, node }。Open-Box 的约定是「<订阅名> | <节点名>」。 */
+sbo_split_tag = function(tag) {
+	let t = sbo_trim(tag);
+
+	if (length(t) == 0)
+		return { sub: "未分组", node: "" };
+
+	let seps = [ " | ", "｜" ];
+
+	for (let i = 0; i < length(seps); i++) {
+		let pos = index(t, seps[i]);
+
+		if (pos > 0) {
+			let sub = sbo_trim(substr(t, 0, pos));
+			let node = sbo_trim(substr(t, pos + length(seps[i])));
+
+			if (length(sub) > 0)
+				return { sub: sub, node: (length(node) > 0) ? node : t };
+		}
+	}
+
+	/* 容错：面板改名后可能变成 "订阅名|节点名" / 多个空格，仍按第一个 "|" 切 */
+	let p = index(t, "|");
+
+	if (p > 0) {
+		let sub = sbo_trim(substr(t, 0, p));
+		let node = sbo_trim(substr(t, p + 1));
+
+		if (length(sub) > 0 && length(node) > 0)
+			return { sub: sub, node: node };
+	}
+
+	return { sub: "未分组", node: t };
+};
+
+/* ------------------------------------------------------------------ 解析：sing-box config.json */
+
+sbo_new_sub = function(map, name) {
+	let k = (length(name) > 0) ? name : "未分组";
+	let s = map[k];
+
+	if (type(s) == "object")
+		return s;
+
+	s = { name: k, nodes: 0, domains: [], dst4: [], dst6: [],
+	      seen_dom: {}, seen4: {}, seen6: {}, sample: [] };
+
+	map[k] = s;
+
+	return s;
+};
+
+sbo_add_addr = function(s, kind, value, stats) {
+	if (kind == "v4") {
+		if (s["seen4"][value] == true)
+			return;
+
+		if (length(s["dst4"]) >= SBO_MAX_ADDRS) {
+			stats["truncated"] = stats["truncated"] + 1;
+			return;
+		}
+
+		s["seen4"][value] = true;
+		sw__push(s["dst4"], value);
+		return;
+	}
+
+	if (kind == "v6") {
+		if (s["seen6"][value] == true)
+			return;
+
+		if (length(s["dst6"]) >= SBO_MAX_ADDRS) {
+			stats["truncated"] = stats["truncated"] + 1;
+			return;
+		}
+
+		s["seen6"][value] = true;
+		sw__push(s["dst6"], value);
+		return;
+	}
+
+	if (s["seen_dom"][value] == true)
+		return;
+
+	if (length(s["domains"]) >= SBO_MAX_DOMAINS) {
+		stats["truncated"] = stats["truncated"] + 1;
+		return;
+	}
+
+	s["seen_dom"][value] = true;
+	sw__push(s["domains"], value);
+};
+
+sbo_add_node = function(map, tag, server, stats) {
+	let parts = sbo_split_tag(tag);
+
+	/* 没有「订阅名 | 节点名」前缀的条目不是订阅节点（可能是用户手工节点/面板自建项） */
+	if (parts["sub"] == "未分组" || length(parts["sub"]) == 0) {
+		stats["skipped"] = stats["skipped"] + 1;
+
+		if (length(stats["skip_reason"]) < 3)
+			sw__push(stats["skip_reason"], "节点 tag 缺少「订阅名 | 节点名」前缀");
+
+		return;
+	}
+
+	let sub = sbo_new_sub(map, parts["sub"]);
+	let srv = sw__ob_server(server);
+
+	if (srv["skip"] == true) {
+		stats["skipped"] = stats["skipped"] + 1;
+		if (length(stats["skip_reason"]) < 3 && length(srv["reason"]) > 0)
+			sw__push(stats["skip_reason"], srv["reason"]);
+		return;
+	}
+
+	sub["nodes"] = sub["nodes"] + 1;
+	if (length(sub["sample"]) < 3 && length(tag) > 0)
+		sw__push(sub["sample"], tag);
+
+	sbo_add_addr(sub, srv["kind"], srv["value"], stats);
+};
+
+sw__ob_parse_config_json = function(doc, map, stats) {
+	if (type(doc) != "object")
+		return 0;
+
+	let outs = doc["outbounds"];
+
+	if (type(outs) != "array")
+		return 0;
+
+	let n = 0;
+
+	for (let i = 0; i < length(outs); i++) {
+		let o = outs[i];
+
+		if (type(o) != "object")
+			continue;
+
+		let ty = sbo_lc(o["type"]);
+
+		if (length(ty) == 0 || sbo_in_list(SBO_SKIP_TYPES, ty))
+			continue;
+
+		let tag = (type(o["tag"]) == "string") ? o["tag"] : "";
+		let server = o["server"];
+
+		if (type(server) != "string" || length(sbo_trim(server)) == 0)
+			continue;
+
+		sbo_add_node(map, tag, server, stats);
+		n++;
+	}
+
+	return n;
+};
+
+/* ------------------------------------------------------------------ 解析：mihomo.yaml（JSON 形态） */
+
+/*
+ * Open-Box 实际写出的 mihomo.yaml 是**合法的单行 JSON**
+ * （形如 {"allow-lan":false,...,"proxies":[{...}]}），不是按行缩进的常见 YAML。
+ *
+ * 真机验证（Open-Box v0.1.510）：`jsonfilter -i mihomo.yaml -e '$.proxies[*].name'`
+ * 能取到全部 449 个节点，而按行解析器去找顶层 "proxies:" 会得到 0 个 ——
+ * 因为整个文件只有 1 行，且行首是 "{"" 不是 "proxies:"。
+ *
+ * 所以先按 JSON 解析；失败再退回下面的轻量行解析（兼容用户手工编辑过的真 YAML）。
+ */
+sw__ob_parse_mihomo_json = function(doc, map, stats) {
+	if (type(doc) != "object")
+		return 0;
+
+	let px = doc["proxies"];
+
+	if (type(px) != "array")
+		return 0;
+
+	let n = 0;
+
+	for (let i = 0; i < length(px); i++) {
+		let o = px[i];
+
+		if (type(o) != "object")
+			continue;
+
+		let ty = sbo_lc(o["type"]);
+
+		/* 策略组（selector / url-test / load-balance / fallback / relay）一般没有 server，
+		   下面会被 server 判空挡掉；这里再按类型挡一遍，防止个别版本给组也写了 server */
+		if (length(ty) > 0 && sbo_in_list(SBO_SKIP_TYPES, ty))
+			continue;
+
+		let name = (type(o["name"]) == "string") ? o["name"] : "";
+		let server = o["server"];
+
+		if (type(server) != "string" || length(sbo_trim(server)) == 0)
+			continue;
+
+		sbo_add_node(map, name, server, stats);
+		n++;
+	}
+
+	return n;
+};
+
+/*
+ * 当前正在运行的代理内核（决定优先采用哪份配置）。
+ *
+ * 为什么需要：Open-Box 切换内核后，**另一份配置会留在原地变成陈旧数据**。
+ * 真机就遇到 config.json 是 03:37（sing-box 时代）而 mihomo.yaml 是 06:15，
+ * 只按「节点更多」选会读到过期的那份。
+ */
+sw_ob_kernel = function() {
+	let r = null;
+
+	try {
+		r = sw_run("/bin/sh -c 'pidof mihomo >/dev/null 2>&1 && echo mihomo; pidof sing-box >/dev/null 2>&1 && echo sing-box'", 5);
+	}
+	catch (e) { r = null; }
+
+	if (type(r) != "object" || type(r["out"]) != "string")
+		return "";
+
+	return sbo_trim(r["out"]);
+};
+
+/* ------------------------------------------------------------------ 解析：mihomo.yaml（轻量行解析） */
+
+/* 从 "key: value" 或 "{name: x, server: y}" 中取 key 的值 */
+sbo_yaml_kv = function(line, key) {
+	let s = sbo_trim(line);
+	let pat = key + ":";
+	let pos = index(s, pat);
+
+	/* 只接受「词边界」上的 key：避免 server: 命中 server_name:，name: 命中 rename: */
+	while (pos >= 0) {
+		let before = (pos > 0) ? substr(s, pos - 1, 1) : "";
+		let prev_ok = (pos == 0) || before == " " || before == "\t" || before == "{" || before == "," || before == "-";
+
+		if (prev_ok)
+			break;
+
+		let nxt = index(substr(s, pos + 1), pat);
+
+		pos = (nxt >= 0) ? pos + 1 + nxt : -1;
+	}
+
+	if (pos < 0)
+		return null;
+
+	let rest = substr(s, pos + length(pat));
+	let out = "";
+	let quote = null;
+	let depth = 0;
+
+	for (let i = 0; i < length(rest); i++) {
+		let c = substr(rest, i, 1);
+
+		if (quote != null) {
+			if (c == quote)
+				quote = null;
+			else
+				out = out + c;
+
+			continue;
+		}
+
+		if (c == "'" || c == "\"") {
+			quote = c;
+			continue;
+		}
+
+		if (c == "{" || c == "[")
+			depth++;
+		else if ((c == "}" || c == "]") && depth > 0)
+			depth--;
+
+		if ((c == "," || c == "}") && depth == 0)
+			break;
+
+		out = out + c;
+	}
+
+	out = sbo_trim(out);
+
+	if (length(out) == 0)
+		return null;
+
+	return sbo_unquote(out);
+};
+
+sw__ob_parse_yaml = function(text, map, stats) {
+	if (type(text) != "string" || length(text) == 0)
+		return 0;
+
+	let lines = split(text, "\n");
+	let in_proxies = false;
+	let cur = null;
+	let n = 0;
+
+	let flush = function() {
+		if (type(cur) != "object")
+			return;
+
+		if (length(cur["name"]) > 0 && length(cur["server"]) > 0) {
+			sbo_add_node(map, cur["name"], cur["server"], stats);
+			n++;
+		}
+
+		cur = null;
+	};
+
+	for (let i = 0; i < length(lines); i++) {
+		let raw = lines[i];
+		let line = sbo_trim(raw);
+
+		if (length(line) == 0 || substr(line, 0, 1) == "#")
+			continue;
+
+		/* 顶层键（无缩进）控制 proxies: 段的起止 */
+		let indent = (length(raw) > 0 && substr(raw, 0, 1) != " " && substr(raw, 0, 1) != "\t") ? true : false;
+
+		if (indent) {
+			if (line == "proxies:" || substr(line, 0, 8) == "proxies:") {
+				in_proxies = true;
+				continue;
+			}
+
+			if (in_proxies) {
+				flush();
+				in_proxies = false;
+			}
+
+			continue;
+		}
+
+		if (!in_proxies)
+			continue;
+
+		if (substr(line, 0, 1) == "-") {
+			flush();
+			cur = { name: "", server: "" };
+
+			/* 流式写法：- {name: "x", server: y} */
+			let nm = sbo_yaml_kv(line, "name");
+			let sv = sbo_yaml_kv(line, "server");
+
+			if (nm != null) cur["name"] = nm;
+			if (sv != null) cur["server"] = sv;
+			continue;
+		}
+
+		if (type(cur) != "object")
+			continue;
+
+		let nm = sbo_yaml_kv(line, "name");
+		let sv = sbo_yaml_kv(line, "server");
+
+		if (nm != null) cur["name"] = nm;
+		if (sv != null) cur["server"] = sv;
+	}
+
+	flush();
+
+	return n;
+};
+
+/* ------------------------------------------------------------------ 读取与归一化 */
+
+sbo_subs_to_array = function(map) {
+	let out = [];
+
+	for (let k in map) {
+		let s = map[k];
+
+		if (type(s) != "object")
+			continue;
+
+		/* 去掉内部去重表，运行态只保留可展示/可下发的数据；地址排序让状态签名稳定 */
+		let rec = {
+			name: s["name"],
+			key: sw_ob_key(s["name"]),
+			nodes: int(s["nodes"]),
+			domains: sort(s["domains"]),
+			dst4: sort(s["dst4"]),
+			dst6: sort(s["dst6"]),
+			sample: s["sample"]
+		};
+
+		sw__push(out, rec);
+	}
+
+	/* 按订阅名排序：状态文件与策略顺序稳定 */
+	for (let i = 1; i < length(out); i++) {
+		let cur = out[i];
+		let j = i - 1;
+
+		while (j >= 0 && out[j]["name"] > cur["name"]) {
+			out[j + 1] = out[j];
+			j = j - 1;
+		}
+
+		out[j + 1] = cur;
+	}
+
+	/* key 去重：同名 sanitize 后相同则追加 _2/_3… */
+	let seen = {};
+
+	for (let i = 0; i < length(out); i++) {
+		let base = out[i]["key"];
+		let key = base;
+		let n = 1;
+
+		while (seen[key] == true) {
+			n = n + 1;
+			key = base + "_" + n;
+		}
+
+		seen[key] = true;
+		out[i]["key"] = key;
+	}
+
+	return out;
+};
+
+sbo_source_sig = function(conf) {
+	return sbo_file_sig(conf["config"]) + "|" + sbo_file_sig(conf["yaml"]);
+};
+
+/*
+ * 读两份运行配置，选节点更多的一份（sing-box 优先）。
+ * 返回 { ok, source, sig, subscriptions, stats, errors }
+ */
+sbo_load_source = function(conf) {
+	let out = {
+		ok: false,
+		source: "",
+		sig: sbo_source_sig(conf),
+		subscriptions: [],
+		stats: { nodes: 0, skipped: 0, truncated: 0, skip_reason: [] },
+		errors: []
+	};
+
+	let best_map = null;
+	let best_n = 0;
+	let best_src = "";
+	let any_read = false;
+
+	/* ---- ① sing-box config.json ---- */
+	let cfg_map = null;
+	let cfg_stats = null;
+	let cfg_n = 0;
+	let cfg_ok = false;
+
+	let doc = null;
+
+	try { doc = sw_read_json(conf["config"]); } catch (e) { doc = null; }
+
+	if (type(doc) == "object") {
+		any_read = true;
+
+		let map = {};
+		let stats = { nodes: 0, skipped: 0, truncated: 0, skip_reason: [] };
+		let n = sw__ob_parse_config_json(doc, map, stats);
+
+		if (n > 0)
+			cfg_ok = true;
+
+		if (n > cfg_n) {
+			cfg_map = map;
+			cfg_stats = stats;
+			cfg_n = n;
+		}
+	}
+
+	/* ---- ② mihomo.yaml（先按 JSON 解析，失败再按行解析） ---- */
+	let yml_map = null;
+	let yml_stats = null;
+	let yml_n = 0;
+	let yml_ok = false;
+
+	let txt = null;
+
+	try { txt = sw__fs_read(conf["yaml"]); } catch (e) { txt = null; }
+
+	if (type(txt) == "string" && length(txt) > 0) {
+		any_read = true;
+
+		let map = {};
+		let stats = { nodes: 0, skipped: 0, truncated: 0, skip_reason: [] };
+
+		/* Open-Box 写的是单行 JSON —— 这条路径才是真机上的常态 */
+		let jdoc = null;
+
+		try { jdoc = json(txt); } catch (e) { jdoc = null; }
+
+		let n = 0;
+
+		if (type(jdoc) == "object")
+			n = sw__ob_parse_mihomo_json(jdoc, map, stats);
+
+		/* 退回轻量行解析：用户手工编辑成真 YAML 时走这里 */
+		if (n == 0) {
+			map = {};
+			stats = { nodes: 0, skipped: 0, truncated: 0, skip_reason: [] };
+			n = sw__ob_parse_yaml(txt, map, stats);
+		}
+
+		if (n > 0)
+			yml_ok = true;
+
+		if (n > yml_n) {
+			yml_map = map;
+			yml_stats = stats;
+			yml_n = n;
+		}
+	}
+
+	/*
+	 * 统一选择：优先「当前运行内核」对应的那份，其次才比节点数。
+	 * 内核不在跑（面板未启动）时退回「节点更多」的旧行为。
+	 */
+	let kernel = sw_ob_kernel();
+
+	if (kernel == "mihomo" && yml_ok) {
+		best_map = yml_map;
+		best_n = yml_n;
+		best_src = conf["yaml"];
+		out["stats"] = yml_stats;
+	}
+	else if (kernel == "sing-box" && cfg_ok) {
+		best_map = cfg_map;
+		best_n = cfg_n;
+		best_src = conf["config"];
+		out["stats"] = cfg_stats;
+	}
+	else if (cfg_n >= yml_n && cfg_ok) {
+		best_map = cfg_map;
+		best_n = cfg_n;
+		best_src = conf["config"];
+		out["stats"] = cfg_stats;
+	}
+	else if (yml_ok) {
+		best_map = yml_map;
+		best_n = yml_n;
+		best_src = conf["yaml"];
+		out["stats"] = yml_stats;
+	}
+
+	out["kernel"] = kernel;
+
+	if (!cfg_ok)
+		sw__push(out["errors"], "读不到 sing-box 配置：" + conf["config"]);
+
+	if (!yml_ok)
+		sw__push(out["errors"], "读不到 mihomo 配置：" + conf["yaml"]);
+
+	/*
+	 * 两份文件至少有一份可读、但没有任何节点：这是「Open-Box 已安装但还没有订阅」的
+	 * 合法空状态，应当清空策略；与「文件读不到」区分开（后者保留上次订阅）。
+	 */
+	if (best_map == null || best_n == 0) {
+		if (any_read) {
+			out["ok"] = true;
+			out["subscriptions"] = [];
+			out["errors"] = [];
+
+			return out;
+		}
+
+		sw__push(out["errors"], "两份 Open-Box 配置都没有解析到代理节点（确认已安装并至少有一个启用订阅）");
+		return out;
+	}
+
+	/* 只要有一份可用就不算读取失败；另一份缺失只在 debug 里提示 */
+	if (cfg_ok && !yml_ok)
+		out["errors"] = [];
+	else if (!cfg_ok && yml_ok)
+		out["errors"] = [];
+
+	out["ok"] = true;
+	out["source"] = best_src;
+	out["subscriptions"] = sbo_subs_to_array(best_map);
+
+	let total_nodes = 0;
+
+	for (let i = 0; i < length(out["subscriptions"]); i++)
+		total_nodes = total_nodes + int(out["subscriptions"][i]["nodes"]);
+
+	out["stats"]["nodes"] = total_nodes;
+
+	if (length(out["subscriptions"]) == 0) {
+		out["ok"] = false;
+		sw__push(out["errors"], "解析到了节点，但没有识别出订阅（检查节点 tag 是否为「订阅名 | 节点名」）");
+		return out;
+	}
+
+	return out;
+};
+
+/* ------------------------------------------------------------------ 同步 */
+
+sbo_state_subs_sig = function(subs) {
+	if (type(subs) != "array")
+		return "[]";
+
+	let clean = [];
+
+	for (let i = 0; i < length(subs); i++) {
+		let s = subs[i];
+
+		if (type(s) != "object")
+			continue;
+
+		sw__push(clean, {
+			name: s["name"],
+			key: s["key"],
+			nodes: s["nodes"],
+			domains: s["domains"],
+			dst4: s["dst4"],
+			dst6: s["dst6"]
+		});
+	}
+
+	let txt = null;
+
+	try { txt = sprintf("%J", clean); } catch (e) { txt = null; }
+
+	return (txt == null) ? "[]" : txt;
+};
+
+/*
+ * 立即读一次 Open-Box 配置并写运行态。
+ *
+ * opts.force 仅用于跳过 mtime 判断（sync 本身总是真的读文件）。
+ * 返回 { ok, changed, skipped, source, subscriptions, errors, at }
+ */
+sw_ob_sync = function(m, opts) {
+	let o = (type(opts) == "object") ? opts : {};
+	let conf = sw_ob_conf();
+	let prev = sw_ob_read_state();
+	let load = sbo_load_source(conf);
+	let now = time();
+
+	let state = {
+		at: now,
+		ok: (load["ok"] == true),
+		source: load["source"],
+		kernel: (type(load["kernel"]) == "string") ? load["kernel"] : "",
+		sig: load["sig"],
+		config: conf["config"],
+		yaml: conf["yaml"],
+		stats: load["stats"],
+		errors: load["errors"],
+		subscriptions: []
+	};
+
+	let changed = false;
+
+	if (load["ok"] == true) {
+		state["subscriptions"] = load["subscriptions"];
+
+		let old_sig = (prev != null) ? sbo_state_subs_sig(prev["subscriptions"]) : "";
+		let new_sig = sbo_state_subs_sig(state["subscriptions"]);
+
+		changed = (old_sig != new_sig);
+	}
+	else if (prev != null && type(prev["subscriptions"]) == "array" && length(prev["subscriptions"]) > 0) {
+		/*
+		 * 读取失败（Open-Box 正在更新 / 文件暂时不在）时保留上一次的订阅，
+		 * 避免策略路由瞬间全消失。sig 不更新，下一次 tick 会继续重试。
+		 */
+		state["subscriptions"] = prev["subscriptions"];
+		state["source"] = prev["source"];
+		state["sig"] = prev["sig"];
+		state["errors"] = load["errors"];
+	}
+
+	if (!sw_ob_write_state(state))
+		sw__push(state["errors"], "写入运行态失败：" + SBO_STATE_PATH);
+
+	if (changed) {
+		sw_logx("policy", "notice", sprintf("Open-Box 订阅已更新：%d 个订阅 / %d 个节点（来源 %s）",
+		                       length(state["subscriptions"]),
+		                       int(load["stats"]["nodes"]),
+		                       (length(load["source"]) > 0) ? load["source"] : "?"));
+	}
+	else if (o["force"] != true) {
+		sw_logx("policy", "debug", sprintf("Open-Box 订阅读取完成（无变化）：%d 个订阅",
+		                       length(state["subscriptions"])));
+	}
+
+	if (length(state["errors"]) > 0 && load["ok"] != true) {
+		let emsg = sw__join(state["errors"], "；");
+
+		if (emsg != SBO.err_msg || (now - SBO.err_at) >= 3600) {
+			SBO.err_msg = emsg;
+			SBO.err_at = now;
+			sw_logx("policy", "warn", "Open-Box 订阅读取错误：" + emsg);
+		}
+	}
+	else {
+		SBO.err_msg = null;
+		SBO.err_at = 0;
+	}
+
+	return {
+		ok: state["ok"],
+		changed: changed,
+		skipped: false,
+		source: state["source"],
+		kernel: state["kernel"],
+		subscriptions: state["subscriptions"],
+		stats: state["stats"],
+		errors: state["errors"],
+		at: now
+	};
+};
+
+/*
+ * 心跳周期调用：只有「到点」或「Open-Box 配置文件变了」才真正读。
+ * 返回与 sw_ob_sync 同构；跳过时 { skipped: true, changed: false }。
+ */
+sw_ob_tick = function() {
+	let conf = sw_ob_conf();
+
+	if (conf["enabled"] != true)
+		return { ok: true, changed: false, skipped: true, reason: "openbox.enabled=0" };
+
+	let st = sw_ob_read_state();
+	let now = time();
+	let sig = sbo_source_sig(conf);
+	let due = false;
+
+	if (st == null) {
+		due = true;
+	}
+	else if (type(st["sig"]) == "string" && st["sig"] != sig && st["sig"] != "-|-" && sig != "-|-") {
+		/* Open-Box 重新部署 / 订阅刷新后文件会变，立即跟上（不必等 4 小时） */
+		due = true;
+	}
+	else if (st["ok"] != true && (now - int(st["at"])) >= 300) {
+		/* 上次读取失败：5 分钟重试一次，不刷日志也不占满心跳 */
+		due = true;
+	}
+
+	if (!due)
+		return { ok: true, changed: false, skipped: true, reason: "未到读取周期且配置文件未变化" };
+
+	return sw_ob_sync(null, { force: true });
+};
+
+/* ------------------------------------------------------------------ 线路目录 / 默认出口 */
+
+sw_ob_lines = function() {
+	let out = [];
+	let cur = null;
+
+	try { cur = sw__uci_mod.cursor(); } catch (e) { cur = null; }
+
+	if (cur == null)
+		return out;
+
+	let idx = 0;
+
+	let cb = function(sec) {
+		let order = idx;
+
+		idx = idx + 1;
+
+		let o = sw__sec_obj(cur, sec);
+
+		if (type(o) != "object")
+			return;
+
+		let name = sw__sec_name(o);
+
+		if (name == null || length(name) == 0)
+			return;
+
+		let fam = sbo_lc(sw__uci_str(o, "family", "both"));
+
+		if (fam != "ipv4" && fam != "ipv6" && fam != "both")
+			fam = "both";
+
+		sw__push(out, {
+			name: name,
+			label: sw__uci_str(o, "label", ""),
+			enabled: sw__uci_bool(o, "enabled", true),
+			family: fam,
+			standby: sw__uci_bool(o, "standby", false),
+			index: order
+		});
+	};
+
+	try { cur.foreach("smartwan", "interface", cb); } catch (e) { }
+
+	return out;
+};
+
+/* 默认「非兜底线路」：第一条启用的非 standby 线路；没有则退到 standby；再没有就是 main */
+sw_ob_default_line = function(fam) {
+	let lines = sw_ob_lines();
+	let want = (fam == "ipv6") ? "ipv6" : "ipv4";
+	let primary = "";
+	let backup = "";
+
+	for (let i = 0; i < length(lines); i++) {
+		let l = lines[i];
+
+		if (l["enabled"] != true)
+			continue;
+
+		if (l["family"] != "both" && l["family"] != want)
+			continue;
+
+		if (l["standby"] == true) {
+			if (length(backup) == 0)
+				backup = l["name"];
+		}
+		else {
+			if (length(primary) == 0)
+				primary = l["name"];
+		}
+	}
+
+	if (length(primary) > 0)
+		return primary;
+
+	if (length(backup) > 0)
+		return backup;
+
+	return "main";
+};
+
+/* ------------------------------------------------------------------ UCI 覆盖值 */
+
+sw_ob_uci_subs = function() {
+	let out = [];
+	let by_name = {};
+	let cur = sw__uci_new_cursor();
+
+	if (cur == null)
+		return { list: out, by_name: by_name };
+
+	let cb = function(sec) {
+		let o = sw__sec_obj(cur, sec);
+
+		if (type(o) != "object")
+			return;
+
+		let section = sw__sec_name(o);
+		let name = sbo_trim(sw__uci_str(o, "name", ""));
+
+		if (section == null || length(name) == 0)
+			return;
+
+		let rec = {
+			section: section,
+			name: name,
+			/* 空串 = 不设置（默认）：该地址族不生成订阅策略 */
+			line4: sbo_trim(sw__uci_str(o, "line4", "")),
+			line6: sbo_trim(sw__uci_str(o, "line6", "")),
+			enabled: sw__uci_bool(o, "enabled", true),
+			managed: sbo_trim(sw__uci_str(o, "managed", ""))
+		};
+
+		/* 保持空串：空 = 用户没设置出口，不要自动填 auto */
+
+		sw__push(out, rec);
+		by_name[name] = rec;
+	};
+
+	try { cur.foreach("smartwan", "subscription", cb); } catch (e) { }
+
+	return { list: out, by_name: by_name };
+};
+
+/* ------------------------------------------------------------------ 对外摘要 */
+
+sw_ob_status = function() {
+	let conf = sw_ob_conf();
+	let st = sw_ob_read_state();
+	let subs = (st != null && type(st["subscriptions"]) == "array") ? st["subscriptions"] : [];
+	let uci = sw_ob_uci_subs();
+	let lines = sw_ob_lines();
+	let out_subs = [];
+	let def4 = sw_ob_default_line("ipv4");
+	let def6 = sw_ob_default_line("ipv6");
+
+	for (let i = 0; i < length(subs); i++) {
+		let s = subs[i];
+
+		if (type(s) != "object")
+			continue;
+
+		let name = (type(s["name"]) == "string") ? s["name"] : "";
+		let ov = uci["by_name"][name];
+
+		sw__push(out_subs, {
+			name: name,
+			key: s["key"],
+			section: (type(ov) == "object") ? ov["section"] : null,
+			nodes: int(s["nodes"]),
+			domains: (type(s["domains"]) == "array") ? length(s["domains"]) : 0,
+			ipv4: (type(s["dst4"]) == "array") ? length(s["dst4"]) : 0,
+			ipv6: (type(s["dst6"]) == "array") ? length(s["dst6"]) : 0,
+			line4: (type(ov) == "object") ? ov["line4"] : "",
+			line6: (type(ov) == "object") ? ov["line6"] : "",
+			enabled: (type(ov) == "object") ? ov["enabled"] : true,
+			default_line4: def4,
+			default_line6: def6
+		});
+	}
+
+	let errors = (st != null && type(st["errors"]) == "array") ? st["errors"] : [];
+
+	return {
+		enabled: conf["enabled"],
+		config: conf["config"],
+		yaml: conf["yaml"],
+		auto_policy: conf["auto_policy"],
+		ok: (st != null) ? (st["ok"] == true) : false,
+		state: (st != null),
+		at: (st != null) ? int(st["at"]) : 0,
+		source: (st != null && type(st["source"]) == "string") ? st["source"] : "",
+		kernel: (st != null && type(st["kernel"]) == "string") ? st["kernel"] : "",
+		stats: (st != null && type(st["stats"]) == "object") ? st["stats"] : null,
+		errors: errors,
+		subscriptions: out_subs,
+		lines: lines
+	};
 };
 
 // ===== geo.uc ============================================================
@@ -4221,10 +6626,11 @@ sw__geo_conf = function(model)
 	let c = {
 		enabled: true,
 		auto_update: true,
-		update_interval: 24,
+		daily_time: "04:00",
 		cn_direct: false,
 		cn_target: "main",
 		cn_fallback_target: "balance",
+		cn_fallback_target6: "balance",
 		last_update: "",
 		source: [],
 		errors: []
@@ -4264,15 +6670,7 @@ sw__geo_conf = function(model)
 		c["enabled"] = sw__geo_bool(sec["enabled"], c["enabled"]);
 		c["auto_update"] = sw__geo_bool(sec["auto_update"], c["auto_update"]);
 
-		let iv = sw__geo_int(sec["update_interval"], c["update_interval"]);
-
-		if (iv < 1)
-			iv = 1;
-
-		if (iv > 24 * 30)
-			iv = 24 * 30;
-
-		c["update_interval"] = iv;
+		c["daily_time"] = sw__geo_trim(sw__geo_str(sec["daily_time"], c["daily_time"]));
 		c["cn_direct"] = sw__geo_bool(sec["cn_direct"], c["cn_direct"]);
 
 		let t = sw__geo_trim(sw__geo_str(sec["cn_target"], ""));
@@ -4284,6 +6682,11 @@ sw__geo_conf = function(model)
 
 		if (length(ft) > 0)
 			c["cn_fallback_target"] = sw__geo_lower(ft);
+
+		let ft6 = sw__geo_trim(sw__geo_str(sec["cn_fallback_target6"], ""));
+
+		if (length(ft6) > 0)
+			c["cn_fallback_target6"] = sw__geo_lower(ft6);
 
 		let lu = sw__geo_trim(sw__geo_str(sec["last_update"], ""));
 
@@ -4669,10 +7072,11 @@ sw_geo_status = function()
 	let res = {
 		enabled: conf["enabled"],
 		auto_update: conf["auto_update"],
-		update_interval: conf["update_interval"],
+		daily_time: conf["daily_time"],
 		cn_direct: conf["cn_direct"],
 		cn_target: conf["cn_target"],
 		cn_fallback_target: conf["cn_fallback_target"],
+		cn_fallback_target6: conf["cn_fallback_target6"],
 		last_update: conf["last_update"],
 		dir: SW__GEO_DATA_DIR,
 		updated_ts: null,
@@ -4845,12 +7249,19 @@ sw_geo_update_needed = function()
 		return true;
 
 	let now = time();
-	let iv = conf["update_interval"] * 3600;
+	let dt = sw__geo_parse_daily_time(conf["daily_time"]);
 
-	if (iv <= 0)
-		iv = 86400;
+	if (dt < 0)
+		dt = 4 * 60;
 
-	if (now - ts >= iv)
+	let lt = localtime(int(now));
+	let now_day = int(lt.year) * 10000 + int(lt.mon) * 100 + int(lt.mday);
+	let now_hm = int(lt.hour) * 60 + int(lt.min);
+	let last_lt = localtime(int(ts));
+	let last_day = int(last_lt.year) * 10000 + int(last_lt.mon) * 100 + int(last_lt.mday);
+
+	/* 每天 daily_time 点更新：上次更新在今天之前，且当前时间已到点 */
+	if (now_day > last_day && now_hm >= dt)
 		return true;
 
 	/* 时间戳远在未来（时钟回退/时区事故）：也重建一次，避免永远不更新 */
@@ -4858,6 +7269,25 @@ sw_geo_update_needed = function()
 		return true;
 
 	return false;
+};
+
+/* 解析「每天几点更新」的 "HH:MM"，返回当天分钟数（0..1439）；非法返回 -1 */
+sw__geo_parse_daily_time = function(s) {
+	if (type(s) != "string")
+		return -1;
+
+	let parts = split(s, ":");
+
+	if (length(parts) != 2)
+		return -1;
+
+	let h = int(sw__geo_trim(parts[0]));
+	let m = int(sw__geo_trim(parts[1]));
+
+	if (h < 0 || h > 23 || m < 0 || m > 59)
+		return -1;
+
+	return h * 60 + m;
 };
 
 // ===== route.uc ==========================================================
@@ -5527,11 +7957,20 @@ sw__route_head = function(arr, n) {
  * 刻意与 proxy_line 的 rule_base - 5（95/96）拉开，避免两组规则撞同一优先级。
  * 同时给 rule_base 很小的场景兜底（最低 50）。
  */
+/*
+ * 按目标 IP 的 to-rule 优先级：从 1 起，往上排到 rule_base - 1 为止。
+ *
+ * 不设人为条数上限（用户要求）：能用多少 priority 槽位就用多少。
+ * 槽位数量 = rule_base - 1（默认 rule_base=100 → 99 条）；
+ * 订阅/服务器特别多时可以调高 settings.rule_priority 来扩容
+ * （例如 1000 → 999 条槽位，线路规则相应从 1000 起）。
+ *
+ * 全部仍排在线路规则（rule_base 起）之前，所以「按目标选路」优先于「按 mark 兜底」。
+ */
 sw__route_policy_prio = function(rule_base, idx) {
-	let base = int(rule_base) - 40;
-	let p = ((base > 50) ? base : 50) + int(idx);
+	let p = 1 + int(idx);
 
-	return (p > 0) ? p : 50;
+	return (p > 0) ? p : 1;
 };
 
 /*
@@ -5639,6 +8078,42 @@ sw__route_drop_proxy_rules = function(list) {
 		sw__exec_quiet(sprintf("%s rule del fwmark %s/%s table %d priority %d",
 		                       pre, r["mark"], r["mask"], int(r["table"]), int(r["prio"])), 10);
 	}
+};
+
+/*
+ * 第一条「非主路由表」的线路：index 0 是本插件的主路由线路（默认路由走它），
+ * 其余线路才参与「代理出站固定走线路」的默认选择。
+ * fam 为 "v4"/"v6"，返回该族可用且 index 最小的非主路由线路名；找不到返回 null。
+ */
+sw__route_first_non_main = function(plan, fam) {
+	let best = null;
+	let best_idx = 1 << 30;
+
+	for (let k in plan) {
+		let e = plan[k];
+
+		if (type(e) != "object")
+			continue;
+
+		if (int(e["index"]) <= 0)
+			continue;
+
+		if (e["state"] != "online")
+			continue;
+
+		if (fam == "v4" && type(e["v4"]) != "object")
+			continue;
+
+		if (fam == "v6" && type(e["v6"]) != "object")
+			continue;
+
+		if (int(e["index"]) < best_idx) {
+			best_idx = int(e["index"]);
+			best = k;
+		}
+	}
+
+	return best;
 };
 
 sw_route_apply = function(m, status) {
@@ -5849,7 +8324,17 @@ sw_route_apply = function(m, status) {
 		let fam = pf["fam"];
 		let pline = pf["line"];
 
-		if (!enabled || length(pline) == 0)
+		if (!enabled)
+			continue;
+
+		/* none / main = 显式不干预（走主路由）；空 = 自动选第一条非主路由线路 */
+		if (pline == "none" || pline == "main")
+			continue;
+
+		if (length(pline) == 0)
+			pline = sw__route_first_non_main(plan, fam);
+
+		if (length(pline) == 0)
 			continue;
 
 		let pt = plan[pline];
@@ -5884,93 +8369,135 @@ sw_route_apply = function(m, status) {
 		                       sw__route_proxy_prio(rule_base, 0)));
 	}
 
-	/* ---- ③c 代理出站按目标 IP 跟随策略（settings.proxy_follow_policy） ---- */
+	/* ---- ③c 代理出站按目标 IP 跟随策略 ----
+	 *
+	 * 两类策略共用这段逻辑：
+	 *   - 用户策略：仅在 settings.proxy_follow_policy=1 时生成（保持原行为）；
+	 *   - 订阅出口策略（v3，openbox=true）：始终生成。代理内核的出站包带 reserved mark，
+	 *     nft 的 policy 规则对它们无效，只能靠 `ip rule to <服务器地址>` 让它们走所选线路。
+	 */
 	let policy_rules = [];
 
-	if (enabled && sw_bool(settings["proxy_follow_policy"])) {
-		let pols = (type(m["policies"]) == "array") ? m["policies"] : [];
-		let pidx = 0;
+	/*
+	 * 跨策略去重：同一个目标 IP 可能同时被「用户策略」和「订阅策略」覆盖，
+	 * 两份都生成 to-rule 时，priority 大的那条永远不会命中（被小的遮蔽），纯属浪费槽位。
+	 * 这里只保留先出现的（即优先级更高、按 model 顺序在前的那个策略）。
+	 */
+	let seen_dst = {};
 
-		for (let i = 0; i < length(pols); i++) {
+	if (enabled) {
+		let follow = sw_bool(settings["proxy_follow_policy"]);
+		let pols = [];
+
+		try { pols = sw_model_policy_targets(m); } catch (e) { pols = []; }
+
+		let pidx = 0;
+		let prio_base = sw__route_policy_prio(rule_base, 0);
+
+		/* 上限 = priority 窗口本身（1 .. rule_base-1），不再额外设 32/96 之类的人为上限 */
+		let max_rules = (rule_base > 1) ? (int(rule_base) - 1) : 0;
+
+		/* 自建解析缓存：域名策略按解析出的真实 IP 生成 to-rule */
+		let ddoc = null;
+
+		if (type(sw_dns_self_status) == "function") {
+			try { ddoc = sw_dns_self_status(); } catch (e) { ddoc = null; }
+		}
+
+		let dom_map = (type(ddoc) == "object" && type(ddoc["domains"]) == "object")
+		              ? ddoc["domains"] : {};
+
+		for (let i = 0; i < length(pols) && pidx < max_rules; i++) {
 			let p = pols[i];
 
-			if (type(p) != "object" || !sw_bool(p["enabled"]))
+			if (type(p) != "object")
 				continue;
 
-			/* 只处理指向具体线路的策略；balance/proxy/main/block 没有确定的表 */
+			let is_ob = (p["openbox"] == true);
+
+			if (!follow && !is_ob)
+				continue;
+
+			/* 只处理指向具体线路的策略；balance/main/proxy/block 没有确定的表 */
 			let tgt = (type(p["target"]) == "string") ? p["target"] : "";
 			let pt = plan[tgt];
 
 			if (type(pt) != "object" || pt["state"] != "online")
 				continue;
 
-			/* 有源条件时 `to` 规则无法表达（会误伤其它源），跳过并提示一次 */
-			let src_ip = (type(p["src_ip"]) == "array") ? p["src_ip"] : [];
-			let src_mac = (type(p["src_mac"]) == "array") ? p["src_mac"] : [];
+			/* 有源条件时 `to` 规则无法表达（会误伤其它源），跳过 */
+			let src4 = (type(p["src4"]) == "array") ? p["src4"] : [];
+			let src6 = (type(p["src6"]) == "array") ? p["src6"] : [];
+			let src_mac = (type(p["mac"]) == "array") ? p["mac"] : [];
 			let src_if = (type(p["src_iface"]) == "array") ? p["src_iface"] : [];
 
-			if (length(src_ip) > 0 || length(src_mac) > 0 || length(src_if) > 0) {
-				if (length(src_ip) + length(src_mac) + length(src_if) > 0)
-					sw_logx("policy", "debug", sprintf("策略 %s 含源条件，代理出站跟随跳过（ip rule to 无法表达源匹配）", p["name"]));
+			if (length(src4) + length(src6) + length(src_mac) + length(src_if) > 0) {
+				sw_logx("policy", "debug", sprintf("策略 %s 含源条件，代理出站跟随跳过（ip rule to 无法表达源匹配）",
+				                       p["name"]));
 				continue;
 			}
 
-			/*
-			 * 目标来源两种：
-			 *   ① dst_ip          —— 直接是 CIDR；
-			 *   ② dst_domain      —— 用自建解析缓存里的真实 IP（域名策略在 nft 层是集合匹配，
-			 *                        代理出站被 reserved mark 提前 return，够不到；这里退一步按 IP 选路）
-			 */
 			let targets = [];
+			let d4 = (type(p["dst4"]) == "array") ? p["dst4"] : [];
+			let d6 = (type(p["dst6"]) == "array") ? p["dst6"] : [];
+			let pfam = (type(p["family"]) == "string") ? p["family"] : "both";
+			let allow4 = (pfam != "ipv6");
+			let allow6 = (pfam != "ipv4");
 
-			let dsts = (type(p["dst_ip"]) == "array") ? p["dst_ip"] : [];
+			/*
+			 * 顺序很重要：**域名解析出的 IP 先入列**，字面 IP 后入列。
+			 * 字面 IP 往往是「优选 IP 池」（CF-All 有 132 个），实际同时只用一个；
+			 * 而域名解析出的是当前节点真正在用的地址。截断时若让池子先占满，
+			 * 就会把真正在用的地址挤掉。
+			 */
+			let lit4 = d4, lit6 = d6;
 
-			for (let k = 0; k < length(dsts); k++) {
-				let c = sw__parse_cidr(dsts[k]);
+			let doms = (type(p["domain"]) == "array") ? p["domain"] : [];
 
-				if (c == null) {
-					sw_logx("policy", "warn", sprintf("策略 %s 的 dst_ip '%s' 非法，代理出站跟随跳过", p["name"], dsts[k]));
+			for (let k = 0; k < length(doms); k++) {
+				let dom = sw__lc(sw__trim(doms[k]));
+
+				if (length(dom) == 0)
+					continue;
+
+				let e = dom_map[dom];
+
+				if (type(e) != "object") {
+					sw_logx("policy", "debug", sprintf("策略 %s 的域名 %s 还没解析过，代理出站跟随本次跳过",
+					                       p["name"], dom));
 					continue;
 				}
 
-				sw__push(targets, { fam: (c["family"] == "v6") ? "v6" : "v4", dst: c["text"] });
-			}
+				/*
+				 * 只要**有地址**就生成 to-rule，不要看 ok。
+				 * 真机踩到：ok=false 有两种含义 ——「本轮预算用完」和「沿用上次结果」，
+				 * 这两种情况下 v4/v6 里都是可用的真实地址。原来要求 ok==true，
+				 * 导致 80+ 域名的订阅场景里 to-rule 一条都生不出来（ip rule 计数恒为 0）。
+				 */
+				let v4 = (allow4 && type(e["v4"]) == "array") ? e["v4"] : [];
+				let v6 = (allow6 && type(e["v6"]) == "array") ? e["v6"] : [];
 
-			let doms = (type(p["dst_domain"]) == "array") ? p["dst_domain"] : [];
-
-			if (length(doms) > 0) {
-				let ddoc = null;
-
-				if (type(sw_dns_self_status) == "function") {
-					try { ddoc = sw_dns_self_status(); } catch (e) { ddoc = null; }
+				if ((length(v4) + length(v6)) == 0) {
+					sw_logx("policy", "debug", sprintf("策略 %s 的域名 %s 还没有有效地址，本次跳过",
+					                       p["name"], dom));
+					continue;
 				}
 
-				let dom_map = (type(ddoc) == "object" && type(ddoc["domains"]) == "object")
-				              ? ddoc["domains"] : {};
+				for (let m = 0; m < length(v4); m++)
+					sw__push(targets, { fam: "v4", dst: v4[m] + "/32" });
 
-				for (let k = 0; k < length(doms); k++) {
-					let dom = sw__lc(sw__trim(doms[k]));
-
-					if (length(dom) == 0)
-						continue;
-
-					let e = dom_map[dom];
-
-					if (type(e) != "object" || e["ok"] != true) {
-						sw_logx("policy", "debug", sprintf("策略 %s 的域名 %s 还没解析出地址，代理出站跟随本次跳过", p["name"], dom));
-						continue;
-					}
-
-					let v4 = (type(e["v4"]) == "array") ? e["v4"] : [];
-					let v6 = (type(e["v6"]) == "array") ? e["v6"] : [];
-
-					for (let m = 0; m < length(v4); m++)
-						sw__push(targets, { fam: "v4", dst: v4[m] + "/32" });
-
-					for (let m = 0; m < length(v6); m++)
-						sw__push(targets, { fam: "v6", dst: v6[m] + "/128" });
-				}
+				for (let m = 0; m < length(v6); m++)
+					sw__push(targets, { fam: "v6", dst: v6[m] + "/128" });
 			}
+
+			/* 字面 IP 排在域名解析结果之后（详见上面的注释） */
+			if (allow4)
+				for (let k = 0; k < length(lit4); k++)
+					sw__push(targets, { fam: "v4", dst: lit4[k] });
+
+			if (allow6)
+				for (let k = 0; k < length(lit6); k++)
+					sw__push(targets, { fam: "v6", dst: lit6[k] });
 
 			/* 去重：多个域名常解析到同一 IP（同一台服务器/CDN），重复的 to-rule 没有意义 */
 			let uniq = {};
@@ -5988,17 +8515,33 @@ sw_route_apply = function(m, status) {
 
 			targets = tdedup;
 
-			/* ip rule 是线性匹配，条目太多会拖慢路由查找：每条策略最多 16 条、全局最多 32 条 */
-			if (length(targets) > 16) {
-				sw_logx("policy", "notice", sprintf("策略 %s 的代理出站跟随目标过多（%d 条），只取前 16 条", p["name"], length(targets)));
-				targets = sw__route_head(targets, 16);
+			/* 剩余多少槽位就吃多少；只有真的耗尽窗口才截断（并明确记日志） */
+			let left_rules = max_rules - pidx;
+			let per_cap = (left_rules > 0) ? left_rules : 0;
+
+			if (per_cap < 1) {
+				sw_logx("policy", "warn", sprintf("ip rule 优先级窗口已用尽（%d 条，rule_priority=%d），策略 %s 的其余目标本次无法生成；"
+				                                  + "如需更多请调高 settings.rule_priority",
+				                       pidx, rule_base, p["name"]));
+				break;
 			}
 
-			for (let k = 0; k < length(targets) && pidx < 32; k++) {
+			if (length(targets) > per_cap) {
+				sw_logx("policy", "notice", sprintf("策略 %s 的代理出站跟随目标过多（%d 条），本次取前 %d 条",
+				                       p["name"], length(targets), per_cap));
+				targets = sw__route_head(targets, per_cap);
+			}
+
+			for (let k = 0; k < length(targets) && pidx < max_rules; k++) {
 				let tg = targets[k];
 				let fam = tg["fam"];
 
 				if (type(pt[fam]) != "object")
+					continue;
+
+				let dkey = fam + "|" + tg["dst"];
+
+				if (seen_dst[dkey] == true)
 					continue;
 
 				let prio = sw__route_policy_prio(rule_base, pidx);
@@ -6007,7 +8550,9 @@ sw_route_apply = function(m, status) {
 				                   pre, tg["dst"], int(pt["table"]), prio);
 
 				if (sw__exec_rule(spec, res["errors"],
-				                  sprintf("策略 %s 目标 %s → 线路 %s（代理出站跟随）", p["name"], tg["dst"], tgt))) {
+				                  sprintf("策略 %s 目标 %s → 线路 %s（代理出站跟随）",
+				                          p["name"], tg["dst"], tgt))) {
+					seen_dst[dkey] = true;
 					sw__push(policy_rules, { fam: fam, dst: tg["dst"], table: int(pt["table"]), prio: prio });
 					pidx = pidx + 1;
 				}
@@ -6017,6 +8562,8 @@ sw_route_apply = function(m, status) {
 		if (length(policy_rules) > 0)
 			sw_logx("policy", "notice", sprintf("代理出站跟随策略：已生成 %d 条按目标 IP 选路规则（priority %d 起）",
 			                       length(policy_rules), sw__route_policy_prio(rule_base, 0)));
+		else if (max_rules == 0)
+			sw_logx("policy", "warn", "ip rule 优先级基数过小，没有空间生成代理出站跟随规则（跳过）");
 	}
 
 	/* ---- ④ 落盘 ---- */
@@ -6676,7 +9223,7 @@ sw__nft_build_ctx = function(m, status, opts) {
 		proxy_mark: pm,
 		ipv6: ipv6,
 		router: router,
-		mode: router ? ((type(bal["mode"]) == "string") ? bal["mode"] : "weighted") : "failover",
+		mode: router ? ((type(bal["mode"]) == "string") ? bal["mode"] : "hash") : "failover",
 		balance_enabled: sw_bool(bal["enabled"]),
 		default_balance: (settings["default_target"] == "balance"),
 		respect_foreign_mark: sw_bool(settings["respect_foreign_mark"]),
@@ -6743,9 +9290,16 @@ sw__nft_sets = function(ctx) {
 
 	for (let i = 0; i < length(pols); i++) {
 		let p = pols[i];
-		let dom = p["domain"];
+		let dom = (type(p["domain"]) == "array") ? p["domain"] : [];
+		let agg = sw_bool(p["agg_only"]);
+		let lit4 = (type(p["dst4"]) == "array") ? p["dst4"] : [];
+		let lit6 = (type(p["dst6"]) == "array") ? p["dst6"] : [];
 
-		if (type(dom) != "array" || length(dom) == 0)
+		/*
+		 * 订阅策略（agg_only）的字面 IP 也并入聚合集合（规则不再内联 dst），
+		 * 所以即使没有域名，只要存在字面 IP 也必须建集合，否则规则会引用不存在的集合。
+		 */
+		if (length(dom) == 0 && !(agg && (length(lit4) + length(lit6)) > 0))
 			continue;
 
 		/* 注意：target=main / proxy 的策略同样会引用域名集合（规则体只是 return），
@@ -6756,6 +9310,12 @@ sw__nft_sets = function(ctx) {
 		/* 聚合集合（兼容旧逻辑 / dnsmasq nftset 通道） */
 		sw__push(out, { name: base + "_v4", type: "ipv4_addr" });
 		sw__push(out, { name: base + "_v6", type: "ipv6_addr" });
+
+		/* 订阅策略（agg_only）：所有订阅域名共用一个聚合集合。
+		 * 500 个节点若逐域名建集合/规则会产生上千个 set + rule，低端路由器扛不住；
+		 * 订阅出口只需要「这些服务器地址走哪条线」，聚合完全够用。 */
+		if (sw_bool(p["agg_only"]))
+			continue;
 
 		/* 每个域名独立集合（供逐域名计数器） */
 		for (let di = 0; di < length(dom); di++) {
@@ -6832,31 +9392,57 @@ sw__nft_weight_lines = function(ctx, list, flavor) {
 		return out;
 	}
 
-	let plan = sw__nft_weight_plan(list);
+	/*
+	 * 按地址族拆分：IPv4 流量只能调度到 IPv4 线路，IPv6 只能调度到 IPv6 线路。
+	 *
+	 * 真机踩到：以前 weighted 用「所有线路」的 map（numgen mod N），IPv4 流量
+	 * 有 50% 概率被打上 IPv6 线路的 mark，而 IPv4 的 ip rule 里没有那个 fwmark
+	 * 映射 → 落主表（等于没均衡）。hash 模式虽然加了 meta nfproto 前缀，但 map
+	 * 仍含全部线路，同样会打错。所以两族必须各自拆线路、各自算 plan/map。
+	 */
+	let v4l = [];
+	let v6l = [];
 
-	/* 只有一条份额（单线路，或权重和约简后为 1）：直接赋 mark，
-	 * 避免生成某些 nft 版本会拒绝的 `numgen random mod 1` / `jhash ... mod 1` */
-	if (int(plan["mod"]) <= 1) {
-		sw__push(out["any"], "meta mark set " + sw_hexstr(int(list[0]["mark"]))
-		                     + " ct mark set meta mark return");
-		return out;
+	for (let i = 0; i < length(list); i++) {
+		let f = list[i];
+
+		if (type(f) != "object")
+			continue;
+
+		if (f["family"] == "ipv6")
+			sw__push(v6l, f);
+		else
+			sw__push(v4l, f);
 	}
 
-	let mapstr = sw__nft_map_literal(list, plan);
+	let emit = function(dst, nfproto, sub) {
+		if (length(sub) == 0)
+			return;
 
-	if (flavor == "hash") {
-		sw__push(out["v4"], sprintf("meta nfproto ipv4 meta mark set %s map %s ct mark set meta mark return",
-		                            sw__nft_hash_expr("v4", plan["mod"]), mapstr));
+		let p = sw__nft_weight_plan(sub);
+		let m = sw__nft_map_literal(sub, p);
 
-		if (ctx["ipv6"]) {
-			sw__push(out["v6"], sprintf("meta nfproto ipv6 meta mark set %s map %s ct mark set meta mark return",
-			                            sw__nft_hash_expr("v6", plan["mod"]), mapstr));
+		/* 单线路/权重约简为 1：直接赋 mark，避免 numgen/jhash mod 1 被 nft 拒绝 */
+		if (int(p["mod"]) <= 1) {
+			sw__push(dst, sprintf("meta nfproto %s meta mark set %s ct mark set meta mark return",
+			                      nfproto, sw_hexstr(int(sub[0]["mark"]))));
+			return;
 		}
-	}
-	else {
-		sw__push(out["any"], sprintf("meta mark set numgen random mod %d map %s ct mark set meta mark return",
-		                             plan["mod"], mapstr));
-	}
+
+		if (flavor == "hash") {
+			sw__push(dst, sprintf("meta nfproto %s meta mark set %s map %s ct mark set meta mark return",
+			                      nfproto, sw__nft_hash_expr((nfproto == "ipv6") ? "v6" : "v4", int(p["mod"])), m));
+		}
+		else {
+			sw__push(dst, sprintf("meta nfproto %s meta mark set numgen random mod %d map %s ct mark set meta mark return",
+			                      nfproto, int(p["mod"]), m));
+		}
+	};
+
+	emit(out["v4"], "ipv4", v4l);
+
+	if (ctx["ipv6"])
+		emit(out["v6"], "ipv6", v6l);
 
 	return out;
 };
@@ -7107,8 +9693,13 @@ sw__nft_target_stmts = function(ctx, p, fam, markstr) {
 
 	/* balance */
 	if (ctx["router"]) {
+		/*
+		 * jump 是终结语句：后面**不能**再跟 return。
+		 * 真机踩到：nft 报 "Statement after terminal statement has no effect"，
+		 * 整个 ruleset 应用失败 —— 结果是这条 balance 策略的集合与规则全都没建起来，
+		 * 而且其它策略看起来也一起失效（因为事务整体失败并回滚）。
+		 */
 		sw__push(stmts, "jump sched");
-		sw__push(stmts, "return");
 		return stmts;
 	}
 
@@ -7251,6 +9842,23 @@ sw__nft_policy_lines = function(ctx, p, chain) {
 		}
 	}
 
+	/*
+	 * 安全门禁：没有任何匹配条件的策略会退化成「全匹配」（例如只剩 meta nfproto ipv4），
+	 * 等于把整片流量导到某条线，极易造成断网。
+	 *
+	 * 真机踩到：uci 里把域名写进了 `domain` 而不是 `dst_domain`，模型读不到，
+	 * 策略就变成零条件，nft 里真的下发了一条「所有 IPv4 → 某线路」的规则。
+	 */
+	let n_cond = length(src4) + length(src6) + length(dst4) + length(dst6)
+	             + length(domains) + length(macs) + length(srcif) + length(protos);
+
+	if (n_cond == 0 && length(geoq) == 0 && sport == null && dport == null) {
+		sw__nft_warn_once("nocond|" + p["name"],
+		                  sprintf("策略 %s 没有任何匹配条件（src/dst/域名/端口/GEO 全为空），已跳过以免匹配全部流量",
+		                          p["name"]));
+		return out;
+	}
+
 	let fams = [];
 
 	if (v4_ok)
@@ -7258,6 +9866,46 @@ sw__nft_policy_lines = function(ctx, p, chain) {
 
 	if (v6_ok && sw_bool(settings["ipv6"]))
 		sw__push(fams, "v6");
+
+	/*
+	 * 目标线路可能只支持单栈（PPPoE 双栈里 wan=移动V4、wan16=联通V6 很常见）。
+	 *
+	 * 真机踩到：family=both 的策略 target=wan1（纯 IPv4 线路）会生成 v6 规则并打上
+	 * wan1 的 mark —— 而 wan1 没有 v6 路由表，`ip -6 rule` 里也没有对应的 fwmark 映射，
+	 * 那个 mark 只会让流量落到「非代理 mark → openbox-tun」的规则上：
+	 * 策略对 v6 完全失效，看起来却像「已经按策略走了」。
+	 *
+	 * 正确做法：剔除目标线路不支持的地址族，并明确告诉用户该族的策略未生效。
+	 */
+	let tifc = (type(p["iface"]) == "object") ? p["iface"] : null;
+
+	if (kind == "iface" && tifc != null) {
+		let ifam = (type(tifc["family"]) == "string") ? tifc["family"] : "both";
+		let keep = [];
+
+		for (let fi = 0; fi < length(fams); fi++) {
+			let f = fams[fi];
+
+			if (f == "v6" && ifam == "ipv4") {
+				sw__nft_warn_once("famskip|" + p["name"] + "|v6",
+				                  sprintf("策略 %s 的目标线路 %s 只支持 IPv4，IPv6 部分的规则已跳过（该策略对 IPv6 不生效；"
+				                          + "如需按策略走 IPv6，请把地址族改成 IPv4 或另建一条指向 IPv6 线路的策略）",
+				                          p["name"], tifc["name"]));
+				continue;
+			}
+
+			if (f == "v4" && ifam == "ipv6") {
+				sw__nft_warn_once("famskip|" + p["name"] + "|v4",
+				                  sprintf("策略 %s 的目标线路 %s 只支持 IPv6，IPv4 部分的规则已跳过",
+				                          p["name"], tifc["name"]));
+				continue;
+			}
+
+			sw__push(keep, f);
+		}
+
+		fams = keep;
+	}
 
 	if (length(fams) == 0)
 		return out;
@@ -7284,7 +9932,6 @@ sw__nft_policy_lines = function(ctx, p, chain) {
 		let f = fams[fi];
 		let srcF = (f == "v4") ? src4 : src6;
 		let dstF = (f == "v4") ? dst4 : dst6;
-
 		/* match_geo：集合必须已声明；not_cn 是“取反”条件，元素缺失会导致全量命中，
 		 * 因此要求对应族的元素文件已就绪，否则跳过该族（宁可漏判，不可误判）。 */
 		let geocond = null;
@@ -7319,11 +9966,20 @@ sw__nft_policy_lines = function(ctx, p, chain) {
 		/* dst_ip 与 dst_domain 之间是“或”关系：必须拆成多条规则，不能堆在一起变成“与” */
 		let dvars = [];
 
-		if (length(dstF) > 0)
-			sw__push(dvars, "ip");
-
-		if (length(domains) > 0)
+		if (sw_bool(p["agg_only"])) {
+			/*
+			 * 订阅策略：字面 IP 已并入聚合集合（见 sw__nft_sets 的注释），
+			 * 规则只引用集合。这样 132 个字面 IP 不再拼成一条 2000+ 字符的规则。
+			 */
 			sw__push(dvars, "domain");
+		}
+		else {
+			if (length(dstF) > 0)
+				sw__push(dvars, "ip");
+
+			if (length(domains) > 0)
+				sw__push(dvars, "domain");
+		}
 
 		if (length(dvars) == 0)
 			sw__push(dvars, null);
@@ -7355,6 +10011,53 @@ sw__nft_policy_lines = function(ctx, p, chain) {
 					sw__push(conds, ((f == "v4") ? "ip daddr " : "ip6 daddr ") + sw__nft_addrset(dstF));
 
 				if (dv == "domain") {
+					/* 订阅策略：一个订阅的域名共用一个聚合集合，只出一条规则 */
+					if (sw_bool(p["agg_only"])) {
+						let dconds = [];
+
+						for (let ci = 0; ci < length(conds); ci++)
+							sw__push(dconds, conds[ci]);
+
+						sw__push(dconds, sprintf("%s daddr @%s_%s",
+						                        (f == "v4") ? "ip" : "ip6",
+						                        sw__nft_setbase(p["name"]), f));
+
+						if (geocond != null)
+							sw__push(dconds, geocond);
+
+						if (length(macs) > 0)
+							sw__push(dconds, "ether saddr " + sw__nft_addrset(macs));
+
+						if (pr == "tcp" || pr == "udp") {
+							if (sport != null)
+								sw__push(dconds, pr + " sport " + sport);
+							if (dport != null)
+								sw__push(dconds, pr + " dport " + dport);
+							if (sport == null && dport == null)
+								sw__push(dconds, "meta l4proto " + pr);
+						}
+						else if (pr == "icmp") {
+							sw__push(dconds, "meta l4proto 1");
+						}
+						else if (pr == "icmpv6") {
+							sw__push(dconds, "meta l4proto 58");
+						}
+
+						let astmts = [];
+
+						if (sw_bool(p["counter"]))
+							sw__push(astmts, "counter");
+
+						let aact = sw__nft_target_stmts(ctx, p, f, markstr);
+
+						for (let k = 0; k < length(aact); k++)
+							sw__push(astmts, aact[k]);
+
+						sw__push(astmts, "comment " + sw__nft_comment(p["name"] + ":domains"));
+						sw__push(out, sw__join(dconds, " ") + " " + sw__join(astmts, " "));
+						continue;
+					}
+
 					/* 每个域名独立一条规则（各自带计数器），日志可逐域名输出 */
 					for (let dmi = 0; dmi < length(domains); dmi++) {
 						let dconds = [];
@@ -7632,6 +10335,105 @@ sw__nft_dns_guard_mark = function(ctx, d) {
 		        line, ("" + list[0]["name"])), "dns");
 
 	return int(list[0]["mark"]);
+};
+
+/*
+ * 运行时把 dns_guard 的线路 mark 切到指定线路。
+ *
+ * 为什么需要：
+ *   CDN（尤其是 Cloudflare 优选）会按「查询来源的出口线路」返回最近/最快的 IP。
+ *   所以解析某个订阅的服务器域名时，DNS 查询必须从**该订阅自己的出口线路**发出，
+ *   否则拿到的是别的线路的最优 IP，实际连过去绕远。
+ *
+ * 为什么只能「整条规则换 mark」而不做精细分流：
+ *   DNS 查询包的目的地址是 DNS 服务器，域名在载荷里，nft 看不到 ——
+ *   无法按「查的是哪个域名」分流。所以只能按时间窗口：先把 mark 切成线路 A，
+ *   并发解析 A 组域名；再切成 B，解析 B 组。组内并发是安全的（mark 相同）。
+ *
+ * 实现要点：
+ *   * 用 `nft insert rule` 插到链首 —— `add rule` 会追加到链尾，
+ *     那样查询会先被 reserved_marks / fakeip 等前置规则吃掉，guard 失效。
+ *   * 先删掉现有 sw_dns_guard（按 handle），再插入新的，保证幂等、不重复堆叠。
+ *
+ * 返回 { ok, mark, rules }
+ */
+sw__nft_dns_guard_switch = function(conf, mark) {
+	let out = { ok: false, mark: null, rules: 0, error: null };
+
+	let d = (type(conf) == "object") ? conf : null;
+
+	if (d == null || type(d["servers"]) != "array")
+		return out;
+
+	let v4 = [], v6 = [];
+
+	for (let i = 0; i < length(d["servers"]); i++) {
+		let a = d["servers"][i];
+		let n = null;
+
+		try { n = sw__norm_v4(a); } catch (e) { n = null; }
+
+		if (n != null) {
+			sw__push(v4, n);
+			continue;
+		}
+
+		try { n = sw__norm_v6(a); } catch (e) { n = null; }
+
+		if (n != null)
+			sw__push(v6, n);
+	}
+
+	if (length(v4) == 0 && length(v6) == 0)
+		return out;
+
+	let mk = int(mark);
+	let markstr = sw_hexstr(mk);
+
+	/* ① 删掉现有 guard（v4/v6 各一条，按 handle 精确删除） */
+	let r = sw_run("nft -a list chain inet smartwan out 2>/dev/null"
+	               + " | grep 'sw_dns_guard' | grep -o 'handle [0-9]*' | awk '{print $2}'", 10);
+
+	if (type(r) == "object" && type(r["out"]) == "string" && length(sw__trim(r["out"])) > 0) {
+		let hs = split(sw__trim(r["out"]), "\n");
+
+		for (let i = 0; i < length(hs); i++) {
+			let h = sw__trim(hs[i]);
+
+			if (length(h) == 0)
+				continue;
+
+			sw_run("nft delete rule inet smartwan out handle " + h, 10);
+		}
+	}
+
+	/* ② 插到链首 */
+	let head = "meta mark 0x0 meta l4proto { tcp, udp } th dport 53 ";
+	let nadded = 0;
+
+	if (length(v4) > 0) {
+		let rr = sw_run("nft insert rule inet smartwan out ip daddr { " + sw__join(v4, ", ") + " } "
+		                + head + "meta mark set " + markstr + " return comment \"sw_dns_guard\"", 10);
+
+		if (type(rr) == "object" && rr["code"] == 0)
+			nadded++;
+		else
+			out["error"] = sw__trim((type(rr) == "object" && type(rr["out"]) == "string") ? rr["out"] : "nft insert 失败");
+	}
+
+	if (length(v6) > 0) {
+		let rr = sw_run("nft insert rule inet smartwan out ip6 daddr { " + sw__join(v6, ", ") + " } "
+		                + head + "meta mark set " + markstr + " return comment \"sw_dns_guard\"", 10);
+
+		if (type(rr) == "object" && rr["code"] == 0)
+			nadded++;
+	}
+
+	out["ok"] = (nadded > 0);
+	out["mark"] = mk;
+	out["rules"] = nadded;
+
+	return out;
 };
 
 sw__nft_protect_lines = function(ctx) {
@@ -8986,8 +11788,10 @@ sw_dns_nftset_supported = function() {
 // 返回 [{ sec, base, domains:[...] }]，按策略顺序；同一策略内域名去重排序
 sdf_desired = function(m) {
 	let out = [];
-	let policies = (m != null && type(m.policies) == 'array') ? m.policies : [];
+	let policies = [];
 	let seen = {};
+
+	try { policies = sw_model_policy_targets(m); } catch (e) { policies = []; }
 
 	/*
 	 * mode=self/own 时本插件自己解析域名并填集合（见文件末尾「自建域名解析」），
@@ -9000,9 +11804,8 @@ sdf_desired = function(m) {
 	for (let i = 0; i < length(policies); i++) {
 		let p = policies[i];
 		if (type(p) != 'object') continue;
-		if (!sw_bool(p.enabled)) continue;
 
-		let raw = p.dst_domain;
+		let raw = p.domain;
 		if (type(raw) == 'string') raw = [ raw ];
 		if (type(raw) != 'array' || length(raw) == 0) continue;
 
@@ -9274,7 +12077,8 @@ let SDS = {
 	bad: { },        // 上游 DNS 连续失败次数：失败多的这轮排后面，免得每轮先等死上游超时
 	bad_at: { },     // 上游最近一次失败的时间（epoch），用于退避
 	line_ok: null,   // 上次解析成功的线路名（下次优先用这条）
-	line_bad: { }    // 线路连续失败次数：{ 线路名: count }
+	line_bad: { },   // 线路连续失败次数：{ 线路名: count }
+	round_cache: null // 单轮解析缓存：同一域名被多个策略引用时只查一次 DNS
 };
 
 const SDS_CACHE_PATH = "/var/run/smartwan/dns.json";
@@ -9288,8 +12092,42 @@ const SDS_NSLOOKUP = "nslookup";
  * 真机踩过：上游不可达时 nslookup 会一直等到超时，6 个域名 x 2 种记录 x 10 秒 ≈ 2 分钟，
  * 守护进程是单线程 uloop，这段时间里 ubus（含 LuCI 页面）全部无响应。
  * 所以单次查询压到 3 秒，整轮超预算就停下、其余域名沿用上次结果。 */
+/*
+ * 解析轮转游标：域名数量（订阅 + 用户策略）可能远超单轮预算能覆盖的数量。
+ *
+ * 真机验证：5 个订阅 + 用户策略共 81 个域名，单轮 8 秒预算大约只够解析 8~10 个；
+ * 固定「每轮从头遍历」会让第 10 个之后的域名**永远**拿到「预算已用完」，
+ * 订阅策略的 ip rule 也就永远补不全。
+ * 这里记录本轮断点，下一轮从断点继续，绕回开头 —— 几轮就能把整圈走完。
+ */
+let SDS_CURSOR = 0;
+
+/* 批量并发解析（见 /usr/sbin/smartwan-dnsbatch） */
+const SDS_BATCH_BIN = "/usr/sbin/smartwan-dnsbatch";
+const SDS_BATCH_CONC = 16;      /* 并发进程数：低端路由器上 16 已经足够 */
+const SDS_BATCH_TIMEOUT = 30;   /* 一次批量的整体超时（不是单域名） */
+const SDS_BATCH_IN = "/tmp/sw_dns_batch.in";
+
+/*
+ * 批量并发解析之外的「逐个重试」额度（域名数）。
+ *
+ * 为什么必须有额度：逐个重试是「多上游 × A/AAAA × 换线路」，单个域名最坏能拖十几秒。
+ * 批量失败几十个域名时若全部逐个重试，单轮会阻塞主循环几十秒 ——
+ * 真机实测这期间 ubus（含 LuCI 页面）全部超时，守护进程看起来像挂了。
+ * 批次已经用主上游查过一遍，这里只给少数「值得再试」的名额。
+ */
+const SDS_RETRY_BUDGET = 5;
+
+/* 单次查询超时（秒）：上游不可达时 nslookup 会一直等到超时，必须硬限 */
 const SDS_QUERY_TIMEOUT = 2;
-const SDS_ROUND_BUDGET = 8;
+
+/*
+ * 单轮预算：用户要求不设预算 —— 一轮就把所有域名解析完。
+ * 靠的是「批量并发」本身足够快（真机 77 个域名约 6 秒），
+ * 以及 d_dns_tick 里的「正在解析」重叠保护（见 daemon.uc）。
+ * 这里保留一个极大的安全值，仅用于防止异常情况（上游全黑洞时）永久卡住。
+ */
+const SDS_ROUND_BUDGET = 600;
 
 /* 上游连续失败 SDS_BAD_LIMIT 次后进入退避：SDS_BAD_COOLDOWN 秒内不再尝试。
  * 否则上游全死时每轮都要把「域名 × 记录 × 超时」等一遍，守护进程会长时间不响应 ubus。 */
@@ -9610,9 +12448,411 @@ sds_nslookup = function(domain, server, want6) {
 	return out;
 };
 
+/* ------------------------------------------------------------------ 按策略出口分组 */
+
+/* 读当前 dns_guard 实际用的线路 mark（切换前记下来，解析完要恢复） */
+sds_dns_guard_current_mark = function() {
+	let r = null;
+
+	try {
+		r = sw_run("nft list chain inet smartwan out 2>/dev/null"
+		           + " | grep 'sw_dns_guard' | grep -o 'mark set 0x[0-9a-fA-F]*' | head -1", 10);
+	}
+	catch (e) { r = null; }
+
+	if (type(r) != "object" || type(r["out"]) != "string")
+		return null;
+
+	let t = sw__trim(r["out"]);
+
+	if (length(t) == 0)
+		return null;
+
+	let pos = index(t, "0x");
+
+	if (pos < 0)
+		return null;
+
+	let h = substr(t, pos);
+
+	try { return int(hex(h)); } catch (e) { return null; }
+};
+
+/*
+ * 策略 target → 线路 mark。
+ *
+ * 线路表在 m.byName（不是 m.ifaces，真机踩过：用 m.ifaces[tgt] 永远取不到，
+ * 结果所有分组都退化成「默认出口」，等于按出口解析完全没生效）。
+ *
+ * balance / main / proxy / block / 未命中 → null（表示沿用默认 dns_guard）。
+ */
+sds_mark_for_target = function(m, tgt) {
+	if (type(tgt) != "string" || length(tgt) == 0)
+		return null;
+
+	if (type(m) != "object" || type(m["byName"]) != "object")
+		return null;
+
+	let rt = null;
+
+	try { rt = sw__model_resolve_target(m["byName"], tgt); } catch (e) { rt = null; }
+
+	if (type(rt) != "object" || rt["kind"] != "iface")
+		return null;
+
+	let ifc = rt["iface"];
+
+	if (type(ifc) != "object" || ifc["enabled"] == false)
+		return null;
+
+	let mk = ifc["mark"];
+
+	if (type(mk) != "int" && type(mk) != "double")
+		return null;
+
+	return int(mk);
+};
+
+/* 兜底：settings.dns.line 对应的 mark（读不到现网 guard 时用它恢复） */
+sds_dns_guard_default_mark = function(m, conf) {
+	let line = (type(conf) == "object" && type(conf["line"]) == "string") ? conf["line"] : "auto";
+
+	if (line == "none")
+		return null;
+
+	let mk = sds_mark_for_target(m, line);
+
+	if (mk != null)
+		return mk;
+
+	/* auto：模型里的第一条启用线路 */
+	if (type(m) != "object" || type(m["ifaces"]) != "object")
+		return null;
+
+	let best = null;
+
+	for (let nm in m["ifaces"]) {
+		let ifc = m["ifaces"][nm];
+
+		if (type(ifc) != "object" || ifc["enabled"] == false)
+			continue;
+
+		let t = ifc["mark"];
+
+		if (type(t) != "int" && type(t) != "double")
+			continue;
+
+		if (best == null || int(ifc["index"]) < int(m["ifaces"][best]["index"]))
+			best = nm;
+	}
+
+	if (best == null)
+		return null;
+
+	return int(m["ifaces"][best]["mark"]);
+};
+
+/*
+ * 按「策略出口线路」把域名分组。
+ *
+ * 返回 { v4: { "<mark>": [域名…] }, v6: { "<mark>": [域名…] } }
+ *   mark 为 "0" 表示该策略没有指定线路（balance/main/未命中）→ 走默认 guard。
+ *
+ * 为什么要分 v4/v6 两套：一个订阅的两条策略出口可能不同（line4=wan、line6=wan16），
+ * 而 A 与 AAAA 是两次独立查询，必须各自走对应线路的出口。
+ */
+sds_group_by_egress = function(m) {
+	let g4 = {}, g6 = {};
+	let seen4 = {}, seen6 = {};
+
+	let pols = [];
+
+	try { pols = sw_model_policy_targets(m); } catch (e) { pols = []; }
+
+	/*
+	 * 优先级（用户明确）：策略路由规则 ＞ 订阅策略指定出口 ＞ proxy_line。
+	 *
+	 * sw_model_policy_targets 本来就按「用户策略在前、订阅策略在后」返回，
+	 * 所以这里按自然顺序占位即可：同一域名若既属于某条用户策略、又是某订阅的
+	 * 服务器域名，就按**用户策略的出口**解析 —— 与分流优先级保持一致。
+	 */
+	for (let i = 0; i < length(pols); i++) {
+		let p = pols[i];
+
+		if (type(p) != "object")
+			continue;
+
+		let doms = (type(p["domain"]) == "array") ? p["domain"] : [];
+
+		if (length(doms) == 0)
+			continue;
+
+		let fam = (type(p["family"]) == "string") ? p["family"] : "both";
+		let mk = sds_mark_for_target(m, p["target"]);
+		let key = (mk == null) ? "0" : ("" + mk);
+
+		if (fam != "ipv6") {
+			if (type(g4[key]) != "array")
+				g4[key] = [];
+
+			for (let k = 0; k < length(doms); k++) {
+				let d = trim(lc("" + doms[k]));
+
+				if (length(d) == 0 || seen4[d] == true)
+					continue;
+
+				seen4[d] = true;
+				sw__push(g4[key], d);
+			}
+		}
+
+		if (fam != "ipv4") {
+			if (type(g6[key]) != "array")
+				g6[key] = [];
+
+			for (let k = 0; k < length(doms); k++) {
+				let d = trim(lc("" + doms[k]));
+
+				if (length(d) == 0 || seen6[d] == true)
+					continue;
+
+				seen6[d] = true;
+				sw__push(g6[key], d);
+			}
+		}
+	}
+
+	return { v4: g4, v6: g6 };
+};
+
+/* ------------------------------------------------------------------ 批量并发解析 */
+/*
+ * 一次调用 smartwan-dnsbatch，把整批域名并发查完，返回 { domain: {v4,v6,server,at,ok} }。
+ *
+ * 这是订阅场景的性能关键路径：5 个 Open-Box 订阅 + 用户策略共 80+ 个唯一域名，
+ * 逐域名串行解析在单轮 8 秒预算里只能覆盖 8~10 个。批量并发后一轮就能覆盖全部，
+ * 只有「批量也没拿到」的少数域名才落到下面的逐个重试（多上游 + 换线路）。
+ */
+sds_batch_resolve = function(domains, conf, m) {
+	let out = {};
+
+	if (type(domains) != "array" || length(domains) == 0)
+		return out;
+
+	/* 只用第一个不在退避中的上游：批量阶段不做多上游重试，失败留给逐个重试 */
+	let servers = sds_servers_ordered(conf);
+	let srv = null;
+
+	for (let i = 0; i < length(servers); i++) {
+		if (sds_cooling(servers[i]) != true) {
+			srv = servers[i];
+			break;
+		}
+	}
+
+	if (srv == null)
+		return out;
+
+	/* 去重后的待解析域名 */
+	let uniq = [];
+	let seen = {};
+
+	for (let i = 0; i < length(domains); i++) {
+		let d = trim("" + domains[i]);
+
+		if (length(d) == 0 || seen[d] == true)
+			continue;
+
+		seen[d] = true;
+		sw__push(uniq, d);
+	}
+
+	if (length(uniq) == 0)
+		return out;
+
+	/*
+	 * 按策略出口分组：CDN 会按「查询来源的出口线路」返回最近 IP，
+	 * 所以某个订阅的服务器域名必须从该订阅自己的出口线路查询。
+	 */
+	let g = sds_group_by_egress(m);
+	let jobs = [];
+	let covered = {};
+
+	for (let k4 in g["v4"]) {
+		let mk = (k4 == "0") ? null : int(k4);
+
+		sw__push(jobs, { type: "a", mark: mk, names: g["v4"][k4] });
+
+		for (let i = 0; i < length(g["v4"][k4]); i++)
+			covered[g["v4"][k4][i]] = true;
+	}
+
+	for (let k6 in g["v6"]) {
+		let mk = (k6 == "0") ? null : int(k6);
+
+		sw__push(jobs, { type: "aaaa", mark: mk, names: g["v6"][k6] });
+
+		for (let i = 0; i < length(g["v6"][k6]); i++)
+			covered[g["v6"][k6][i]] = true;
+	}
+
+	/* 不属于任何策略的域名（线路探测目标等）走默认 guard，一次查完 A+AAAA */
+	let rest = [];
+
+	for (let i = 0; i < length(uniq); i++) {
+		if (covered[uniq[i]] != true)
+			sw__push(rest, uniq[i]);
+	}
+
+	if (length(rest) > 0)
+		sw__push(jobs, { type: "both", mark: null, names: rest });
+
+	if (length(jobs) == 0)
+		return out;
+
+	/* 记录原 guard mark，全部组解析完后恢复 */
+	/*
+	 * 解析完要恢复的 mark：用**配置推导**的默认值，而不是读现网规则。
+	 * 读现网会「自我延续」：万一上次没恢复成功，这次就把错误的值当成基线再恢复回去。
+	 */
+	let orig_mark = sds_dns_guard_default_mark(m, conf);
+	let switched = false;
+
+	for (let ji = 0; ji < length(jobs); ji++) {
+		let job = jobs[ji];
+		let names = job["names"];
+
+		if (type(names) != "array" || length(names) == 0)
+			continue;
+
+		/* 切到该组策略出口线路（mark=null 表示沿用默认） */
+		if (job["mark"] != null) {
+			let swres = null;
+
+			try { swres = sw__nft_dns_guard_switch(conf, job["mark"]); } catch (e) { swres = null; }
+
+			if (type(swres) == "object" && swres["ok"] == true)
+				switched = true;
+		}
+
+		sw_logx("dns", "debug", sprintf("按出口解析第 %d/%d 组：%s，%d 个域名，出口 mark %s",
+		                      ji + 1, length(jobs), job["type"], length(names),
+		                      (job["mark"] != null) ? sw_hexstr(int(job["mark"])) : "默认"));
+
+		let txt = "";
+
+		for (let k = 0; k < length(names); k++)
+			txt = txt + names[k] + "\n";
+
+		try { sw__fs_write(SDS_BATCH_IN, txt); } catch (e) { continue; }
+
+		let cmd = SDS_BATCH_BIN + " " + srv + " " + SDS_BATCH_CONC
+		          + " --type=" + job["type"] + " < " + SDS_BATCH_IN;
+		let r = null;
+
+		try { r = sw_run(cmd, SDS_BATCH_TIMEOUT); } catch (e) { r = null; }
+
+		if (type(r) != "object" || type(r["out"]) != "string")
+			continue;
+
+		/* 解析输出并合并（同一域名可能在 v4 组和 v6 组各出现一次） */
+		let lines = split(r["out"], "\n");
+
+		for (let li = 0; li < length(lines); li++) {
+			let ln = trim(lines[li]);
+
+			if (length(ln) == 0)
+				continue;
+
+			let parts = split(ln, "|");
+
+			if (length(parts) < 3)
+				continue;
+
+			let d = trim(parts[0]);
+
+			if (length(d) == 0)
+				continue;
+
+			let e = out[d];
+
+			if (type(e) != "object")
+				e = { domain: d, v4: [], v6: [], server: srv, at: time(), ok: true, error: null };
+
+			let t4 = split("" + parts[1], " ");
+
+			for (let k = 0; k < length(t4); k++) {
+				let x = trim(t4[k]);
+
+				if (length(x) == 0)
+					continue;
+
+				let n = null;
+
+				try { n = sw__norm_v4(x); } catch (e2) { n = null; }
+
+				if (n != null && index(join(" ", e["v4"]), n) < 0)
+					sw__push(e["v4"], n);
+			}
+
+			let t6 = split("" + parts[2], " ");
+
+			for (let k = 0; k < length(t6); k++) {
+				let x = trim(t6[k]);
+
+				if (length(x) == 0)
+					continue;
+
+				let n = null;
+
+				try { n = sw__norm_v6(x); } catch (e2) { n = null; }
+
+				if (n != null && index(join(" ", e["v6"]), n) < 0)
+					sw__push(e["v6"], n);
+			}
+
+			if ((length(e["v4"]) + length(e["v6"])) == 0)
+				continue;
+
+			out[d] = e;
+		}
+	}
+
+	/*
+	 * 恢复 guard。
+	 * 必须有兜底：真机出现过「读不到原 mark」导致 guard 停在最后一条线路上，
+	 * 之后本机所有 DNS（含 dnsmasq 转发）都从那条线出去，很难察觉。
+	 */
+	if (switched == true) {
+		let back = orig_mark;
+
+		if (back == null)
+			back = sds_dns_guard_default_mark(m, conf);
+
+		if (back != null) {
+			let rok = null;
+
+			try { rok = sw__nft_dns_guard_switch(conf, back); } catch (e) { rok = null; }
+
+			if (type(rok) != "object" || rok["ok"] != true)
+				sw_logx("dns", "warn", "dns_guard 未能恢复原线路 mark（本机解析可能仍走临时线路），可执行 ubus call smartwan reconfigure 复位");
+		}
+	}
+
+	return out;
+};
+
 /* 解析一个域名：依次尝试上游，A 与 AAAA 都要 */
 sds_resolve = function(domain, conf) {
 	let res = { domain: domain, v4: [], v6: [], server: null, at: time(), ok: false, error: null };
+
+	/* 同一轮里同一个域名被 v4/v6 两条订阅策略同时引用：只查一次 DNS */
+	if (type(SDS["round_cache"]) == "object" && type(SDS["round_cache"][domain]) == "object") {
+		let c = SDS["round_cache"][domain];
+
+		return { domain: c["domain"], v4: c["v4"], v6: c["v6"], server: c["server"],
+		         at: c["at"], ok: c["ok"], error: c["error"], stale: c["stale"] };
+	}
 
 	let servers = sds_servers_ordered(conf);
 	let live = [];
@@ -9653,6 +12893,13 @@ sds_resolve = function(domain, conf) {
 
 	if (res["ok"] != true && res["error"] == null)
 		res["error"] = "没有可用的上游 DNS";
+
+	if (res["ok"] == true && type(SDS["round_cache"]) == "object") {
+		SDS["round_cache"][domain] = {
+			domain: domain, v4: res["v4"], v6: res["v6"], server: res["server"],
+			at: res["at"], ok: res["ok"], error: res["error"], stale: res["stale"]
+		};
+	}
 
 	return res;
 };
@@ -9950,16 +13197,19 @@ sds_filter_addrs = function(addrs, want6, m) {
 sds_targets = function(m, conf) {
 	let out = [];
 	let seen = {};
+	let plain = {};
 
-	let policies = (m != null && type(m.policies) == "array") ? m.policies : [];
+	let policies = [];
+
+	try { policies = sw_model_policy_targets(m); } catch (e) { policies = []; }
 
 	for (let i = 0; i < length(policies); i++) {
 		let p = policies[i];
 
-		if (type(p) != "object" || !sw_bool(p["enabled"]))
+		if (type(p) != "object")
 			continue;
 
-		let raw = p["dst_domain"];
+		let raw = p["domain"];
 
 		if (type(raw) == "string")
 			raw = [ raw ];
@@ -9968,15 +13218,24 @@ sds_targets = function(m, conf) {
 			continue;
 
 		let base = sdf_set_base(p["name"]);
+		let agg = sw_bool(p["agg_only"]);
 
 		for (let k = 0; k < length(raw); k++) {
 			let d = (type(raw[k]) == "string") ? trim(lc(raw[k])) : "";
 
-			if (length(d) == 0 || seen[d] != null)
+			if (length(d) == 0)
 				continue;
 
-			seen[d] = true;
-			sw__push(out, { domain: d, base: base, policy: p["name"] });
+			/* 同一域名可能同时出现在用户策略与订阅策略里：按「集合 + 域名」去重，
+			 * 两个集合都要拿到解析结果（以前只按域名去重，后一个集合会永远空着）。 */
+			let dk = base + "|" + d;
+
+			if (seen[dk] != null)
+				continue;
+
+			seen[dk] = true;
+			plain[d] = true;
+			sw__push(out, { domain: d, base: base, policy: p["name"], agg_only: agg });
 		}
 	}
 
@@ -9999,14 +13258,14 @@ sds_targets = function(m, conf) {
 			for (let k = 0; k < length(track); k++) {
 				let d = (type(track[k]) == "string") ? trim(lc(track[k])) : "";
 
-				if (length(d) == 0 || seen[d] != null)
+				if (length(d) == 0 || plain[d] == true)
 					continue;
 
 				/* 只处理域名探测目标，字面 IP 不需要解析 */
 				if (sdf_is_ip_literal(d))
 					continue;
 
-				seen[d] = true;
+				plain[d] = true;
 				sw__push(out, { domain: d, base: null, policy: null });
 			}
 		}
@@ -10028,8 +13287,44 @@ sdf_is_ip_literal = function(s) {
 
 /* 把解析结果写进策略集合（先 flush 再批量加，保证不残留过期地址） */
 sds_write_sets = function(m, results, conf) {
-	let out = { sets: 0, elements: 0, errors: [] };
+	let out = { sets: 0, elements: 0, errors: [], bases: {} };
 	let bybase = {};
+
+	/*
+	 * 聚合集合里除了 DNS 解析出的地址，还要包含策略自带的**字面 IP**
+	 * （订阅策略的 dst4/dst6 不再内联进 nft 规则，改由集合承载）。
+	 * 这里先从模型取「集合基名 → 字面 IP」，写入时合并进去，
+	 * 否则 sw__nft_set_replace 的 flush 会把它们冲掉。
+	 */
+	let litmap = {};
+
+	try {
+		let pols = sw_model_policy_targets(m);
+
+		for (let i = 0; i < length(pols); i++) {
+			let p = pols[i];
+
+			if (type(p) != "object" || !sw_bool(p["agg_only"]))
+				continue;
+
+			let base = sdf_set_base(p["name"]);
+			let l4 = (type(p["dst4"]) == "array") ? p["dst4"] : [];
+			let l6 = (type(p["dst6"]) == "array") ? p["dst6"] : [];
+
+			if ((length(l4) + length(l6)) == 0)
+				continue;
+
+			if (type(litmap[base]) != "object")
+				litmap[base] = { v4: [], v6: [] };
+
+			for (let k = 0; k < length(l4); k++)
+				sw__push(litmap[base]["v4"], l4[k]);
+
+			for (let k = 0; k < length(l6); k++)
+				sw__push(litmap[base]["v6"], l6[k]);
+		}
+	}
+	catch (e) { litmap = {}; }
 
 	for (let i = 0; i < length(results); i++) {
 		let r = results[i];
@@ -10057,6 +13352,36 @@ sds_write_sets = function(m, results, conf) {
 		r["used_v6"] = v6;
 	}
 
+	/* 把字面 IP 并进聚合集合（去重；顺序保持「解析结果在前、字面 IP 在后」） */
+	for (let base in bybase) {
+		let lit = litmap[base];
+
+		if (type(lit) != "object")
+			continue;
+
+		let b = bybase[base];
+
+		for (let fi = 0; fi < 2; fi++) {
+			let key = (fi == 0) ? "v4" : "v6";
+			let lit_arr = (type(lit[key]) == "array") ? lit[key] : [];
+			let cur = b[key];
+			let seen = {};
+
+			for (let k = 0; k < length(cur); k++)
+				seen["" + cur[k]] = true;
+
+			for (let k = 0; k < length(lit_arr); k++) {
+				let a = lit_arr[k];
+
+				if (type(a) != "string" || seen[a] == true)
+					continue;
+
+				seen[a] = true;
+				sw__push(cur, a);
+			}
+		}
+	}
+
 	for (let base in bybase) {
 		let b = bybase[base];
 		let names = [ [ base + "_v4", b["v4"] ], [ base + "_v6", b["v6"] ] ];
@@ -10076,6 +13401,12 @@ sds_write_sets = function(m, results, conf) {
 			if (type(r) == "object" && r["ok"] == true) {
 				out["sets"] = out["sets"] + 1;
 				out["elements"] = out["elements"] + length(addrs);
+
+				/* 同时把「聚合后的最终内容」记下来，供表重建后恢复 */
+				if (i == 0)
+					out["bases"][base] = { v4: addrs, v6: [] };
+				else
+					out["bases"][base]["v6"] = addrs;
 			}
 			else {
 				sw__push(out["errors"], "写入集合 " + setname + " 失败："
@@ -10084,11 +13415,15 @@ sds_write_sets = function(m, results, conf) {
 		}
 	}
 
-	/* 逐域名独立集合（供 nft 逐域名计数器） */
+	/* 逐域名独立集合（供 nft 逐域名计数器）。
+	 * 订阅策略（agg_only）不建逐域名集合：nft 只引用聚合集合，少 2×域名数 个 set。 */
 	for (let i = 0; i < length(results); i++) {
 		let r = results[i];
 
 		if (type(r) != "object" || r["base"] == null)
+			continue;
+
+		if (r["agg_only"] == true)
 			continue;
 
 		let dsuf = sw__nft_domain_suffix(r["domain"]);
@@ -10112,6 +13447,54 @@ sds_write_sets = function(m, results, conf) {
 	}
 
 	return out;
+};
+
+/*
+ * 从上次解析缓存恢复集合元素（表重建后立即调用）。
+ *
+ * 为什么需要：
+ *   reconfigure 是「重建整张 nft 表」—— ruleset 里的集合是空的，元素完全靠
+ *   DNS 解析事后写入。80+ 个域名的场景下，重新解析要 8~10 轮、每轮 30 秒续跑，
+ *   也就是重建后最长 5 分钟里，订阅出口策略对「域名类服务器」完全不生效。
+ *   有了 bases 缓存，重建后一次 nft 调用就能把元素补回去（毫秒级）。
+ */
+sds_restore_sets = function() {
+	let doc = sw_dns_self_status();
+
+	if (type(doc) != "object")
+		return 0;
+
+	let bases = doc["bases"];
+
+	if (type(bases) != "object")
+		return 0;
+
+	let n = 0;
+
+	for (let base in bases) {
+		let b = bases[base];
+
+		if (type(b) != "object")
+			continue;
+
+		if (type(sw__nft_set_exists) != "function")
+			break;
+
+		if (sw__nft_set_exists(base + "_v4") == true) {
+			sw__nft_set_replace(base + "_v4", (type(b["v4"]) == "array") ? b["v4"] : []);
+			n++;
+		}
+
+		if (sw__nft_set_exists(base + "_v6") == true) {
+			sw__nft_set_replace(base + "_v6", (type(b["v6"]) == "array") ? b["v6"] : []);
+			n++;
+		}
+	}
+
+	if (n > 0)
+		sw_logx("dns", "debug", sprintf("表重建后从缓存恢复 %d 个集合的元素", n));
+
+	return n;
 };
 
 /* 上一次解析成功的记录（用来在本轮失败时沿用地址） */
@@ -10163,7 +13546,40 @@ sw_dns_self_clear = function() {
  * 主入口：解析全部策略域名并写集合。
  * opts.force = true 时忽略刷新周期（手动「立即解析」/配置变更时）。
  */
+/*
+ * 重入保护。
+ *
+ * 预算去掉后一轮解析可能要跑几十秒（域名极多、或上游很慢），而心跳每 30 秒
+ * 就会调一次 —— 没有这层保护就会叠加多轮并发解析，抢 CPU、互相覆盖 SDS 状态。
+ * 实现方式：导出的 sw_dns_self_refresh 只做壳，真正的逻辑在 sds_refresh_impl，
+ * 用 SDS.busy 保证同一时刻只有一轮。
+ */
 sw_dns_self_refresh = function(m, opts) {
+	if (SDS.busy == true) {
+		return { ok: true, skipped: true, busy: true,
+		         reason: "上一轮自建解析还在进行中，本次跳过",
+		         domains: [], sets: 0, elements: 0, errors: [] };
+	}
+
+	SDS.busy = true;
+
+	let r = null;
+
+	try {
+		r = sds_refresh_impl(m, opts);
+	}
+	catch (e) {
+		SDS.busy = false;
+		try { sw_logx("dns", "err", "自建解析异常：" + ("" + e)); } catch (e2) { }
+		return { ok: false, skipped: false, domains: [], sets: 0, elements: 0, errors: [ "" + e ] };
+	}
+
+	SDS.busy = false;
+
+	return r;
+};
+
+sds_refresh_impl = function(m, opts) {
 	let o = (type(opts) == "object") ? opts : {};
 	let conf = sds_conf(m);
 	let res = { ok: true, skipped: false, reason: null, domains: [], sets: 0, elements: 0, errors: [] };
@@ -10189,10 +13605,21 @@ sw_dns_self_refresh = function(m, opts) {
 
 	let now = time();
 
-	if (o["force"] != true && SDS.at > 0 && (now - SDS.at) < conf["refresh"]) {
+	/*
+	 * 上一轮超预算 = 还有域名没轮到解析。这时不能等满 refresh（默认 300 秒），
+	 * 否则 80+ 个域名的订阅场景要几十分钟才能解析完。
+	 * 用一个较短的「续跑间隔」，几轮就能把整圈走完。
+	 */
+	let pending = (SDS_CURSOR > 0);
+	let wait = pending ? 30 : conf["refresh"];
+
+	if (o["force"] != true && SDS.at > 0 && (now - SDS.at) < wait) {
 		res["skipped"] = true;
-		res["reason"] = "未到刷新周期（" + conf["refresh"] + " 秒）";
+		res["reason"] = pending
+			? ("上一轮还有域名未解析，等 " + wait + " 秒续跑（已解析到第 " + SDS_CURSOR + " 个）")
+			: ("未到刷新周期（" + conf["refresh"] + " 秒）");
 		res["sets"] = (SDS.last != null) ? SDS.last["sets"] : 0;
+		res["pending"] = pending;
 		return res;
 	}
 
@@ -10202,23 +13629,77 @@ sw_dns_self_refresh = function(m, opts) {
 	let over_budget = false;
 	let stale_n = 0;
 
-	for (let i = 0; i < length(targets); i++) {
+	/* 同一轮里 v4/v6 订阅策略会引用同一批域名：只查一次 */
+	SDS.round_cache = {};
+
+	/*
+	 * 按轮转顺序遍历：从上次断点开始，绕回到开头。
+	 * 超预算后**立即停止尝试**，但 results 仍然补齐（用 stale 沿用或空结果），
+	 * 这样 sds_write_sets 拿到的集合不会因为轮转而丢域名。
+	 */
+	/*
+	 * 先批量并发解析整批：80+ 个域名大约 3~5 秒一次拿完，
+	 * 只有「批量也没拿到」的少数域名才落到下面的逐个重试（多上游 + 换线路）。
+	 */
+	let batch = {};
+
+	try {
+		let names = [];
+
+		for (let bi = 0; bi < length(targets); bi++)
+			sw__push(names, targets[bi]["domain"]);
+
+		batch = sds_batch_resolve(names, conf, m);
+	}
+	catch (e) { batch = {}; }
+
+	let batch_n = 0;
+
+	for (let bd in batch)
+		batch_n = batch_n + 1;
+
+	if (batch_n > 0)
+		sw_logx("dns", "debug", sprintf("批量并发解析：%d/%d 个域名拿到地址", batch_n, length(targets)));
+
+	let n_tgt = length(targets);
+	let cursor0 = (n_tgt > 0 && SDS_CURSOR >= 0 && SDS_CURSOR < n_tgt) ? SDS_CURSOR : 0;
+	let retry_n = 0;
+
+	for (let oi = 0; oi < n_tgt; oi++) {
+		let i = (cursor0 + oi) % n_tgt;
 		let t = targets[i];
 		let r = null;
+		let got = (type(batch[t["domain"]]) == "object") ? batch[t["domain"]] : null;
 
-		if (over_budget == true) {
-			r = { domain: t["domain"], v4: [], v6: [], server: null, at: time(), ok: false,
-			      error: "本轮解析预算（" + SDS_ROUND_BUDGET + " 秒）已用完" };
+		if (got != null) {
+			/* 批量已拿到：直接采用，不占逐个重试的预算 */
+			r = { domain: t["domain"], v4: got["v4"], v6: got["v6"], server: got["server"],
+			      at: got["at"], ok: true, error: null };
 		}
-		else {
+		else if (over_budget == true) {
+			r = { domain: t["domain"], v4: [], v6: [], server: null, at: time(), ok: false,
+			      error: "本轮解析预算（" + SDS_ROUND_BUDGET + " 秒）已用完，下次轮到时继续" };
+		}
+		else if (retry_n < SDS_RETRY_BUDGET) {
+			retry_n = retry_n + 1;
 			r = sds_resolve_failover(t["domain"], conf, m, t0);
 
-			if ((time() - t0) >= SDS_ROUND_BUDGET)
+			if ((time() - t0) >= SDS_ROUND_BUDGET) {
 				over_budget = true;
+
+				/* 下一轮从这里继续（跳过当前这个，它已经尝试过了） */
+				SDS_CURSOR = (i + 1) % n_tgt;
+			}
+		}
+		else {
+			/* 超出重试额度：本轮判失败，下轮批量会再试一次 */
+			r = { domain: t["domain"], v4: [], v6: [], server: null, at: time(), ok: false,
+			      error: "批量未拿到，且超出本轮逐个重试额度（" + SDS_RETRY_BUDGET + " 个）" };
 		}
 
 		r["base"] = t["base"];
 		r["policy"] = t["policy"];
+		r["agg_only"] = (t["agg_only"] == true);
 
 		/* 本轮失败时不要清空集合：沿用上次解析到的地址，否则上游抖动一下就会
 		   把集合清空、域名策略瞬间失效（线路照旧，但分流目标丢了）。 */
@@ -10259,10 +13740,17 @@ sw_dns_self_refresh = function(m, opts) {
 		sw__push(results, r);
 	}
 
+	/* 整圈都在预算内走完 → 下轮从头开始 */
+	if (over_budget != true)
+		SDS_CURSOR = 0;
+
 	res["stale"] = stale_n;
 	res["over_budget"] = over_budget;
+	res["cursor"] = SDS_CURSOR;
 
 	let w = sds_write_sets(m, results, conf);
+
+	SDS.round_cache = null;
 
 	res["sets"] = w["sets"];
 	res["elements"] = w["elements"];
@@ -10304,6 +13792,7 @@ sw_dns_self_refresh = function(m, opts) {
 		servers: conf["servers"],
 		line: conf["line"],
 		domains: domains_doc,
+		bases: (type(w["bases"]) == "object") ? w["bases"] : {},
 		sets: res["sets"],
 		elements: res["elements"],
 		stale: stale_n,
@@ -15839,7 +19328,7 @@ sw__diag_dns = function(out, m) {
 //     txn.uc 不可用时退化为 d_legacy_apply()（v1 的"清理 + route + nft"流程）。
 //   * auto_rollback=1 时启用看门狗：应用后 60s 内若"应用前至少一条在线、现在全掉线"，
 //     自动回滚到本次事务开始时生成的快照并记日志。
-//   * GEO 定时器：按 uci `config geo` 的 update_interval（小时）在后台拉起
+//   * GEO 定时器：按 uci `config geo` 的 daily_time（每天几点）在后台检查
 //     /usr/sbin/smartwan-geo --quiet；失败只记日志（脚本自己会在成功后 ubus geo_reload）。
 //   * status.json 按 design.md 6.5 原子写入（sw_write_json：tmp + rename）。
 //
@@ -15918,7 +19407,10 @@ let D = {
 	rb_guard: false,       // 正在自动回滚（防止递归触发）
 	geo_timer: null,
 	geo_busy: false,
-	geo_busy_at: 0
+	geo_busy_at: 0,
+	last_openbox_at: 0,
+	openbox_dns_reapplied: false,
+	openbox_dns_sig: null
 };
 
 // ---------------------------------------------------------------------------
@@ -17095,7 +20587,12 @@ d_iface_public = function(ifc, hs, scheduled, global_on) {
 		operator_source: (type(ifc.operator_source) == 'string') ? ifc.operator_source : null,
 		/* IPv4 线路走本线路实测 myip.ipip.net 得到的真实出口公网 IP 与归属运营商 */
 		operator_ipip_ip: (type(ifc.operator_ipip_ip) == 'string') ? ifc.operator_ipip_ip : null,
-		operator_ipip_org: (type(ifc.operator_ipip_org) == 'string') ? ifc.operator_ipip_org : null
+		operator_ipip_org: (type(ifc.operator_ipip_org) == 'string') ? ifc.operator_ipip_org : null,
+		/*
+		 * 自动发现标记：这条线路是从防火墙外网区域自动纳入的（没有对应的 config interface 段）。
+		 * true 表示「临时生效、未写入配置」，UI 会显示「自动」并提供「固化」按钮。
+		 */
+		auto: (ifc.auto == true)
 	};
 
 	return out;
@@ -17120,7 +20617,7 @@ d_balance_info = function(m, snap, scheduled) {
 
 	return {
 		enabled: d_bool(b.enabled),
-		mode: (type(b.mode) == 'string') ? b.mode : 'weighted',
+		mode: (type(b.mode) == 'string') ? b.mode : 'hash',
 		members: members,
 		scheduled: sched,
 		sticky: sticky
@@ -17415,14 +20912,13 @@ d_watch_fire = function() {
 
 // 读 config geo：优先用 geo.uc 的 sw_geo_status()（它已处理 uci 默认值），失败再直读 uci
 d_geo_conf = function() {
-	let out = { enabled: true, auto_update: true, update_interval: 24 };
+	let out = { enabled: true, auto_update: true, daily_time: "04:00" };
 
 	let g = D_MODS.geo ? d_try0(sw_geo_status) : null;
 	if (type(g) == 'object') {
 		out.enabled = (g.enabled == null) ? true : d_bool(g.enabled);
 		out.auto_update = (g.auto_update == null) ? true : d_bool(g.auto_update);
-		let iv = d_num(g.update_interval, 24);
-		out.update_interval = (iv == null || iv < 1) ? 24 : iv;
+		out.daily_time = (type(g.daily_time) == 'string' && length(g.daily_time) > 0) ? g.daily_time : "04:00";
 		return out;
 	}
 
@@ -17440,8 +20936,7 @@ d_geo_conf = function() {
 
 	out.enabled = (s.enabled == null) ? true : d_bool(s.enabled);
 	out.auto_update = (s.auto_update == null) ? true : d_bool(s.auto_update);
-	let iv = d_num(s.update_interval, 24);
-	out.update_interval = (iv == null || iv < 1) ? 24 : iv;
+	out.daily_time = (type(s.daily_time) == 'string' && length(s.daily_time) > 0) ? s.daily_time : "04:00";
 	return out;
 };
 
@@ -17503,7 +20998,15 @@ d_geo_spawn = function(why, extra) {
 
 d_geo_tick = function() {
 	D.geo_timer = null;
-	d_geo_spawn('timer');
+
+	/* 到 daily_time 且今天还没更新才触发；否则只重新排下一次检查 */
+	let needed = false;
+
+	try { needed = (sw_geo_update_needed() == true); } catch (e) { needed = false; }
+
+	if (needed)
+		d_geo_spawn('timer');
+
 	d_geo_timer_start();
 };
 
@@ -17515,11 +21018,8 @@ d_geo_timer_start = function() {
 		return false;
 	}
 
-	let hours = d_num(g.update_interval, 24);
-	if (hours == null || hours < 1) hours = 24;
-	if (hours > 720) hours = 720;
-
-	let ms = int(hours * 3600 * 1000);
+	/* 每 60 秒检查一次：到 daily_time 且今天没更新时，由 d_geo_tick 触发更新 */
+	let ms = 60000;
 	let t = d_timer_new(ms, d_geo_tick);
 	if (t == null) {
 		d_logc("geo", 'warn', 'GEO 自动更新定时器创建失败（uloop 不可用）');
@@ -17528,7 +21028,8 @@ d_geo_timer_start = function() {
 
 	d_geo_timer_kill();
 	D.geo_timer = t;
-	d_logc("geo", 'info', sprintf('GEO 自动更新：每 %d 小时执行一次 smartwan-geo --quiet', hours));
+	d_logc("geo", 'info', sprintf('GEO 定时更新：每天 %s 检查 smartwan-geo --quiet',
+	                              (type(g.daily_time) == 'string' && length(g.daily_time) > 0) ? g.daily_time : "04:00"));
 	return true;
 };
 
@@ -17698,9 +21199,26 @@ d_apply_inner = function(reason, opts) {
 			warnings[length(warnings)] = 'dns-self: ' + '' + dself.errors[i];
 	}
 
+	/* 订阅策略的域名解析好后补一次 reconfigure：route 在 DNS 之前执行，
+	 * 首次下发时还拿不到真实 IP，补这一次才会生成 `ip rule to`。 */
+	if (type(dself) == 'object' && length((type(dself.domains) == 'array') ? dself.domains : []) > 0) {
+		d_openbox_dns_observe(dself);
+		d_openbox_dns_replan();
+	}
+
 	D.generation++;
 	d_counters_flush();
 	d_logc("run", txn.ok ? 'notice' : 'warn', '已下发（' + reason + '，第 ' + D.generation + ' 代）');
+
+		/*
+		 * 表刚重建 → 集合元素被清空。这里**立即**按 DNS 缓存补回（毫秒级），
+		 * 不等心跳：心跳最多滞后 1 秒，那段时间域名过滤完全不生效，
+		 * 而且期间若有并发写还会互相覆盖。
+		 */
+		if (txn.ok) {
+			try { sds_restore_sets(); } catch (e) { }
+			D.last_restored_gen = D.generation;
+		}
 	d_write_status(reason);
 
 	// 5) 自动回滚看门狗（只在"改配置/改线路"类原因、且事务真的成功时才起表）
@@ -17710,7 +21228,8 @@ d_apply_inner = function(reason, opts) {
 		d_watch_arm(reason, m, pre_online, snap_id);
 
 	// 6) 快照清理（保留最近 10 份，避免把 /etc 撑爆）
-	if (d_watch_reason_ok(reason) || reason == 'state-change') {
+	if (d_watch_reason_ok(reason) || reason == 'state-change'
+	    || reason == 'openbox-subscriptions' || reason == 'openbox-dns-resolved') {
 		let pr = D_MODS.snapshot ? d_try1(sw_snap_prune, D_SNAP_KEEP) : null;
 		if (type(pr) == 'object' && type(pr.errors) == 'array' && length(pr.errors) > 0)
 			d_logc("run", 'warn', '快照清理有问题：' + join('; ', pr.errors));
@@ -18040,6 +21559,21 @@ swd_method_status = function(req, msg) {
 		openbox_proc: (function() {
 			try { return d_openbox_proc(); } catch (e) { return null; }
 		})(),
+		/* 订阅出口摘要（v3）：只含数量/时间/错误，不把整份订阅表塞进 status */
+		openbox_subs: (function() {
+			try {
+				let s = sw_ob_status();
+
+				return {
+					enabled: (s.enabled == true),
+					ok: (s.ok == true),
+					at: s.at,
+					source: s.source,
+					count: length((type(s.subscriptions) == 'array') ? s.subscriptions : []),
+					errors: (type(s.errors) == 'array') ? s.errors : []
+				};
+			} catch (e) { return null; }
+		})(),
 		proxy_routes: (function() {
 			try { return d_proxy_routes(); } catch (e) { return []; }
 		})(),
@@ -18050,6 +21584,22 @@ swd_method_status = function(req, msg) {
 		dns: { nftset: d_dns_nftset(), ok: D.dns_ok },
 		mode: (m != null && type(m.settings) == 'object' && type(m.settings.mode) == 'string')
 		      ? m.settings.mode : 'router',
+		/*
+		 * 代理出站选线相关：line 是 uci 原始值（空 = 自动），resolved 是自动解析出的
+		 * 实际线路（uci 不写回，便于界面显示「自动 → 实际线路」）。
+		 */
+		proxy_line: (m != null && type(m.settings) == 'object' && type(m.settings.proxy_line) == 'string')
+		            ? m.settings.proxy_line : '',
+		proxy_line_resolved: (m != null && type(m.settings) == 'object')
+		                     ? m.settings.proxy_line_resolved : null,
+		proxy_line6: (m != null && type(m.settings) == 'object' && type(m.settings.proxy_line6) == 'string')
+		             ? m.settings.proxy_line6 : '',
+		proxy_line6_resolved: (m != null && type(m.settings) == 'object')
+		                      ? m.settings.proxy_line6_resolved : null,
+		proxy_follow_policy: (m != null && type(m.settings) == 'object')
+		                     ? d_bool(m.settings.proxy_follow_policy) : false,
+		respect_foreign_mark: (m != null && type(m.settings) == 'object')
+		                      ? d_bool(m.settings.respect_foreign_mark) : false,
 		auto_rollback: (m != null) ? d_auto_rollback_on(m) : true,
 		watchdog: (type(D.watch) == 'object')
 		          ? { active: true, snapshot: D.watch.snapshot_id, pre_online: D.watch.pre_online }
@@ -18117,6 +21667,72 @@ d_dns_public = function() {
 	};
 };
 
+/*
+ * dns_status：detail 只返回摘要 + 前 N 条域名。
+ *
+ * 原来直接把整个解析缓存（80+ 域名 × v4/v6 + 24 个集合的 bases）塞进 ubus，
+ * 输出 57 KB，真机上这个调用要 17 秒 —— LuCI 页面直接卡死甚至超时。
+ * 排查用的明细不需要全量：前 40 条 + 总数足够定位问题（真正要全量时看
+ * /var/run/smartwan/dns.json 或 smartwan diag）。
+ */
+const D_DNS_DETAIL_MAX = 40;
+
+d_dns_detail_slim = function(st) {
+	if (type(st) != 'object')
+		return null;
+
+	let doms = (type(st.domains) == 'object') ? st.domains : {};
+	let bases = (type(st.bases) == 'object') ? st.bases : {};
+	let slim = {
+		at: st.at,
+		mode: st.mode,
+		ttl: st.ttl,
+		refresh: st.refresh,
+		servers: st.servers,
+		line: st.line,
+		sets: st.sets,
+		elements: st.elements,
+		stale: st.stale,
+		over_budget: st.over_budget,
+		cursor: st.cursor,
+		errors: (type(st.errors) == 'array') ? st.errors : [],
+		domain_total: 0,
+		base_total: 0,
+		domains: { }
+	};
+
+	let n = 0;
+
+	for (let k in doms) {
+		slim.domain_total = slim.domain_total + 1;
+
+		if (n >= D_DNS_DETAIL_MAX)
+			continue;
+
+		let d = doms[k];
+
+		if (type(d) != 'object')
+			continue;
+
+		slim.domains[k] = {
+			v4: (type(d.v4) == 'array') ? d.v4 : [],
+			v6: (type(d.v6) == 'array') ? d.v6 : [],
+			ok: d.ok,
+			stale: d.stale,
+			error: d.error,
+			policy: d.policy
+		};
+
+		n = n + 1;
+	}
+
+	for (let b in bases)
+		slim.base_total = slim.base_total + 1;
+
+	return slim;
+};
+
+/* dns_status：返回自建解析摘要 + 前 N 条域名明细（明细已精简，见 d_dns_detail_slim） */
 swd_method_dns_status = function(req, msg) {
 	let st = null;
 
@@ -18125,11 +21741,12 @@ swd_method_dns_status = function(req, msg) {
 	let out = d_dns_public();
 
 	out.ok = true;
-	out.detail = (type(st) == 'object') ? st : null;
+	out.detail = d_dns_detail_slim(st);
 
 	return out;
 };
 
+/* dns_resolve：手动「立即解析」（强制忽略刷新周期） */
 swd_method_dns_resolve = function(req, msg) {
 	let m = D.model;
 
@@ -18137,20 +21754,152 @@ swd_method_dns_resolve = function(req, msg) {
 		try { m = sw_model_load(); } catch (e) { m = null; }
 	}
 
-	let r = d_dns_tick(m, true);
+	let r = null;
+
+	try { r = d_dns_tick(m, true); } catch (e) { r = null; }
 
 	if (type(r) != 'object')
-		return { ok: false, error: '当前版本不支持自建解析' };
+		return { ok: false, skipped: false, reason: "自建解析不可用", domains: [], sets: 0, elements: 0, errors: [] };
 
-	return {
-		ok: (r.ok == true),
-		skipped: (r.skipped == true),
-		reason: r.reason,
-		domains: length((type(r.domains) == 'array') ? r.domains : []),
-		sets: r.sets,
-		elements: r.elements,
-		errors: (type(r.errors) == 'array') ? r.errors : []
+	return r;
+};
+
+/*
+ * 一键恢复默认配置。
+ *
+ * 背景：配置项很多（线路 / 负载 / 策略 / 域名 / 订阅出口 / GEO / 代理共存），
+ * 手工改错后逐项回退很麻烦，所以提供「恢复默认」。
+ *
+ * 恢复范围：**整份覆盖** /etc/config/smartwan，包括线路段（config interface）也一并清空。
+ *   —— 因为有了「从防火墙自动发现外网接口」的能力：默认配置里不预置任何线路，
+ *   守护进程启动后会读防火墙的非 lan 区域，把 wan / wan6 / wan1 / wan16 之类
+ *   接口自动纳回调度（标 auto，立即生效）。用户确认无误后可在「线路」页点「固化」持久化。
+ *
+ * 安全：先把现有配置备份成 /etc/config/smartwan.bak.<时间戳>；写失败自动回滚。
+ */
+/*
+ * 一键重启整个插件服务（/etc/init.d/smartwan restart）。
+ *
+ * 关键：不能在本方法里同步 restart —— 那会 kill 掉正在应答 ubus 的守护进程，
+ * ubus 响应永远发不出去，前端表现为「调用超时/无反应」。
+ * 所以 setsid + & 双重脱离 + sleep 1，让 ubus 先返回 ok，再真正重启。
+ */
+swd_method_restart = function(req, msg) {
+	try {
+		sw_run("setsid /bin/sh -c 'sleep 1; /etc/init.d/smartwan restart' >/dev/null 2>&1 &", 5);
+	} catch (e) { }
+
+	return { ok: true };
+};
+
+swd_method_reset_config = function(req, msg) {
+	let out = { ok: false, backup: null, source: null, errors: [] };
+	let cur = "/etc/config/smartwan";
+	let def = "/usr/share/smartwan/smartwan.default";
+
+	/* 1) 备份（失败就中止，绝不覆盖没有备份的配置） */
+	let bak = cur + ".bak." + time();
+	let r = null;
+
+	try { r = sw_run("cp " + cur + " " + bak, 15); } catch (e) { r = null; }
+
+	if (type(r) != "object" || r["code"] != 0) {
+		sw__push(out["errors"], "备份现有配置失败，已中止（未做任何修改）");
+		return out;
+	}
+
+	out["backup"] = bak;
+
+	/* 2) 找默认模板 */
+	let has = function(pth) {
+		let rr = null;
+
+		try { rr = sw_run("test -f " + pth, 10); } catch (e) { rr = null; }
+
+		return (type(rr) == "object" && rr["code"] == 0);
 	};
+
+	if (!has(def)) {
+		def = cur + "-opkg";
+
+		if (!has(def)) {
+			sw__push(out["errors"], "找不到默认配置模板（" + def + "），已中止；原配置未改动");
+			return out;
+		}
+	}
+
+	out["source"] = def;
+
+	/* 3) 整份覆盖 + commit；失败则从备份回滚 */
+	try { r = sw_run("cp " + def + " " + cur + " && uci commit smartwan", 30); } catch (e) { r = null; }
+
+	if (type(r) != "object" || r["code"] != 0) {
+		try { sw_run("cp " + bak + " " + cur + " && uci commit smartwan", 30); } catch (e) { }
+
+		sw__push(out["errors"], "写入默认配置失败，已从备份回滚："
+		                        + ((type(r) == "object" && type(r["out"]) == "string") ? sw__trim(r["out"]) : "未知错误"));
+		return out;
+	}
+
+	/*
+	 * 清除「首次固化」标记：恢复默认 = 回到出厂 = 等同于新装，
+	 * 让下次模型加载判定为「首次」（无标记 + interface=0），自动发现并固化线路。
+	 */
+	try { sw_run("rm -f " + D_FIRST_PERSIST_MARK, 8); } catch (e) { }
+
+	/* 4) 让模型失效 + 异步重下发（不在这里同步 sw_model_load，避免 ubus 方法超时） */
+	D.model = null;
+
+	d_schedule_reconfigure(300, 'reset-config');
+
+	out["ok"] = true;
+
+	d_logc("run", 'notice', sprintf("已恢复默认配置（备份 %s）；线路将按「新装」自动固化", bak));
+
+	return out;
+};
+
+swd_method_openbox_status = function(req, msg) {
+	let out = null;
+
+	try { out = sw_ob_status(); } catch (e) { out = null; }
+
+	if (type(out) != 'object')
+		out = { ok: false, state: false, subscriptions: [], errors: [ '订阅出口模块不可用' ] };
+
+	out.ok = (out.ok == true) && (length((type(out.errors) == 'array') ? out.errors : []) == 0);
+
+	return out;
+};
+
+swd_method_openbox_sync = function(req, msg) {
+	let r = null;
+
+	try { r = sw_ob_sync(null, { force: true }); } catch (e) { r = null; }
+
+	let out = null;
+
+	try { out = sw_ob_status(); } catch (e) { out = null; }
+
+	if (type(out) != 'object')
+		out = { ok: false, state: false, subscriptions: [], errors: [] };
+
+	if (type(r) == 'object') {
+		out.sync = {
+			ok: (r.ok == true),
+			changed: (r.changed == true),
+			source: r.source,
+			stats: r.stats,
+			errors: (type(r.errors) == 'array') ? r.errors : []
+		};
+
+		if (r.changed == true) {
+			D.openbox_dns_reapplied = false;
+			d_schedule_reconfigure(300, 'openbox-subscriptions');
+		}
+	}
+
+	return out;
 };
 
 swd_method_interfaces = function(req, msg) {
@@ -18323,7 +22072,7 @@ swd_method_geo_status = function(req, msg) {
 		return {
 			enabled: false,
 			auto_update: false,
-			update_interval: 0,
+			daily_time: "04:00",
 			last_update: null,
 			sets: {},
 			set_list: [],
@@ -18362,11 +22111,12 @@ swd_method_geo_status = function(req, msg) {
 	return {
 		enabled: d_bool(g.enabled),
 		auto_update: d_bool(g.auto_update),
-		update_interval: d_num(g.update_interval, 24),
+		daily_time: (type(g.daily_time) == 'string' && length(g.daily_time) > 0) ? g.daily_time : "04:00",
 		last_update: (type(g.last_update) == 'string' && length(g.last_update) > 0) ? g.last_update : null,
 		cn_direct: d_bool(g.cn_direct),
 		cn_target: (type(g.cn_target) == 'string') ? g.cn_target : null,
 		cn_fallback_target: (type(g.cn_fallback_target) == 'string') ? g.cn_fallback_target : null,
+		cn_fallback_target6: (type(g.cn_fallback_target6) == 'string') ? g.cn_fallback_target6 : null,
 		dir: (type(g.dir) == 'string') ? g.dir : '/usr/share/smartwan/data',
 		sets: sets,
 		set_list: set_list,
@@ -19046,8 +22796,192 @@ d_methods = function() {
 		update_status: d_method_wrap(swd_method_update_status, 'update_status', {}),
 		update_do: d_method_wrap(swd_method_update_do, 'update_do', {}),
 		deps_status: d_method_wrap(swd_method_deps_status, 'deps_status', {}),
-		deps_install: d_method_wrap(swd_method_deps_install, 'deps_install', {})
+		deps_install: d_method_wrap(swd_method_deps_install, 'deps_install', {}),
+		restart: d_method_wrap(swd_method_restart, 'restart', {}),
+		reset_config: d_method_wrap(swd_method_reset_config, 'reset_config', {}),
+		openbox_status: d_method_wrap(swd_method_openbox_status, 'openbox_status', {}),
+		openbox_sync: d_method_wrap(swd_method_openbox_sync, 'openbox_sync', { force: true })
 	};
+};
+
+// ---------------------------------------------------------------------------
+// 订阅出口：Open-Box 配置读取（v3）
+// ---------------------------------------------------------------------------
+
+/*
+ * 启动时先读一次：运行态在 /var/run（tmpfs），重启后为空；
+ * 不先读的话首次 d_apply 会没有订阅策略。
+ */
+d_openbox_initial = function() {
+	let conf = null;
+
+	try { conf = sw_ob_conf(); } catch (e) { conf = null; }
+
+	if (type(conf) != 'object' || conf.enabled != true)
+		return false;
+
+	let r = null;
+
+	try { r = sw_ob_sync(null, { force: true }); } catch (e) { r = null; }
+
+	if (type(r) != 'object') {
+		d_logc('policy', 'warn', 'Open-Box 订阅读取失败（初始化）');
+		return false;
+	}
+
+	if (length(r.errors) > 0)
+		d_logc('policy', 'warn', 'Open-Box 订阅读取：' + sw__join(r.errors, '；'));
+
+	return (r.ok == true);
+};
+
+/* 心跳里每 60 秒检查一次：到点或配置文件变化才真正读 */
+d_openbox_tick = function() {
+	let r = null;
+
+	try { r = sw_ob_tick(); } catch (e) { r = null; }
+
+	if (type(r) != 'object')
+		return false;
+
+	if (r.changed == true) {
+		/* 订阅集合变了：允许下一次 DNS 解析后再补一次按目标 IP 的选路规则 */
+		D.openbox_dns_reapplied = false;
+		d_schedule_reconfigure(300, 'openbox-subscriptions');
+	}
+
+	return (r.changed == true);
+};
+
+/*
+ * 订阅策略里的域名要等自建解析拿到真实 IP 后才能生成 `ip rule to`。
+ * 首次下发时 route 先于 DNS 刷新执行，所以 DNS 解析成功后补一次 reconfigure；
+ * 用进程级标志保证每次订阅变化/解析结果变化最多补一次，避免 reconfigure ↔ DNS 循环。
+ */
+d_openbox_dns_observe = function(r) {
+	if (type(r) != 'object' || type(r.domains) != 'array' || length(r.domains) == 0)
+		return false;
+
+	let m = D.model;
+
+	if (type(m) != 'object')
+		return false;
+
+	/* 只看订阅策略的域名：用户策略自己也会解析，但不该触发订阅出口的 reconfigure */
+	let wanted = {};
+	let pols = [];
+
+	try { pols = sw_model_openbox_policies(m); } catch (e) { pols = []; }
+
+	for (let i = 0; i < length(pols); i++) {
+		let doms = (type(pols[i]) == 'object' && type(pols[i].domain) == 'array') ? pols[i].domain : [];
+
+		for (let k = 0; k < length(doms); k++)
+			wanted[doms[k]] = true;
+	}
+
+	let n_wanted = 0;
+
+	for (let k in wanted)
+		n_wanted = n_wanted + 1;
+
+	if (n_wanted == 0)
+		return false;
+
+	let arr = [];
+
+	for (let i = 0; i < length(r.domains); i++) {
+		let e = r.domains[i];
+
+		if (type(e) != 'object' || wanted[e.domain] != true)
+			continue;
+
+		let v4 = (type(e.v4) == 'array') ? sort(e.v4) : [];
+		let v6 = (type(e.v6) == 'array') ? sort(e.v6) : [];
+
+		sw__push(arr, { domain: e.domain, v4: v4, v6: v6 });
+	}
+
+	let sig = null;
+
+	try { sig = sprintf("%J", arr); } catch (e) { sig = null; }
+
+	if (sig == null || sig == D.openbox_dns_sig)
+		return false;
+
+	D.openbox_dns_sig = sig;
+	D.openbox_dns_reapplied = false;
+
+	return true;
+};
+
+/*
+ * DNS 变化触发的 reconfigure 冷却（秒）。
+ *
+ * 为什么必须有：
+ *   reconfigure 是「重建整张 nft 表」，而域名集合的元素是 dns.uc 事后写进去的。
+ *   CDN 类代理服务器域名每次解析出的 IP 都可能不同（真机实测 an7.ayrxbc.cn 在
+ *   16.208.170.26 / 16.208.21.180 / 56.155.24.71 之间轮询），于是
+ *   「解析 → 签名变化 → 重建表（集合清空） → 下一轮再解析」会形成死循环，
+ *   真机跑到第 30 代，集合反复被清空、订阅出口策略长期不生效。
+ *
+ *   这里只做「防抖」：集合内容每轮都照常更新（那不需要重建表），
+ *   只有新增的「ip rule to <服务器IP>」才需要重建。
+ *
+ *   冷却一度设成 600 秒，结果真机上订阅出口的 to-rule 迟迟补不上：
+ *   reconfigure 时 DNS 缓存里还没有该域名的地址（解析发生在建表之后）→ 跳过，
+ *   等解析完想补下发时又撞上冷却，于是 10 分钟内一条 to-rule 都没有。
+ *   现在「集合被清空」已由 dns.uc 的 sds_restore_sets（表重建后按缓存毫秒级恢复）解决，
+ *   所以冷却可以缩短到 30 秒，只用于防止签名抖动导致的频繁重建。
+ */
+const D_OB_DNS_REPLAN_COOLDOWN = 120;
+
+d_openbox_dns_replan = function() {
+	if (D.openbox_dns_reapplied == true)
+		return false;
+
+	let now = time();
+	let last = (type(D.openbox_dns_replan_at) == 'int') ? D.openbox_dns_replan_at : 0;
+
+	if (last > 0 && (now - last) < D_OB_DNS_REPLAN_COOLDOWN)
+		return false;
+
+	let m = D.model;
+
+	if (type(m) != 'object')
+		return false;
+
+	let pols = [];
+
+	try { pols = sw_model_openbox_policies(m); } catch (e) { pols = []; }
+
+	for (let i = 0; i < length(pols); i++) {
+		let p = pols[i];
+		let doms = (type(p) == 'object' && type(p.domain) == 'array') ? p.domain : [];
+
+		if (length(doms) > 0) {
+			D.openbox_dns_reapplied = true;
+			D.openbox_dns_replan_at = now;
+			d_schedule_reconfigure(800, 'openbox-dns-resolved');
+			return true;
+		}
+	}
+
+	/* 没有域名类服务器：不需要补 */
+	D.openbox_dns_reapplied = true;
+	return false;
+};
+
+/* 心跳里的周期解析：成功后若订阅域名还没生成过 to-rule，补一次 reconfigure */
+d_dns_tick_and_replan = function() {
+	let r = d_dns_tick(null, false);
+
+	if (type(r) == 'object' && length((type(r.domains) == 'array') ? r.domains : []) > 0) {
+		d_openbox_dns_observe(r);
+		d_openbox_dns_replan();
+	}
+
+	return r;
 };
 
 // ---------------------------------------------------------------------------
@@ -19065,19 +22999,47 @@ d_heartbeat = function() {
 	}
 	d_lock_beat();
 
+	/*
+	 * nft 表刚被重建（generation 增加）→ 表里的集合元素是空的。
+	 *
+	 * reconfigure 是「整表原子替换」，域名集合的元素全靠 dns.uc 事后写入；
+	 * 80+ 个域名重新解析要 8~10 轮、每轮 30 秒续跑，等于重建后最长 5 分钟里
+	 * 订阅出口策略对「域名类服务器」完全不生效（真机实测集合反复被清空）。
+	 * 这里有 generation 变化就用 sds.last.bases 缓存一次性补回（毫秒级）。
+	 */
+	if (type(D.last_restored_gen) != 'int')
+		D.last_restored_gen = -1;
+
+	if (D.generation != D.last_restored_gen) {
+		let first = (D.last_restored_gen < 0);
+
+		D.last_restored_gen = D.generation;
+
+		/* 首次启动时表是新搭的，元素由随后的 DNS 轮次正常写入，不必补 */
+		if (first != true && D.generation > 0) {
+			try { sds_restore_sets(); } catch (e) { }
+		}
+	}
+
 	let now = sw_mono();
 
 	/* 自建解析：每 30 秒探一次，是否真的解析由 settings.dns.refresh 决定 */
 	/* 注意 sw_mono() 返回的是**秒**（clock(true)[0]），不是毫秒 */
 	if ((now - D.last_dns_at) >= 30) {
 		D.last_dns_at = now;
-		d_try2(d_dns_tick, null, false, 'dns-tick');
+		d_try2(d_dns_tick_and_replan, null, null, 'dns-tick');
 	}
 
 	/* 代理出站按目标 IP 选路：每 30 秒扫一次 conntrack，首次有流量时记一条 */
 	if ((now - D.last_proxy_routes_at) >= 30) {
 		D.last_proxy_routes_at = now;
 		d_try2(d_proxy_routes_tick, null, null, 'proxy-routes-tick');
+	}
+
+	/* 订阅出口：每 60 秒检查一次（真正读文件由配置文件 md5 哈希变化 / 失败重试决定） */
+	if ((now - D.last_openbox_at) >= 60) {
+		D.last_openbox_at = now;
+		d_try0(d_openbox_tick, 'openbox-tick');
 	}
 
 	/* 策略命中：每 3 秒读一次 nft 计数器并记日志（实时性） */
@@ -19139,11 +23101,14 @@ d_main = function() {
 
 	d_heartbeat_start();
 
+	// 订阅出口：先读 Open-Box 配置，保证首次下发就带订阅策略
+	d_try0(d_openbox_initial, 'openbox-initial');
+
 	// 首次全量下发（走事务：预检 → 快照 → 应用 → 校验）
 	d_apply('start', { keep_override: true });
 	d_write_status('start');
 
-	// GEO 自动更新定时器（config geo：enabled + auto_update + update_interval 小时）
+	// GEO 自动更新定时器（config geo：enabled + auto_update + daily_time 每天几点）
 	d_geo_timer_start();
 
 	// 主循环

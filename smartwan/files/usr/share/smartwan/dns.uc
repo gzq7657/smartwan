@@ -205,8 +205,10 @@ function sw_dns_nftset_supported() {
 // 返回 [{ sec, base, domains:[...] }]，按策略顺序；同一策略内域名去重排序
 function sdf_desired(m) {
 	let out = [];
-	let policies = (m != null && type(m.policies) == 'array') ? m.policies : [];
+	let policies = [];
 	let seen = {};
+
+	try { policies = sw_model_policy_targets(m); } catch (e) { policies = []; }
 
 	/*
 	 * mode=self/own 时本插件自己解析域名并填集合（见文件末尾「自建域名解析」），
@@ -219,9 +221,8 @@ function sdf_desired(m) {
 	for (let i = 0; i < length(policies); i++) {
 		let p = policies[i];
 		if (type(p) != 'object') continue;
-		if (!sw_bool(p.enabled)) continue;
 
-		let raw = p.dst_domain;
+		let raw = p.domain;
 		if (type(raw) == 'string') raw = [ raw ];
 		if (type(raw) != 'array' || length(raw) == 0) continue;
 
@@ -493,7 +494,8 @@ let SDS = {
 	bad: { },        // 上游 DNS 连续失败次数：失败多的这轮排后面，免得每轮先等死上游超时
 	bad_at: { },     // 上游最近一次失败的时间（epoch），用于退避
 	line_ok: null,   // 上次解析成功的线路名（下次优先用这条）
-	line_bad: { }    // 线路连续失败次数：{ 线路名: count }
+	line_bad: { },   // 线路连续失败次数：{ 线路名: count }
+	round_cache: null // 单轮解析缓存：同一域名被多个策略引用时只查一次 DNS
 };
 
 const SDS_CACHE_PATH = "/var/run/smartwan/dns.json";
@@ -507,8 +509,42 @@ const SDS_NSLOOKUP = "nslookup";
  * 真机踩过：上游不可达时 nslookup 会一直等到超时，6 个域名 x 2 种记录 x 10 秒 ≈ 2 分钟，
  * 守护进程是单线程 uloop，这段时间里 ubus（含 LuCI 页面）全部无响应。
  * 所以单次查询压到 3 秒，整轮超预算就停下、其余域名沿用上次结果。 */
+/*
+ * 解析轮转游标：域名数量（订阅 + 用户策略）可能远超单轮预算能覆盖的数量。
+ *
+ * 真机验证：5 个订阅 + 用户策略共 81 个域名，单轮 8 秒预算大约只够解析 8~10 个；
+ * 固定「每轮从头遍历」会让第 10 个之后的域名**永远**拿到「预算已用完」，
+ * 订阅策略的 ip rule 也就永远补不全。
+ * 这里记录本轮断点，下一轮从断点继续，绕回开头 —— 几轮就能把整圈走完。
+ */
+let SDS_CURSOR = 0;
+
+/* 批量并发解析（见 /usr/sbin/smartwan-dnsbatch） */
+const SDS_BATCH_BIN = "/usr/sbin/smartwan-dnsbatch";
+const SDS_BATCH_CONC = 16;      /* 并发进程数：低端路由器上 16 已经足够 */
+const SDS_BATCH_TIMEOUT = 30;   /* 一次批量的整体超时（不是单域名） */
+const SDS_BATCH_IN = "/tmp/sw_dns_batch.in";
+
+/*
+ * 批量并发解析之外的「逐个重试」额度（域名数）。
+ *
+ * 为什么必须有额度：逐个重试是「多上游 × A/AAAA × 换线路」，单个域名最坏能拖十几秒。
+ * 批量失败几十个域名时若全部逐个重试，单轮会阻塞主循环几十秒 ——
+ * 真机实测这期间 ubus（含 LuCI 页面）全部超时，守护进程看起来像挂了。
+ * 批次已经用主上游查过一遍，这里只给少数「值得再试」的名额。
+ */
+const SDS_RETRY_BUDGET = 5;
+
+/* 单次查询超时（秒）：上游不可达时 nslookup 会一直等到超时，必须硬限 */
 const SDS_QUERY_TIMEOUT = 2;
-const SDS_ROUND_BUDGET = 8;
+
+/*
+ * 单轮预算：用户要求不设预算 —— 一轮就把所有域名解析完。
+ * 靠的是「批量并发」本身足够快（真机 77 个域名约 6 秒），
+ * 以及 d_dns_tick 里的「正在解析」重叠保护（见 daemon.uc）。
+ * 这里保留一个极大的安全值，仅用于防止异常情况（上游全黑洞时）永久卡住。
+ */
+const SDS_ROUND_BUDGET = 600;
 
 /* 上游连续失败 SDS_BAD_LIMIT 次后进入退避：SDS_BAD_COOLDOWN 秒内不再尝试。
  * 否则上游全死时每轮都要把「域名 × 记录 × 超时」等一遍，守护进程会长时间不响应 ubus。 */
@@ -829,9 +865,411 @@ function sds_nslookup(domain, server, want6) {
 	return out;
 }
 
+/* ------------------------------------------------------------------ 按策略出口分组 */
+
+/* 读当前 dns_guard 实际用的线路 mark（切换前记下来，解析完要恢复） */
+function sds_dns_guard_current_mark() {
+	let r = null;
+
+	try {
+		r = sw_run("nft list chain inet smartwan out 2>/dev/null"
+		           + " | grep 'sw_dns_guard' | grep -o 'mark set 0x[0-9a-fA-F]*' | head -1", 10);
+	}
+	catch (e) { r = null; }
+
+	if (type(r) != "object" || type(r["out"]) != "string")
+		return null;
+
+	let t = sw__trim(r["out"]);
+
+	if (length(t) == 0)
+		return null;
+
+	let pos = index(t, "0x");
+
+	if (pos < 0)
+		return null;
+
+	let h = substr(t, pos);
+
+	try { return int(hex(h)); } catch (e) { return null; }
+}
+
+/*
+ * 策略 target → 线路 mark。
+ *
+ * 线路表在 m.byName（不是 m.ifaces，真机踩过：用 m.ifaces[tgt] 永远取不到，
+ * 结果所有分组都退化成「默认出口」，等于按出口解析完全没生效）。
+ *
+ * balance / main / proxy / block / 未命中 → null（表示沿用默认 dns_guard）。
+ */
+function sds_mark_for_target(m, tgt) {
+	if (type(tgt) != "string" || length(tgt) == 0)
+		return null;
+
+	if (type(m) != "object" || type(m["byName"]) != "object")
+		return null;
+
+	let rt = null;
+
+	try { rt = sw__model_resolve_target(m["byName"], tgt); } catch (e) { rt = null; }
+
+	if (type(rt) != "object" || rt["kind"] != "iface")
+		return null;
+
+	let ifc = rt["iface"];
+
+	if (type(ifc) != "object" || ifc["enabled"] == false)
+		return null;
+
+	let mk = ifc["mark"];
+
+	if (type(mk) != "int" && type(mk) != "double")
+		return null;
+
+	return int(mk);
+}
+
+/* 兜底：settings.dns.line 对应的 mark（读不到现网 guard 时用它恢复） */
+function sds_dns_guard_default_mark(m, conf) {
+	let line = (type(conf) == "object" && type(conf["line"]) == "string") ? conf["line"] : "auto";
+
+	if (line == "none")
+		return null;
+
+	let mk = sds_mark_for_target(m, line);
+
+	if (mk != null)
+		return mk;
+
+	/* auto：模型里的第一条启用线路 */
+	if (type(m) != "object" || type(m["ifaces"]) != "object")
+		return null;
+
+	let best = null;
+
+	for (let nm in m["ifaces"]) {
+		let ifc = m["ifaces"][nm];
+
+		if (type(ifc) != "object" || ifc["enabled"] == false)
+			continue;
+
+		let t = ifc["mark"];
+
+		if (type(t) != "int" && type(t) != "double")
+			continue;
+
+		if (best == null || int(ifc["index"]) < int(m["ifaces"][best]["index"]))
+			best = nm;
+	}
+
+	if (best == null)
+		return null;
+
+	return int(m["ifaces"][best]["mark"]);
+}
+
+/*
+ * 按「策略出口线路」把域名分组。
+ *
+ * 返回 { v4: { "<mark>": [域名…] }, v6: { "<mark>": [域名…] } }
+ *   mark 为 "0" 表示该策略没有指定线路（balance/main/未命中）→ 走默认 guard。
+ *
+ * 为什么要分 v4/v6 两套：一个订阅的两条策略出口可能不同（line4=wan、line6=wan16），
+ * 而 A 与 AAAA 是两次独立查询，必须各自走对应线路的出口。
+ */
+function sds_group_by_egress(m) {
+	let g4 = {}, g6 = {};
+	let seen4 = {}, seen6 = {};
+
+	let pols = [];
+
+	try { pols = sw_model_policy_targets(m); } catch (e) { pols = []; }
+
+	/*
+	 * 优先级（用户明确）：策略路由规则 ＞ 订阅策略指定出口 ＞ proxy_line。
+	 *
+	 * sw_model_policy_targets 本来就按「用户策略在前、订阅策略在后」返回，
+	 * 所以这里按自然顺序占位即可：同一域名若既属于某条用户策略、又是某订阅的
+	 * 服务器域名，就按**用户策略的出口**解析 —— 与分流优先级保持一致。
+	 */
+	for (let i = 0; i < length(pols); i++) {
+		let p = pols[i];
+
+		if (type(p) != "object")
+			continue;
+
+		let doms = (type(p["domain"]) == "array") ? p["domain"] : [];
+
+		if (length(doms) == 0)
+			continue;
+
+		let fam = (type(p["family"]) == "string") ? p["family"] : "both";
+		let mk = sds_mark_for_target(m, p["target"]);
+		let key = (mk == null) ? "0" : ("" + mk);
+
+		if (fam != "ipv6") {
+			if (type(g4[key]) != "array")
+				g4[key] = [];
+
+			for (let k = 0; k < length(doms); k++) {
+				let d = trim(lc("" + doms[k]));
+
+				if (length(d) == 0 || seen4[d] == true)
+					continue;
+
+				seen4[d] = true;
+				sw__push(g4[key], d);
+			}
+		}
+
+		if (fam != "ipv4") {
+			if (type(g6[key]) != "array")
+				g6[key] = [];
+
+			for (let k = 0; k < length(doms); k++) {
+				let d = trim(lc("" + doms[k]));
+
+				if (length(d) == 0 || seen6[d] == true)
+					continue;
+
+				seen6[d] = true;
+				sw__push(g6[key], d);
+			}
+		}
+	}
+
+	return { v4: g4, v6: g6 };
+}
+
+/* ------------------------------------------------------------------ 批量并发解析 */
+/*
+ * 一次调用 smartwan-dnsbatch，把整批域名并发查完，返回 { domain: {v4,v6,server,at,ok} }。
+ *
+ * 这是订阅场景的性能关键路径：5 个 Open-Box 订阅 + 用户策略共 80+ 个唯一域名，
+ * 逐域名串行解析在单轮 8 秒预算里只能覆盖 8~10 个。批量并发后一轮就能覆盖全部，
+ * 只有「批量也没拿到」的少数域名才落到下面的逐个重试（多上游 + 换线路）。
+ */
+function sds_batch_resolve(domains, conf, m) {
+	let out = {};
+
+	if (type(domains) != "array" || length(domains) == 0)
+		return out;
+
+	/* 只用第一个不在退避中的上游：批量阶段不做多上游重试，失败留给逐个重试 */
+	let servers = sds_servers_ordered(conf);
+	let srv = null;
+
+	for (let i = 0; i < length(servers); i++) {
+		if (sds_cooling(servers[i]) != true) {
+			srv = servers[i];
+			break;
+		}
+	}
+
+	if (srv == null)
+		return out;
+
+	/* 去重后的待解析域名 */
+	let uniq = [];
+	let seen = {};
+
+	for (let i = 0; i < length(domains); i++) {
+		let d = trim("" + domains[i]);
+
+		if (length(d) == 0 || seen[d] == true)
+			continue;
+
+		seen[d] = true;
+		sw__push(uniq, d);
+	}
+
+	if (length(uniq) == 0)
+		return out;
+
+	/*
+	 * 按策略出口分组：CDN 会按「查询来源的出口线路」返回最近 IP，
+	 * 所以某个订阅的服务器域名必须从该订阅自己的出口线路查询。
+	 */
+	let g = sds_group_by_egress(m);
+	let jobs = [];
+	let covered = {};
+
+	for (let k4 in g["v4"]) {
+		let mk = (k4 == "0") ? null : int(k4);
+
+		sw__push(jobs, { type: "a", mark: mk, names: g["v4"][k4] });
+
+		for (let i = 0; i < length(g["v4"][k4]); i++)
+			covered[g["v4"][k4][i]] = true;
+	}
+
+	for (let k6 in g["v6"]) {
+		let mk = (k6 == "0") ? null : int(k6);
+
+		sw__push(jobs, { type: "aaaa", mark: mk, names: g["v6"][k6] });
+
+		for (let i = 0; i < length(g["v6"][k6]); i++)
+			covered[g["v6"][k6][i]] = true;
+	}
+
+	/* 不属于任何策略的域名（线路探测目标等）走默认 guard，一次查完 A+AAAA */
+	let rest = [];
+
+	for (let i = 0; i < length(uniq); i++) {
+		if (covered[uniq[i]] != true)
+			sw__push(rest, uniq[i]);
+	}
+
+	if (length(rest) > 0)
+		sw__push(jobs, { type: "both", mark: null, names: rest });
+
+	if (length(jobs) == 0)
+		return out;
+
+	/* 记录原 guard mark，全部组解析完后恢复 */
+	/*
+	 * 解析完要恢复的 mark：用**配置推导**的默认值，而不是读现网规则。
+	 * 读现网会「自我延续」：万一上次没恢复成功，这次就把错误的值当成基线再恢复回去。
+	 */
+	let orig_mark = sds_dns_guard_default_mark(m, conf);
+	let switched = false;
+
+	for (let ji = 0; ji < length(jobs); ji++) {
+		let job = jobs[ji];
+		let names = job["names"];
+
+		if (type(names) != "array" || length(names) == 0)
+			continue;
+
+		/* 切到该组策略出口线路（mark=null 表示沿用默认） */
+		if (job["mark"] != null) {
+			let swres = null;
+
+			try { swres = sw__nft_dns_guard_switch(conf, job["mark"]); } catch (e) { swres = null; }
+
+			if (type(swres) == "object" && swres["ok"] == true)
+				switched = true;
+		}
+
+		sw_logx("dns", "debug", sprintf("按出口解析第 %d/%d 组：%s，%d 个域名，出口 mark %s",
+		                      ji + 1, length(jobs), job["type"], length(names),
+		                      (job["mark"] != null) ? sw_hexstr(int(job["mark"])) : "默认"));
+
+		let txt = "";
+
+		for (let k = 0; k < length(names); k++)
+			txt = txt + names[k] + "\n";
+
+		try { sw__fs_write(SDS_BATCH_IN, txt); } catch (e) { continue; }
+
+		let cmd = SDS_BATCH_BIN + " " + srv + " " + SDS_BATCH_CONC
+		          + " --type=" + job["type"] + " < " + SDS_BATCH_IN;
+		let r = null;
+
+		try { r = sw_run(cmd, SDS_BATCH_TIMEOUT); } catch (e) { r = null; }
+
+		if (type(r) != "object" || type(r["out"]) != "string")
+			continue;
+
+		/* 解析输出并合并（同一域名可能在 v4 组和 v6 组各出现一次） */
+		let lines = split(r["out"], "\n");
+
+		for (let li = 0; li < length(lines); li++) {
+			let ln = trim(lines[li]);
+
+			if (length(ln) == 0)
+				continue;
+
+			let parts = split(ln, "|");
+
+			if (length(parts) < 3)
+				continue;
+
+			let d = trim(parts[0]);
+
+			if (length(d) == 0)
+				continue;
+
+			let e = out[d];
+
+			if (type(e) != "object")
+				e = { domain: d, v4: [], v6: [], server: srv, at: time(), ok: true, error: null };
+
+			let t4 = split("" + parts[1], " ");
+
+			for (let k = 0; k < length(t4); k++) {
+				let x = trim(t4[k]);
+
+				if (length(x) == 0)
+					continue;
+
+				let n = null;
+
+				try { n = sw__norm_v4(x); } catch (e2) { n = null; }
+
+				if (n != null && index(join(" ", e["v4"]), n) < 0)
+					sw__push(e["v4"], n);
+			}
+
+			let t6 = split("" + parts[2], " ");
+
+			for (let k = 0; k < length(t6); k++) {
+				let x = trim(t6[k]);
+
+				if (length(x) == 0)
+					continue;
+
+				let n = null;
+
+				try { n = sw__norm_v6(x); } catch (e2) { n = null; }
+
+				if (n != null && index(join(" ", e["v6"]), n) < 0)
+					sw__push(e["v6"], n);
+			}
+
+			if ((length(e["v4"]) + length(e["v6"])) == 0)
+				continue;
+
+			out[d] = e;
+		}
+	}
+
+	/*
+	 * 恢复 guard。
+	 * 必须有兜底：真机出现过「读不到原 mark」导致 guard 停在最后一条线路上，
+	 * 之后本机所有 DNS（含 dnsmasq 转发）都从那条线出去，很难察觉。
+	 */
+	if (switched == true) {
+		let back = orig_mark;
+
+		if (back == null)
+			back = sds_dns_guard_default_mark(m, conf);
+
+		if (back != null) {
+			let rok = null;
+
+			try { rok = sw__nft_dns_guard_switch(conf, back); } catch (e) { rok = null; }
+
+			if (type(rok) != "object" || rok["ok"] != true)
+				sw_logx("dns", "warn", "dns_guard 未能恢复原线路 mark（本机解析可能仍走临时线路），可执行 ubus call smartwan reconfigure 复位");
+		}
+	}
+
+	return out;
+}
+
 /* 解析一个域名：依次尝试上游，A 与 AAAA 都要 */
 function sds_resolve(domain, conf) {
 	let res = { domain: domain, v4: [], v6: [], server: null, at: time(), ok: false, error: null };
+
+	/* 同一轮里同一个域名被 v4/v6 两条订阅策略同时引用：只查一次 DNS */
+	if (type(SDS["round_cache"]) == "object" && type(SDS["round_cache"][domain]) == "object") {
+		let c = SDS["round_cache"][domain];
+
+		return { domain: c["domain"], v4: c["v4"], v6: c["v6"], server: c["server"],
+		         at: c["at"], ok: c["ok"], error: c["error"], stale: c["stale"] };
+	}
 
 	let servers = sds_servers_ordered(conf);
 	let live = [];
@@ -872,6 +1310,13 @@ function sds_resolve(domain, conf) {
 
 	if (res["ok"] != true && res["error"] == null)
 		res["error"] = "没有可用的上游 DNS";
+
+	if (res["ok"] == true && type(SDS["round_cache"]) == "object") {
+		SDS["round_cache"][domain] = {
+			domain: domain, v4: res["v4"], v6: res["v6"], server: res["server"],
+			at: res["at"], ok: res["ok"], error: res["error"], stale: res["stale"]
+		};
+	}
 
 	return res;
 }
@@ -1169,16 +1614,19 @@ function sds_filter_addrs(addrs, want6, m) {
 function sds_targets(m, conf) {
 	let out = [];
 	let seen = {};
+	let plain = {};
 
-	let policies = (m != null && type(m.policies) == "array") ? m.policies : [];
+	let policies = [];
+
+	try { policies = sw_model_policy_targets(m); } catch (e) { policies = []; }
 
 	for (let i = 0; i < length(policies); i++) {
 		let p = policies[i];
 
-		if (type(p) != "object" || !sw_bool(p["enabled"]))
+		if (type(p) != "object")
 			continue;
 
-		let raw = p["dst_domain"];
+		let raw = p["domain"];
 
 		if (type(raw) == "string")
 			raw = [ raw ];
@@ -1187,15 +1635,24 @@ function sds_targets(m, conf) {
 			continue;
 
 		let base = sdf_set_base(p["name"]);
+		let agg = sw_bool(p["agg_only"]);
 
 		for (let k = 0; k < length(raw); k++) {
 			let d = (type(raw[k]) == "string") ? trim(lc(raw[k])) : "";
 
-			if (length(d) == 0 || seen[d] != null)
+			if (length(d) == 0)
 				continue;
 
-			seen[d] = true;
-			sw__push(out, { domain: d, base: base, policy: p["name"] });
+			/* 同一域名可能同时出现在用户策略与订阅策略里：按「集合 + 域名」去重，
+			 * 两个集合都要拿到解析结果（以前只按域名去重，后一个集合会永远空着）。 */
+			let dk = base + "|" + d;
+
+			if (seen[dk] != null)
+				continue;
+
+			seen[dk] = true;
+			plain[d] = true;
+			sw__push(out, { domain: d, base: base, policy: p["name"], agg_only: agg });
 		}
 	}
 
@@ -1218,14 +1675,14 @@ function sds_targets(m, conf) {
 			for (let k = 0; k < length(track); k++) {
 				let d = (type(track[k]) == "string") ? trim(lc(track[k])) : "";
 
-				if (length(d) == 0 || seen[d] != null)
+				if (length(d) == 0 || plain[d] == true)
 					continue;
 
 				/* 只处理域名探测目标，字面 IP 不需要解析 */
 				if (sdf_is_ip_literal(d))
 					continue;
 
-				seen[d] = true;
+				plain[d] = true;
 				sw__push(out, { domain: d, base: null, policy: null });
 			}
 		}
@@ -1247,8 +1704,44 @@ function sdf_is_ip_literal(s) {
 
 /* 把解析结果写进策略集合（先 flush 再批量加，保证不残留过期地址） */
 function sds_write_sets(m, results, conf) {
-	let out = { sets: 0, elements: 0, errors: [] };
+	let out = { sets: 0, elements: 0, errors: [], bases: {} };
 	let bybase = {};
+
+	/*
+	 * 聚合集合里除了 DNS 解析出的地址，还要包含策略自带的**字面 IP**
+	 * （订阅策略的 dst4/dst6 不再内联进 nft 规则，改由集合承载）。
+	 * 这里先从模型取「集合基名 → 字面 IP」，写入时合并进去，
+	 * 否则 sw__nft_set_replace 的 flush 会把它们冲掉。
+	 */
+	let litmap = {};
+
+	try {
+		let pols = sw_model_policy_targets(m);
+
+		for (let i = 0; i < length(pols); i++) {
+			let p = pols[i];
+
+			if (type(p) != "object" || !sw_bool(p["agg_only"]))
+				continue;
+
+			let base = sdf_set_base(p["name"]);
+			let l4 = (type(p["dst4"]) == "array") ? p["dst4"] : [];
+			let l6 = (type(p["dst6"]) == "array") ? p["dst6"] : [];
+
+			if ((length(l4) + length(l6)) == 0)
+				continue;
+
+			if (type(litmap[base]) != "object")
+				litmap[base] = { v4: [], v6: [] };
+
+			for (let k = 0; k < length(l4); k++)
+				sw__push(litmap[base]["v4"], l4[k]);
+
+			for (let k = 0; k < length(l6); k++)
+				sw__push(litmap[base]["v6"], l6[k]);
+		}
+	}
+	catch (e) { litmap = {}; }
 
 	for (let i = 0; i < length(results); i++) {
 		let r = results[i];
@@ -1276,6 +1769,36 @@ function sds_write_sets(m, results, conf) {
 		r["used_v6"] = v6;
 	}
 
+	/* 把字面 IP 并进聚合集合（去重；顺序保持「解析结果在前、字面 IP 在后」） */
+	for (let base in bybase) {
+		let lit = litmap[base];
+
+		if (type(lit) != "object")
+			continue;
+
+		let b = bybase[base];
+
+		for (let fi = 0; fi < 2; fi++) {
+			let key = (fi == 0) ? "v4" : "v6";
+			let lit_arr = (type(lit[key]) == "array") ? lit[key] : [];
+			let cur = b[key];
+			let seen = {};
+
+			for (let k = 0; k < length(cur); k++)
+				seen["" + cur[k]] = true;
+
+			for (let k = 0; k < length(lit_arr); k++) {
+				let a = lit_arr[k];
+
+				if (type(a) != "string" || seen[a] == true)
+					continue;
+
+				seen[a] = true;
+				sw__push(cur, a);
+			}
+		}
+	}
+
 	for (let base in bybase) {
 		let b = bybase[base];
 		let names = [ [ base + "_v4", b["v4"] ], [ base + "_v6", b["v6"] ] ];
@@ -1295,6 +1818,12 @@ function sds_write_sets(m, results, conf) {
 			if (type(r) == "object" && r["ok"] == true) {
 				out["sets"] = out["sets"] + 1;
 				out["elements"] = out["elements"] + length(addrs);
+
+				/* 同时把「聚合后的最终内容」记下来，供表重建后恢复 */
+				if (i == 0)
+					out["bases"][base] = { v4: addrs, v6: [] };
+				else
+					out["bases"][base]["v6"] = addrs;
 			}
 			else {
 				sw__push(out["errors"], "写入集合 " + setname + " 失败："
@@ -1303,11 +1832,15 @@ function sds_write_sets(m, results, conf) {
 		}
 	}
 
-	/* 逐域名独立集合（供 nft 逐域名计数器） */
+	/* 逐域名独立集合（供 nft 逐域名计数器）。
+	 * 订阅策略（agg_only）不建逐域名集合：nft 只引用聚合集合，少 2×域名数 个 set。 */
 	for (let i = 0; i < length(results); i++) {
 		let r = results[i];
 
 		if (type(r) != "object" || r["base"] == null)
+			continue;
+
+		if (r["agg_only"] == true)
 			continue;
 
 		let dsuf = sw__nft_domain_suffix(r["domain"]);
@@ -1331,6 +1864,54 @@ function sds_write_sets(m, results, conf) {
 	}
 
 	return out;
+}
+
+/*
+ * 从上次解析缓存恢复集合元素（表重建后立即调用）。
+ *
+ * 为什么需要：
+ *   reconfigure 是「重建整张 nft 表」—— ruleset 里的集合是空的，元素完全靠
+ *   DNS 解析事后写入。80+ 个域名的场景下，重新解析要 8~10 轮、每轮 30 秒续跑，
+ *   也就是重建后最长 5 分钟里，订阅出口策略对「域名类服务器」完全不生效。
+ *   有了 bases 缓存，重建后一次 nft 调用就能把元素补回去（毫秒级）。
+ */
+function sds_restore_sets() {
+	let doc = sw_dns_self_status();
+
+	if (type(doc) != "object")
+		return 0;
+
+	let bases = doc["bases"];
+
+	if (type(bases) != "object")
+		return 0;
+
+	let n = 0;
+
+	for (let base in bases) {
+		let b = bases[base];
+
+		if (type(b) != "object")
+			continue;
+
+		if (type(sw__nft_set_exists) != "function")
+			break;
+
+		if (sw__nft_set_exists(base + "_v4") == true) {
+			sw__nft_set_replace(base + "_v4", (type(b["v4"]) == "array") ? b["v4"] : []);
+			n++;
+		}
+
+		if (sw__nft_set_exists(base + "_v6") == true) {
+			sw__nft_set_replace(base + "_v6", (type(b["v6"]) == "array") ? b["v6"] : []);
+			n++;
+		}
+	}
+
+	if (n > 0)
+		sw_logx("dns", "debug", sprintf("表重建后从缓存恢复 %d 个集合的元素", n));
+
+	return n;
 }
 
 /* 上一次解析成功的记录（用来在本轮失败时沿用地址） */
@@ -1382,7 +1963,40 @@ function sw_dns_self_clear() {
  * 主入口：解析全部策略域名并写集合。
  * opts.force = true 时忽略刷新周期（手动「立即解析」/配置变更时）。
  */
+/*
+ * 重入保护。
+ *
+ * 预算去掉后一轮解析可能要跑几十秒（域名极多、或上游很慢），而心跳每 30 秒
+ * 就会调一次 —— 没有这层保护就会叠加多轮并发解析，抢 CPU、互相覆盖 SDS 状态。
+ * 实现方式：导出的 sw_dns_self_refresh 只做壳，真正的逻辑在 sds_refresh_impl，
+ * 用 SDS.busy 保证同一时刻只有一轮。
+ */
 function sw_dns_self_refresh(m, opts) {
+	if (SDS.busy == true) {
+		return { ok: true, skipped: true, busy: true,
+		         reason: "上一轮自建解析还在进行中，本次跳过",
+		         domains: [], sets: 0, elements: 0, errors: [] };
+	}
+
+	SDS.busy = true;
+
+	let r = null;
+
+	try {
+		r = sds_refresh_impl(m, opts);
+	}
+	catch (e) {
+		SDS.busy = false;
+		try { sw_logx("dns", "err", "自建解析异常：" + ("" + e)); } catch (e2) { }
+		return { ok: false, skipped: false, domains: [], sets: 0, elements: 0, errors: [ "" + e ] };
+	}
+
+	SDS.busy = false;
+
+	return r;
+}
+
+function sds_refresh_impl(m, opts) {
 	let o = (type(opts) == "object") ? opts : {};
 	let conf = sds_conf(m);
 	let res = { ok: true, skipped: false, reason: null, domains: [], sets: 0, elements: 0, errors: [] };
@@ -1408,10 +2022,21 @@ function sw_dns_self_refresh(m, opts) {
 
 	let now = time();
 
-	if (o["force"] != true && SDS.at > 0 && (now - SDS.at) < conf["refresh"]) {
+	/*
+	 * 上一轮超预算 = 还有域名没轮到解析。这时不能等满 refresh（默认 300 秒），
+	 * 否则 80+ 个域名的订阅场景要几十分钟才能解析完。
+	 * 用一个较短的「续跑间隔」，几轮就能把整圈走完。
+	 */
+	let pending = (SDS_CURSOR > 0);
+	let wait = pending ? 30 : conf["refresh"];
+
+	if (o["force"] != true && SDS.at > 0 && (now - SDS.at) < wait) {
 		res["skipped"] = true;
-		res["reason"] = "未到刷新周期（" + conf["refresh"] + " 秒）";
+		res["reason"] = pending
+			? ("上一轮还有域名未解析，等 " + wait + " 秒续跑（已解析到第 " + SDS_CURSOR + " 个）")
+			: ("未到刷新周期（" + conf["refresh"] + " 秒）");
 		res["sets"] = (SDS.last != null) ? SDS.last["sets"] : 0;
+		res["pending"] = pending;
 		return res;
 	}
 
@@ -1421,23 +2046,77 @@ function sw_dns_self_refresh(m, opts) {
 	let over_budget = false;
 	let stale_n = 0;
 
-	for (let i = 0; i < length(targets); i++) {
+	/* 同一轮里 v4/v6 订阅策略会引用同一批域名：只查一次 */
+	SDS.round_cache = {};
+
+	/*
+	 * 按轮转顺序遍历：从上次断点开始，绕回到开头。
+	 * 超预算后**立即停止尝试**，但 results 仍然补齐（用 stale 沿用或空结果），
+	 * 这样 sds_write_sets 拿到的集合不会因为轮转而丢域名。
+	 */
+	/*
+	 * 先批量并发解析整批：80+ 个域名大约 3~5 秒一次拿完，
+	 * 只有「批量也没拿到」的少数域名才落到下面的逐个重试（多上游 + 换线路）。
+	 */
+	let batch = {};
+
+	try {
+		let names = [];
+
+		for (let bi = 0; bi < length(targets); bi++)
+			sw__push(names, targets[bi]["domain"]);
+
+		batch = sds_batch_resolve(names, conf, m);
+	}
+	catch (e) { batch = {}; }
+
+	let batch_n = 0;
+
+	for (let bd in batch)
+		batch_n = batch_n + 1;
+
+	if (batch_n > 0)
+		sw_logx("dns", "debug", sprintf("批量并发解析：%d/%d 个域名拿到地址", batch_n, length(targets)));
+
+	let n_tgt = length(targets);
+	let cursor0 = (n_tgt > 0 && SDS_CURSOR >= 0 && SDS_CURSOR < n_tgt) ? SDS_CURSOR : 0;
+	let retry_n = 0;
+
+	for (let oi = 0; oi < n_tgt; oi++) {
+		let i = (cursor0 + oi) % n_tgt;
 		let t = targets[i];
 		let r = null;
+		let got = (type(batch[t["domain"]]) == "object") ? batch[t["domain"]] : null;
 
-		if (over_budget == true) {
-			r = { domain: t["domain"], v4: [], v6: [], server: null, at: time(), ok: false,
-			      error: "本轮解析预算（" + SDS_ROUND_BUDGET + " 秒）已用完" };
+		if (got != null) {
+			/* 批量已拿到：直接采用，不占逐个重试的预算 */
+			r = { domain: t["domain"], v4: got["v4"], v6: got["v6"], server: got["server"],
+			      at: got["at"], ok: true, error: null };
 		}
-		else {
+		else if (over_budget == true) {
+			r = { domain: t["domain"], v4: [], v6: [], server: null, at: time(), ok: false,
+			      error: "本轮解析预算（" + SDS_ROUND_BUDGET + " 秒）已用完，下次轮到时继续" };
+		}
+		else if (retry_n < SDS_RETRY_BUDGET) {
+			retry_n = retry_n + 1;
 			r = sds_resolve_failover(t["domain"], conf, m, t0);
 
-			if ((time() - t0) >= SDS_ROUND_BUDGET)
+			if ((time() - t0) >= SDS_ROUND_BUDGET) {
 				over_budget = true;
+
+				/* 下一轮从这里继续（跳过当前这个，它已经尝试过了） */
+				SDS_CURSOR = (i + 1) % n_tgt;
+			}
+		}
+		else {
+			/* 超出重试额度：本轮判失败，下轮批量会再试一次 */
+			r = { domain: t["domain"], v4: [], v6: [], server: null, at: time(), ok: false,
+			      error: "批量未拿到，且超出本轮逐个重试额度（" + SDS_RETRY_BUDGET + " 个）" };
 		}
 
 		r["base"] = t["base"];
 		r["policy"] = t["policy"];
+		r["agg_only"] = (t["agg_only"] == true);
 
 		/* 本轮失败时不要清空集合：沿用上次解析到的地址，否则上游抖动一下就会
 		   把集合清空、域名策略瞬间失效（线路照旧，但分流目标丢了）。 */
@@ -1478,10 +2157,17 @@ function sw_dns_self_refresh(m, opts) {
 		sw__push(results, r);
 	}
 
+	/* 整圈都在预算内走完 → 下轮从头开始 */
+	if (over_budget != true)
+		SDS_CURSOR = 0;
+
 	res["stale"] = stale_n;
 	res["over_budget"] = over_budget;
+	res["cursor"] = SDS_CURSOR;
 
 	let w = sds_write_sets(m, results, conf);
+
+	SDS.round_cache = null;
 
 	res["sets"] = w["sets"];
 	res["elements"] = w["elements"];
@@ -1523,6 +2209,7 @@ function sw_dns_self_refresh(m, opts) {
 		servers: conf["servers"],
 		line: conf["line"],
 		domains: domains_doc,
+		bases: (type(w["bases"]) == "object") ? w["bases"] : {},
 		sets: res["sets"],
 		elements: res["elements"],
 		stale: stale_n,

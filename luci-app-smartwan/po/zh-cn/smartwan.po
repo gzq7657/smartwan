@@ -9,7 +9,7 @@ msgstr ""
 "PO-Revision-Date: 2026-12-08 00:00+0800\n"
 "Last-Translator: smartwan maintainers\n"
 "Language-Team: Chinese (Simplified)\n"
-"Language: zh_Hans\n"
+"Language: zh-cn\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
@@ -444,8 +444,8 @@ msgid "添加"
 msgstr "添加"
 
 #: htdocs/luci-static/resources/view/smartwan/interfaces.js:155
-msgid "显示名"
-msgstr "显示名"
+msgid "线路备注"
+msgstr "线路备注"
 
 #: htdocs/luci-static/resources/view/smartwan/interfaces.js:158
 msgid "例如：联通500M"
@@ -1508,8 +1508,8 @@ msgid "刷新诊断"
 msgstr "刷新诊断"
 
 #: htdocs/luci-static/resources/view/smartwan/tools.js:247
-msgid "多线工具与诊断"
-msgstr "多线工具与诊断"
+msgid "工具与诊断"
+msgstr "工具与诊断"
 
 #: htdocs/luci-static/resources/view/smartwan/tools.js:249
 msgid "快照保存在 /etc/smartwan/snapshots/<时间戳>/，包含 uci 配置、dhcp 的 ipset 段、nft 规则集与应用记录。回滚会同时恢复配置与数据面。"
@@ -2679,4 +2679,291 @@ msgstr "Open-Box 内核进程"
 #: htdocs/luci-static/resources/view/smartwan/proxy.js
 msgid "分"
 msgstr "分"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "主路由表（不干预）"
+msgstr "主路由表（不干预）"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "自动（非兜底线路）"
+msgstr "自动（非兜底线路）"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "正在读取 Open-Box 配置…"
+msgstr "正在读取 Open-Box 配置…"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "请稍候"
+msgstr "请稍候"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "读取失败"
+msgstr "读取失败"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "立即读取 OpenBox"
+msgstr "立即读取 OpenBox"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "刷新页面"
+msgstr "刷新页面"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "订阅出口尚未启用：在上方打开「启用订阅出口」并保存后，才会定时读取 Open-Box 订阅并生成策略路由。"
+msgstr "订阅出口尚未启用：在上方打开「启用订阅出口」并保存后，才会定时读取 Open-Box 订阅并生成策略路由。"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "还没有读取到订阅：点「立即读取 OpenBox」或检查下方配置路径是否正确。"
+msgstr "还没有读取到订阅：点「立即读取 OpenBox」或检查下方配置路径是否正确。"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "没有订阅。请确认 Open-Box 已安装、已添加订阅并至少部署过一次（生成 /opt/open-box/etc/config.json）。"
+msgstr "没有订阅。请确认 Open-Box 已安装、已添加订阅并至少部署过一次（生成 /opt/open-box/etc/config.json）。"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "订阅（策略名）"
+msgstr "订阅（策略名）"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "服务器地址"
+msgstr "服务器地址"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "IPv4 出口"
+msgstr "IPv4 出口"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "IPv6 出口"
+msgstr "IPv6 出口"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "节点"
+msgstr "节点"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "IPv4 默认"
+msgstr "IPv4 默认"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "IPv6 默认"
+msgstr "IPv6 默认"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "最近一次读取的错误"
+msgstr "最近一次读取的错误"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "订阅出口"
+msgstr "订阅出口"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "读取设置"
+msgstr "读取设置"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "启用订阅出口"
+msgstr "启用订阅出口"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "读取间隔（小时）"
+msgstr "读取间隔（小时）"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "sing-box 运行配置"
+msgstr "sing-box 运行配置"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "默认 /opt/open-box/etc/config.json；从 outbounds[].server 读取节点地址。"
+msgstr "默认 /opt/open-box/etc/config.json；从 outbounds[].server 读取节点地址。"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "mihomo 运行配置"
+msgstr "mihomo 运行配置"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "默认 /opt/open-box/etc/mihomo.yaml；sing-box 配置不存在或节点更少时用它。"
+msgstr "默认 /opt/open-box/etc/mihomo.yaml；sing-box 配置不存在或节点更少时用它。"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "自动生成订阅策略路由"
+msgstr "自动生成订阅策略路由"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "订阅与出口"
+msgstr "订阅与出口"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "订阅出口设置已保存，点「保存并应用」后重新下发"
+msgstr "订阅出口设置已保存，点「保存并应用」后重新下发"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "保存失败"
+msgstr "保存失败"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "订阅出口设置已保存并重新下发"
+msgstr "订阅出口设置已保存并重新下发"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "保存或应用失败"
+msgstr "保存或应用失败"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "部分服务器地址已跳过或截断"
+msgstr "部分服务器地址已跳过或截断"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "跳过"
+msgstr "跳过"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "截断"
+msgstr "截断"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "还没有读取到订阅：点「立即读取 OpenBox」或检查上方配置路径是否正确。"
+msgstr "还没有读取到订阅：点「立即读取 OpenBox」或检查上方配置路径是否正确。"
+
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "默认出口"
+msgstr "默认出口"
+#: htdocs/luci-static/resources/view/smartwan/subscriptions.js
+msgid "不设置"
+msgstr "不设置"
+
+#: htdocs/luci-static/resources/view/smartwan/tools.js
+msgid "恢复默认配置"
+msgstr "恢复默认配置"
+
+#: htdocs/luci-static/resources/view/smartwan/tools.js
+msgid "危险操作"
+msgstr "危险操作"
+
+#: htdocs/luci-static/resources/view/smartwan/tools.js
+msgid "确认恢复默认配置"
+msgstr "确认恢复默认配置"
+
+#: htdocs/luci-static/resources/view/smartwan/tools.js
+msgid "现有配置会先备份到 /etc/config/smartwan.bak.<时间戳>"
+msgstr "现有配置会先备份到 /etc/config/smartwan.bak.<时间戳>"
+
+#: htdocs/luci-static/resources/view/smartwan/tools.js
+msgid "，恢复后如需找回可用 SSH 或文件管理拷回。"
+msgstr "，恢复后如需找回可用 SSH 或文件管理拷回。"
+
+#: htdocs/luci-static/resources/view/smartwan/tools.js
+msgid "已恢复默认配置"
+msgstr "已恢复默认配置"
+
+#: htdocs/luci-static/resources/view/smartwan/tools.js
+msgid "；原配置备份在 "
+msgstr "；原配置备份在 "
+
+#: htdocs/luci-static/resources/view/smartwan/tools.js
+msgid "恢复默认配置失败："
+msgstr "恢复默认配置失败："
+
+#: htdocs/luci-static/resources/view/smartwan/tools.js
+msgid "确认恢复"
+msgstr "确认恢复"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "IPv4"
+msgstr "IPv4"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "IPv6"
+msgstr "IPv6"
+
+#: htdocs/luci-static/resources/view/smartwan/interfaces.js
+msgid "自动发现的外网线路"
+msgstr "自动发现的外网线路"
+
+#: htdocs/luci-static/resources/view/smartwan/interfaces.js
+msgid "逻辑名"
+msgstr "逻辑名"
+
+#: htdocs/luci-static/resources/view/smartwan/interfaces.js
+msgid "network 接口"
+msgstr "network 接口"
+
+#: htdocs/luci-static/resources/view/smartwan/interfaces.js
+msgid "固化到配置"
+msgstr "固化到配置"
+
+#: htdocs/luci-static/resources/view/smartwan/interfaces.js
+msgid "已固化"
+msgstr "已固化"
+
+#: htdocs/luci-static/resources/view/smartwan/interfaces.js
+msgid "条自动发现线路到配置"
+msgstr "条自动发现线路到配置"
+
+#: htdocs/luci-static/resources/view/smartwan/interfaces.js
+msgid "固化失败："
+msgstr "固化失败："
+
+#: htdocs/luci-static/resources/view/smartwan/tools.js
+msgid "快照就是一份配置备份（含 uci 配置、ipset 段、nft 规则集）：「创建快照」＝备份当前配置，「回滚」＝从某份快照还原配置与数据面。每次重新下发前守护进程会自动创建一份，也可以手动创建。回滚前会二次确认。"
+msgstr "快照就是一份配置备份（含 uci 配置、ipset 段、nft 规则集）：「创建快照」＝备份当前配置，「回滚」＝从某份快照还原配置与数据面。每次重新下发前守护进程会自动创建一份，也可以手动创建。回滚前会二次确认。"
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "重启服务"
+msgstr "重启服务"
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "一键重启整个 smartwan 守护进程（不影响其它网络服务）。改了外部脚本、或想立即重载全部状态时使用。"
+msgstr "一键重启整个 smartwan 守护进程（不影响其它网络服务）。改了外部脚本、或想立即重载全部状态时使用。"
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "服务正在重启，约 3 秒后自动刷新页面…"
+msgstr "服务正在重启，约 3 秒后自动刷新页面…"
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "重启服务失败："
+msgstr "重启服务失败："
+
+#: htdocs/luci-static/resources/view/smartwan/geo.js
+msgid "由守护进程每天在指定时间定时刷新数据源。"
+msgstr "由守护进程每天在指定时间定时刷新数据源。"
+
+#: htdocs/luci-static/resources/view/smartwan/geo.js
+msgid "每天更新时间"
+msgstr "每天更新时间"
+
+#: htdocs/luci-static/resources/view/smartwan/geo.js
+msgid "格式 HH:MM（24 小时制），例如 04:00 表示每天凌晨 4 点更新。"
+msgstr "格式 HH:MM（24 小时制），例如 04:00 表示每天凌晨 4 点更新。"
+
+#: htdocs/luci-static/resources/view/smartwan/balance.js
+msgid "operator 模式下只对勾选的运营商做优先匹配；留空表示全部运营商都参与。"
+msgstr "operator 模式下只对勾选的运营商做优先匹配；留空表示全部运营商都参与。"
+
+#: htdocs/luci-static/resources/view/smartwan/geo.js
+msgid "守护进程每天在这个时间点检查并更新 GEO 数据。"
+msgstr "守护进程每天在这个时间点检查并更新 GEO 数据。"
+
+#: htdocs/luci-static/resources/view/smartwan/*.js
+msgid "操作失败"
+msgstr "操作失败"
+
+#: htdocs/luci-static/resources/view/smartwan/*.js
+msgid "操作成功"
+msgstr "操作成功"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "非国内流量目标（IPv6）"
+msgstr "非国内流量目标（IPv6）"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "代理出站兜底线路"
+msgstr "代理出站兜底线路"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "代理出站兜底线路（IPv6）"
+msgstr "代理出站兜底线路（IPv6）"
+
+#: htdocs/luci-static/resources/view/smartwan/policies.js
+msgid "代理内核跟随策略路由"
+msgstr "代理内核跟随策略路由"
 

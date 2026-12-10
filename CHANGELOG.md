@@ -2,6 +2,73 @@
 
 版本号规则：`PKG_VERSION-PKG_RELEASE`（例：`1.0.1-1`）；Git 提交信息里写作 `v1.0.1-r1`。
 
+## v1.2.0-r1（2026-12-11）
+
+**重构：策略路由与代理共存、双栈分流、页面精简、默认值收敛**
+
+### 代理共存（策略路由 → 代理兼容设置）
+* 新增「非国内流量目标」与「非国内流量目标（IPv6）」双栈独立选项，接口按地址族过滤。
+* 移除「国内直连分流」（cn_direct / cn_target）：国内流量交回策略路由，不再被内置规则抢占。
+* 「代理出站固定走线路」改名「代理出站兜底线路」；「代理出站跟随策略路由」改名「代理内核跟随策略路由」。
+* `respect_foreign_mark`、`proxy_follow_policy` 默认开启；`proxy_line` 空值自动选非主路由线路并写回 uci，`proxy_line6` 默认与 v4 同运营商。
+
+### 负载均衡
+* 修复 balance 按地址族分族（v4 只调度 v4 线路、v6 只调度 v6 线路），不再把 IPv4 流量打进 IPv6 mark 落主表。
+* 调度模式默认改为 `hash`（按五元组粘滞）。
+* 「运营商优先」（operator）合并进「负载均衡」页的调度模式，支持「参与的运营商」。
+
+### 策略路由
+* 地址族恢复 `both`（IPv4 + IPv6）；目标为具体单栈线路时自动剔除不兼容族并提示。
+* 列表新增「地址族」列；已启用策略排前面。
+* 修复连续添加策略时备注/目标丢失。
+* 「保存并应用」结果改屏幕中间浮层，成功后自动刷新页面。
+
+### 订阅出口
+* 删除「读取间隔」，改为监测配置文件 md5 哈希变化（或首次无记录）时重新读取。
+* 订阅出口默认开启。
+
+### GEO 库
+* 「更新间隔（小时）」改为「每天更新时间」（下拉 00:00~23:00，默认 04:00）。
+
+### 其它
+* 删除「分流模板」「兼容提醒」页面。
+* 删除示例「指定域名交给代理」。
+* 首次自动固化线路后，若识别出多个运营商，自动生成「每个运营商 v4/v6 分流 + 国内负载均衡」策略。
+
+## v1.1.0-r1（2026-12-10）
+
+**新增：Open-Box 订阅出口 —— 定时读订阅、按订阅自动生成同名策略路由、IPv4/IPv6 分设出口**
+
+### 新增：订阅出口（LuCI → 网络 → 多线管理 → 订阅出口）
+
+直接读取 Open-Box 每次部署生成的两份运行配置（**只读，不碰 `/opt/open-box`**）：
+
+| 文件 | 读取内容 |
+|---|---|
+| `/opt/open-box/etc/config.json` | `outbounds[].tag` / `outbounds[].server`（sing-box） |
+| `/opt/open-box/etc/mihomo.yaml` | `proxies[].name` / `proxies[].server`（mihomo） |
+
+节点 tag 的约定是 `<订阅名> | <节点名>`（2026-12 用真实诊断配置核实），因此订阅归属无需访问
+Open-Box 的私有 SQLite、面板密码或 HTTP API；Open-Box 升级 / 面板重启也不影响。
+
+* **定时读取**：默认 **4 小时**（`openbox.interval` 1..168 可配）；配置文件变化时 1 分钟内自动跟上；
+  读取结果写 `/var/run/smartwan/openbox.json`。
+* **自动策略路由**：每个订阅生成最多两条策略（显示名 = 订阅名；v4/v6 各一条），把订阅内所有服务器地址
+  （域名 / IPv4 / IPv6）加入聚合集合；用户手写策略优先，订阅策略排在用户策略之后、GEO 兜底之前。
+* **出口设置**：`config subscription` 的 `line4` / `line6` 默认 `auto` = **非兜底线路**
+  （第一条启用的非 `standby` 线路）；可改线路名 / `balance` / `main`，IPv4 与 IPv6 分开。
+* **代理出站真正生效**：订阅策略额外生成 `ip rule to <服务器地址> lookup <线路表>`，
+  不受 `proxy_follow_policy` 开关限制；单策略最多 20 条、全局最多 32 条（防线性匹配拖慢路由）。
+* **聚合集合**：`agg_only` 让 500 节点的机场只产生每订阅 2 个 set + 每族 1 条规则，
+  不再逐域名建上千个集合/规则；`dns.uc` 同步跳过逐域名集合。
+* **失败保护**：Open-Box 升级 / 文件暂时不可读时沿用上一次订阅表，5 分钟后重试，不删策略。
+* **观测**：`ubus call smartwan openbox_status`（只读摘要）、`ubus call smartwan openbox_sync`
+  （立即读一次）；`status.openbox_subs` 只带数量/时间/错误。
+
+新增文件：`smartwan/files/usr/share/smartwan/openbox.uc`、LuCI `subscriptions.js`；
+新增 ubus 方法 `openbox_status` / `openbox_sync`；新增 uci 段 `config openbox` / `config subscription`。
+Open-Box 订阅读取失败、地址为空、`dns.mode=off` 等边界均在文档与 UI 中说明。
+
 ## v1.0.9-r1（2026-12-10）
 
 **修复：Open-Box 更新后改了出站 mark，导致「绝不改写」保护与代理出站选路失效；明细混进 TUN 内客户端流量**

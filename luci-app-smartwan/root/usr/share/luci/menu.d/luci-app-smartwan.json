@@ -82,6 +82,30 @@
 		}
 	},
 
+	"admin/network/smartwan/subscriptions": {
+		"title": "订阅出口",
+		"order": 5,
+		"action": {
+			"type": "view",
+			"path": "smartwan/subscriptions"
+		},
+		"depends": {
+			"acl": [ "luci-app-smartwan" ]
+		}
+	},
+
+	"admin/network/smartwan/tools": {
+		"title": "工具与诊断",
+		"order": 9,
+		"action": {
+			"type": "view",
+			"path": "smartwan/tools"
+		},
+		"depends": {
+			"acl": [ "luci-app-smartwan" ]
+		}
+	},
+
 	"admin/network/smartwan/log": {
 		"title": "运行日志",
 		"order": 90,
@@ -106,29 +130,7 @@
 		}
 	},
 
-	"admin/network/smartwan/split": {
-		"title": "分流模板",
-		"order": 7,
-		"action": {
-			"type": "view",
-			"path": "smartwan/split"
-		},
-		"depends": {
-			"acl": [ "luci-app-smartwan" ]
-		}
-	},
 
-	"admin/network/smartwan/proxy": {
-		"title": "兼容提醒",
-		"order": 8,
-		"action": {
-			"type": "view",
-			"path": "smartwan/proxy"
-		},
-		"depends": {
-			"acl": [ "luci-app-smartwan" ]
-		}
-	},
 
 	"admin/status/smartwan": {
 		"title": "多线概览",
@@ -148,18 +150,6 @@
 		"action": {
 			"type": "view",
 			"path": "smartwan/log"
-		},
-		"depends": {
-			"acl": [ "luci-app-smartwan" ]
-		}
-	},
-
-	"admin/status/smartwan_tools": {
-		"title": "多线工具",
-		"order": 42,
-		"action": {
-			"type": "view",
-			"path": "smartwan/tools"
 		},
 		"depends": {
 			"acl": [ "luci-app-smartwan" ]

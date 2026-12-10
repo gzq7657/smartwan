@@ -71,10 +71,11 @@
 |---|---|---|---|
 | `enabled` | bool | `1` | GEO 库总开关（关闭则不做运营商识别与国内分流） |
 | `auto_update` | bool | `1` | 守护进程定时更新 |
-| `update_interval` | int | `24` | 更新间隔（小时） |
+| `daily_time` | string | `04:00` | 每天几点更新（HH:MM，24 小时制） |
 | `cn_direct` | bool | `0` | 自动生成国内直连/非国内分流规则 |
 | `cn_target` | enum | `main` | 国内流量目标：`main`/`balance`/`<线路名>`/`proxy` |
 | `cn_fallback_target` | enum | `balance` | 非国内流量目标（接代理时建议 `proxy`） |
+| `cn_fallback_target6` | string | `balance` | 非国内 IPv6 流量目标（v6 侧独立设置） |
 | `source` | list | 见下 | 数据源，格式 `名字:类型:URL`，类型 `cidr`（纯 CIDR 列表）或 `apnic`（APNIC delegated stats 行） |
 | `last_update` | string | — | 运行态回写（daemon 写，UI 只读） |
 
@@ -91,6 +92,7 @@ list source 'cernet:cidr:https://raw.githubusercontent.com/gaoyifan/china-operat
 
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
+| `family` | enum | `ipv4` | **必选二选一**：`ipv4` / `ipv6`。**不支持「双栈」**：一条策略只有一个 `target`，而单栈线路（PPPoE 双栈里 `wan`=移动V4、`wan16`=联通V6 很常见）只承载一个地址族。若允许双栈，指向 `wan1` 的策略会给 IPv6 流量打上 `wan1` 的 mark，而 `wan1` 没有 IPv6 路由表 —— 该 mark 只会让 v6 落到「非代理 mark → tun」的规则上，**IPv6 部分静默失效**。双栈场景请建两条策略。旧配置里的 `both`/空值会被归一化为 `ipv4` 并记 warn |
 | `src_iface` | list | 空 | 源接口/设备（`iifname`，如 `br-lan`、`eth2`、`br-guest`） |
 | `match_geo` | enum | 空 | `cn` / `not_cn` / `telecom` / `unicom` / `mobile` / `cernet`；空=不限制 |
 | `target` | enum | `balance` | 取值增加 `proxy` |
@@ -383,3 +385,346 @@ Open-Box 是闭源一体化透明代理（sing-box / mihomo 双内核），装�
 - 不修改/接管 Open-Box 的 nft 表、TUN 路由、DNS 配置、面板与数据目录。
 - 不参与「代理还是直连」的判定（那是 Open-Box 的职责）。
 - 不要求 Open-Box 感知本插件；两者只通过「路由结果」耦合：Open-Box 出站套接字（mark 0x2024）由本插件按多线策略选 WAN，其余直连流量由本插件按线选路。
+
+---
+
+## 10. 订阅出口（v3：Open-Box 订阅 → 同名策略路由）
+
+### 10.1 `config openbox 'openbox'`
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `enabled` | bool | `0` | 总开关。默认关闭，避免升级后改变既有选路行为；打开后启动时读一次，并按 `interval` 定时读 |
+| `interval` | int | `4` | 读取间隔（小时，1..168）。Open-Box 重新部署 / 订阅刷新导致运行配置文件变化时，不受该间隔限制，1 分钟内自动跟上 |
+| `config` | string | `/opt/open-box/etc/config.json` | sing-box 运行配置路径；从 `outbounds[].server` 取节点地址 |
+| `yaml` | string | `/opt/open-box/etc/mihomo.yaml` | mihomo 运行配置路径；sing-box 配置不存在或节点更少时使用 |
+| `auto_policy` | bool | `1` | 是否自动生成订阅策略路由（关闭后只展示订阅，不下发规则） |
+
+### 10.2 `config subscription '<name>'`
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `name` | string | — | 必须与 Open-Box 里的订阅名完全一致（含中文 / 空格）；用于与运行态订阅匹配 |
+| `line4` | string | `auto` | IPv4 出口：`auto`（默认非兜底线路）/ 线路逻辑名 / `balance` / `main` |
+| `line6` | string | `auto` | IPv6 出口：同上，与 IPv4 分开设置（PPPoE 双栈 v4/v6 常挂在不同逻辑线路） |
+| `enabled` | bool | `1` | `0` = 不为该订阅生成策略路由 |
+| `managed` | string | 空 | LuCI 创建时写 `luci`，标识本页创建的段（不自动删除：订阅临时缺失时保留用户的出口设置） |
+
+### 10.3 数据来源与实现事实
+
+- **直接读取运行配置文件，不查 Open-Box 的 SQLite、不调面板 API、不需要面板密码**：
+  - `/opt/open-box/etc/config.json`（sing-box）的 `outbounds[]` 里，节点条目带 `server`（域名 / IPv4 / IPv6）；
+  - `/opt/open-box/etc/mihomo.yaml`（mihomo）的 `proxies[]` 同理；
+  - 节点 tag 的约定是 **`<订阅名> | <节点名>`**（2026-12 用真实诊断配置核实），所以订阅归属可直接从 tag 前缀得到。
+- 本插件只读这两个文件，**绝不修改 `/opt/open-box`**；读取结果写 `/var/run/smartwan/openbox.json`（tmpfs，重启后由启动时的首次读取重建）。
+- 私网 / 回环 / 链路本地 / FakeIP 地址不作为选路目标；域名保留为聚合集合，由自建解析（`dns.mode=self`）填真实 IP。`dns.mode=off` 时域名类服务器的“按目标 IP 选路”规则无法生成，但 nft 域名集合仍可由 dnsmasq nftset 填充（需 dnsmasq-full）。
+- **策略命名**：显示名 `label` = 订阅名；nft 内部名 = `ob_<订阅稳定 key>_v4/_v6`（稳定 key = ASCII slug + 4 位哈希，避免中文/空格/重名导致集合名非法或撞名）。每个订阅最多两条策略（v4/v6 各一条），排在所有用户策略之后、内置 GEO 兜底之前。
+- **默认出口**：`auto` = 第一条启用的**非 standby** 线路（按地址族过滤）；没有主线路才用 standby；完全没有可用线路则 `main`（不干预）。线路离线时 nft 动作降级为 `counter return`，会话回退主路由表，不会黑洞。
+- **代理出站如何真正走所选线路**：代理内核出站包带 `reserved_marks`，nft 策略规则对它们无效；`route.uc` 对订阅策略额外生成 `ip rule to <服务器地址> lookup <线路表>`（与 `proxy_follow_policy` 同一机制，但订阅策略不受该开关限制）。`ip rule` 是线性匹配，每条策略最多 20 条、全局最多 32 条（按 `rule_priority` 与线路规则的窗口自动收窄），超出会截断并在日志说明。
+- **首次下发顺序**：自建解析在 nft 建好之后执行，而 `route.uc` 在 nft 之前生成 `to` 规则；因此守护进程在解析成功后按「解析结果签名」补一次 reconfigure（签名不变不重复，避免循环），让域名类服务器也拿到 `ip rule to`。解析结果变化时同样会补一次。
+- **聚合集合**：订阅策略标记 `agg_only=true`，nft 只建 `d_<策略>_v4/_v6` 两个聚合集合、每族一条规则；`dns.uc` 不建逐域名集合。500 节点的机场不会产生上千个 set/rule。
+- **同步失败保护**：Open-Box 升级 / 文件暂时不可读时，沿用上一次订阅表（不删策略），5 分钟后重试；`ok=false` 与错误写入运行态，UI 顶部提示。
+- **观测**：`ubus call smartwan openbox_status`（只读摘要）、`ubus call smartwan openbox_sync`（立即读一次）；`status.openbox_subs` 只带数量/时间/错误，不把整张表塞进 status。
+
+### 10.4 模块落点
+
+| 文件 | 职责 |
+|---|---|
+| `openbox.uc` | 读 `config.json`/`mihomo.yaml`、归一化订阅与地址、运行态 `openbox.json`、周期 tick、状态摘要 |
+| `model.uc` | `config openbox` / `config subscription` 归一化、默认非兜底线路、合成 v4/v6 订阅策略 |
+| `nft.uc` | `agg_only` 聚合集合 + 每族一条域名规则 |
+| `dns.uc` | `sw_model_policy_targets()` 作为统一策略来源；订阅域名只写聚合集合 |
+| `route.uc` | 订阅策略生成 `ip rule to <服务器地址>`（不受 `proxy_follow_policy` 限制） |
+| `daemon.uc` | 启动首次读取、60 秒 tick、DNS 解析后补一次 reconfigure、ubus 方法 |
+| `luci-app-smartwan/.../subscriptions.js` | 「订阅出口」页：全局设置 + 每个订阅的 v4/v6 出口 |
+
+---
+
+## 11. 实现约定与已知陷阱（都是真机踩出来的）
+
+> 这一节写给**改这个插件的人**（包括以后的自己）。每条都对应一次长时间排查，
+> 现象几乎都是「功能完全不生效，而且没有任何日志」。
+
+### 11.1 uci cursor：遍历第二种 section type 必须新建 cursor
+
+**现象**：某功能完全不生效，日志里**一个字都没有** —— 比报错更难查。
+
+**根因**：同一个 `uci.cursor()` 在 `foreach(config, typeA, cb)` 之后再
+`foreach(config, typeB, cb)`，有可能**一个段都遍历不到**。
+
+已确认的组合：
+
+| 场景 | 结果 |
+|---|---|
+| 在 smartwan 的 cursor 上再读 `firewall` 的 `zone` | **一个 zone 都拿不到** |
+| smartwan/`interface` 之后读 smartwan/`subscription` | **一个 subscription 都拿不到** |
+| smartwan/`interface` 之后读 smartwan/`policy` | 正常（规律不可靠） |
+
+**约定**：凡是要遍历第二种 section type，一律 `sw__uci_new_cursor()` 新建 cursor。
+
+**两次踩坑记录**：
+
+1. **Open-Box 订阅覆盖失效**：`line4`/`line6` 全被当成空 → 所有订阅静默回退默认线路，
+   UI 上设哪个出口都没用，数据面也看不出来（只是「出口不对」）。
+2. **防火墙外网接口自动发现完全失效**：没有任何 `auto` 线路，日志里也没有「自动纳入」。
+
+### 11.2 nft：`jump` 是终结语句，后面不能再跟语句
+
+**现象**：只要有一个 `target=balance` 的策略，**整份 ruleset 应用失败**：
+
+```
+Error: Statement after terminal statement has no effect
+```
+
+结果：这条策略的集合与规则全都没建起来；因为事务整体回滚，**其它策略看起来也一起失效**。
+
+**原因**：生成的是 `jump sched` 后面再跟 `return`。
+
+**约定**：`jump` / `return` / `drop` / `accept` 之后不要再 push 语句。
+
+### 11.3 策略的地址族必选二选一，不支持「双栈」
+
+**现象**：`family=both` + `target=wan1`（单栈线路）时，**IPv6 部分静默失效**：
+v6 规则被打上 wan1 的 mark，而 wan1 没有 IPv6 路由表，该 mark 只会让流量落到
+「非代理 mark → tun」的规则上。
+
+**约定**：
+
+* 策略 `family` 只接受 `ipv4` / `ipv6`；旧的 `both`/空值归一化为 `ipv4` 并记 warn；
+* `nft.uc` 生成规则前检查 target 线路的地址族，不兼容的族直接跳过并 warn；
+* **双栈场景 = 建两条策略**。
+
+### 11.4 ucode 语法：对象字面量不支持数字键
+
+```ucode
+let why = { 1: "a", 2: "b" };   // ✗ Expecting label
+```
+
+`node --check` 只查 JS 语法，**查不出这个**；真机上守护进程直接起不来，
+表现为所有 ubus 方法 `Not found`。
+`tools/consistency_check.py` 的 `check_ucode_literal_traps` 会静态拦截。
+
+### 11.5 ucode 没有前向引用
+
+顶层 `const` / `let` 若被**前面**的函数引用，取到的是 `null`（不报错）。
+`check_toplevel_decl_order` 会拦截。
+
+**真实案例（2026-12-11）**：`sw__uci_mod` 原来定义在 `model.uc`，而 `common.uc` 的
+`sw__uci_new_cursor()` 引用它。bundle 里 `common.uc` 排在最前、`model.uc` 在后，
+于是 `sw__uci_new_cursor()` 里的 `sw__uci_mod` 恒为 `null` → `new_cursor()` 返回 null →
+调用方 fallback 到「已 foreach 过 interface 的共享 cursor」→ firewall/zone、subscription
+全部遍历不到 → **防火墙自动发现与订阅覆盖静默失效（0 条线路、零日志）**。
+
+修复：`sw__uci_mod` 前移到 `common.uc` 顶部（在 `sw__uci_new_cursor` 之前声明）。
+**约定**：被 `common.uc`（或任何靠前模块）函数引用的顶层变量，必须定义在 `common.uc`。
+
+### 11.6 打包器按「列 0 的 `}`」判断函数结束
+
+顶层函数体内不能再写一个以列 0 `}` 结尾的函数（会被截断成半截）。
+`check_toplevel_function_depth` 会拦截。
+
+### 11.7 守护进程是单线程 uloop，长任务会拖垮 ubus
+
+**现象**：`ubus call smartwan status` / `dns_status` 全部超时，UI 完全打不开，
+看起来像守护进程挂了。
+
+**根因**：某段逻辑在主循环里跑了几十秒。已知触发点：
+
+* DNS 逐域名「多上游 × A/AAAA × 换线路」重试（**已加 `SDS_RETRY_BUDGET` 限 5 个**）；
+* `reset_config` 里同步 `sw_model_load()`（**已改为置空缓存 + 异步重下发**）；
+* `dns_status` 返回整个解析缓存（**已精简为摘要 + 前 40 条域名**）。
+
+**约定**：ubus 方法里不做重活；`sw_run()` 的超时上限别超过几秒。
+
+### 11.8 nft 表重建会清空 DNS 集合，必须立即补回
+
+`reconfigure` 是「整表原子替换」，`ruleset.nft` 里的集合是空的、元素全靠
+`dns.uc` 事后写入。所以每次下发成功后要立刻调 `sds_restore_sets()`
+（按 `/var/run/smartwan/dns.json` 的 `bases` 缓存毫秒级恢复），
+否则域名分流要等下一轮 DNS（80+ 域名时可能是几分钟）才生效。
+
+### 11.9 用脚本做「段落替换」前，必须确认替换范围没吞掉相邻函数
+
+**真机踩到**：简化 `reset_config` 时，用「从『一键恢复默认配置』注释到
+`swd_method_openbox_status`」的 start/end 索引切片替换整段，结果把紧挨着的
+`swd_method_dns_status` / `swd_method_dns_resolve` 两个函数也一起删了。
+方法注册表还引用它们，ubus 调用报 `left-hand side is not a function`，
+`dns_status` / `dns_resolve` 完全不可用，看起来就像「自建解析没启用」。
+
+**约定**：用 Python 做 `s = s[:start] + new + s[end:]` 这类切片替换后，立即核对：
+
+1. 注册表里所有 `d_method_wrap(swd_method_*)` 引用的函数都仍有 `function` 定义；
+2. 被替换段首尾相邻的函数名没变。
+
+可写一条一次性检查（正则提取 `swd_method_\w+` 的引用集合 vs 定义集合，求差）。
+
+### 11.10 LuCI 语言代码必须用 `zh-cn`，不是 `zh_Hans`
+
+**真机踩到**：策略路由「地址族」下拉里 `_('IPv6')` 显示成「启用 IPv6」——这不是本插件
+的文案，而是**翻译回退污染**：
+
+* LuCI 语言代码是 `zh-cn`，运行时扫描 `/usr/lib/lua/luci/i18n/*.zh-cn.lmo`；
+* 但本插件的 po 目录叫 `zh_Hans`，Makefile 编译出的是 `smartwan.zh_Hans.lmo`，
+  文件名对不上 → LuCI 根本加载不到本插件的翻译；
+* 于是英文 msgid（如 `IPv6`）回退到**全局翻译池**，恰好命中 quickactions/ttyd 等插件里
+  `msgid "IPv6"` → `"启用 IPv6"` 的翻译，界面张冠李戴。
+
+**修复**：
+
+1. po 目录 `zh_Hans` → `zh-cn`，Makefile 生成 `smartwan.zh-cn.lmo`（发布时 po2lmo 编译）；
+2. 对「选项值」这类**关键 UI 文案**，尽量直接用中文 msgid（如 `_('仅 IPv6')`），
+   这样即使翻译文件缺失也只回退原文、不会被打劫。
+
+**约定**：新增 po 目录一律 `zh-cn`（简体）/ `zh-tw`（繁体），跟 LuCI 的 `lang` 值一致，
+不要用 gettext 的 `zh_Hans`。
+
+---
+
+## 12. 线路自动发现与首次固化
+
+> 需求：新装/恢复默认后开箱即用——从 OpenWrt 防火墙区域自动把外网接口纳为线路；
+> 线路显示名用「运营商-IP栈」（如 `移动-V4`）。本节只记「自动发现」相关的设计，
+> 与 Open-Box 订阅出口无关。
+
+### 12.1 自动发现来源
+
+`model.uc::sw__model_fw_nets()` 读防火墙**除 `lan` / `loopback` 以外**所有 zone 的
+`network` 列表（兼容 `list network 'wan' 'wan6' …` 与空格分隔的 `option network 'wan wan6'`），
+收集其中的 netifd 接口名。真机防火墙 `wan` 区域就是
+`network = 'wan' 'wan6' 'wan1' 'wan16'`，正好覆盖全部外网接口。
+
+只补「`config interface` 里还没有对应 `network` 的接口」，已有的不动。
+注意必须**自建 cursor**（`sw__uci_new_cursor`）读 firewall，否则遍历不到任何段
+（见 §11.5 前向引用坑）。
+
+### 12.2 地址族判定
+
+`model.uc::sw__model_netifd_status()` 一次 `ubus call network.interface dump` 拿全部，
+返回 `{ up, v4, v6, src4, src6 }`：
+
+* 有全局 v4 地址 → 参与 IPv4；
+* 有全局 v6 地址（排除 `fe80::/10` 链路本地）→ 参与 IPv6；
+* 两边都有 → `both`；否则 `ipv4` / `ipv6`。
+
+真机结果：`wan(ipv4)`、`wan6(ipv6)`、`wan1(ipv4)`、`wan16(ipv6)`。
+
+### 12.3 首次自动固化与持久化标记
+
+**为什么不能只靠「interface 数量 == 0」判断首次**：用户在 UI 里删光所有线路会让
+interface 归零；若此时当「首次」自动固化，用户刚删光的线路会立刻被写回来（真机已踩到）。
+而「恢复默认」是另一回事：它等于回到出厂，**应该**像新装一样自动固化。
+
+所以用持久化标记 **`/etc/smartwan/auto_persist.done`**：
+
+| 状态 | 行为 |
+|---|---|
+| 无标记 且 interface=0 | **首次（新装 / reset 后）** → 自动固化全部发现线路 + 写标记 |
+| 有标记（哪怕 interface=0） | 不自动固化，只标 `auto`，等用户点「固化到配置」（手动删光线路的场景） |
+
+标记文件放在 `/etc/smartwan/`（**不在** `/etc/config/smartwan` 里），重启保留。
+`reset_config` 会主动删除它（见 12.5）；想手动重新触发首次固化也可
+`rm /etc/smartwan/auto_persist.done`。
+
+写 uci 用 `sw__model_persist_ifaces()`（独立 cursor + `cur.set` + `cur.commit`），
+不触发 reconfigure（由调用方统一重下发）。
+
+### 12.4 显示名「运营商-IP栈」
+
+目标格式：`移动-V4` / `联通-V6`（运营商中文名 + `V4`/`V6`/`双栈`）。
+
+难点：IPv4 线路的出口常是 **CGNAT 大内网地址**（`100.64/10`，真机 wan=`100.92.x.x`），
+GEO 库（`isp_*.nft`）里没有这些段，**只有 `myip.ipip.net` 实测才能识别**；而 ipip 是
+异步 curl，首次固化那一刻（`sw__model_ifaces`）拿不到。所以分两层：
+
+1. **固化时**（`sw__model_auto_label`）：用 GEO 库本地查公网 IP（`sw_geo_operator`），
+   IPv6 线路直接命中；IPv4 CGNAT 落空 → 临时写 `接口名-V4`。
+2. **模型加载末尾**（`sw_model_operator_resolve`，ipip 识别已完成）：对
+   `auto_persisted` 标记的线路，若识别出四大运营商，把 `接口名-V4` 升级为 `移动-V4`
+   并写回 uci（`sw__model_write_labels`）。
+
+`auto_persisted` 只在「自动固化的那次模型加载」内为 true（写入 uci 后，下次从 uci 读入
+的线路没有该标记），所以 label 补全只会发生一次，幂等。
+
+### 12.5 与 reset 的交互
+
+`reset_config` 整份覆盖 `/etc/config/smartwan`（含 interface 清空），**同时删除**
+`/etc/smartwan/auto_persist.done`，让 reset 等同于新装 —— 下次模型加载判定为首次，
+自动发现并固化线路。
+
+* 新装 → 无标记 + interface=0 → 自动固化；
+* reset（恢复默认）→ 删标记 + interface=0 → 自动固化（像新装）；
+* 手动删光所有线路 → 有标记 + interface=0 → 不自动固化，只标 auto。
+
+---
+
+## 13. 流量走线速查（优先级顺序）
+
+> 一句话：流量先被 Open-Box 分流成「代理」和「直连」两条路径，各自有独立的选线优先级。
+
+### 13.1 总体流转图
+
+```
+                    ┌─────────────── 局域网客户端流量 ───────────────┐
+                    │                                                │
+            ┌───────▼────────┐                               ┌──────▼──────┐
+            │ ① Open-Box 分流 │                               │ ② smartwan  │
+            │（代理插件规则，  │                               │ nft 策略路由 │
+            │ geosite/geodata）│                               │（直连流量）   │
+            └───────┬────────┘                               └──────┬──────┘
+                    │                                               │
+        需要代理（国外/被墙）                                 放行（国内/直连）
+                    │                                               │
+            ┌───────▼────────┐                              ┌──────▼──────┐
+            │  代理内核 mihomo │                              │ 按 priority  │
+            │  连代理节点(出站) │                              │ 升序匹配策略  │
+            │ 带 reserved mark │                              │ 命中即停     │
+            └───────┬────────┘                              └──────┬──────┘
+                    │                                               │
+        ③ 代理出站选线（13.2）                           ④ 策略 target 决定（13.3）
+                    │                                               │
+                    └───────────────────┬───────────────────────────┘
+                                        ▼
+                              ⑤ 物理线路出口（wan/wan1/wan6/wan16）
+```
+
+### 13.2 代理出站选线（③）优先级
+
+数字越小越优先：
+
+| 优先级 | 机制 | 规则 | 受谁控制 |
+|---|---|---|---|
+| 1..999 | 订阅出口 to-rule | `ip rule to <订阅服务器IP> lookup <线路>` | 订阅出口（始终生成，需 `openbox.enabled=1`） |
+| 1..999 | follow to-rule | `ip rule to <用户策略目标IP> lookup <线路>` | `proxy_follow_policy=1` 时生成 |
+| rule_base−5 | proxy_line fwmark | `ip rule fwmark <reserved_mark> lookup <线路>` | `proxy_line`（空=自动非主路由） |
+| 兜底 | 主路由表 | 默认路由 | — |
+
+> 同优先级窗口（1..999）内，订阅出口与 follow 共享递增序号、先遍历者序号更小；
+> 同一目标 IP 跨策略去重，只留先出现的（即「策略路由 ＞ 订阅出口」的落地）。
+
+### 13.3 直连流量策略路由（④）target 决定
+
+nft 链按策略 `priority` 升序匹配，**命中即停**；未命中走 `default_target`。
+
+| target | 走线 | 说明 |
+|---|---|---|
+| 具体线路（wan1 等） | 固定打该线路 mark → 线路表 | `family` 限定 v4/v6；`both` 指向单栈线路自动剔除不兼容族 |
+| balance | `jump sched` → 按族随机/加权 | v4 只调度 v4 线路、v6 只调度 v6 线路（分族已修） |
+| main | `return` | 走主路由表 |
+| block | `drop` | 丢弃 |
+| proxy | 交给代理插件 | 打 `proxy_mark` 或直接 return |
+| （未命中） | `default_target`（balance/main） | 兜底 |
+
+### 13.4 三个层级的最终优先级
+
+```
+策略路由规则  ＞  订阅出口  ＞  proxy_line  ＞  主路由表
+```
+
+### 13.5 关键机制速查
+
+* `respect_foreign_mark=1`（默认）→ 链优先级 `mangle+5`=-145，代理优先、不碰外部 mark；
+  `=0` → `-190`，smartwan 先选线。
+* `proxy_line`/`proxy_line6` 空 = 自动选第一条非主路由线路并**写回 uci**；`none`/`main` = 不干预。
+* `proxy_follow_policy=1`（默认）→ 用户策略额外生成 to-rule；`=0` → 只有订阅出口生成。
+* `balance` 是调度器不是线路：`mode=weighted`（随机加权）/`hash`（五元组粘滞）/
+  `failover`（只用最优线路）/`operator`（按目标运营商），内部按 `nfproto` 分族。

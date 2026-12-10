@@ -42,6 +42,18 @@ try {
 	sw__log_mod = null;
 }
 
+/*
+ * uci 模块（ucode-mod-uci）。
+ *
+ * 必须放在 common.uc：本文件的 sw__uci_new_cursor() 会引用它，而 ucode **没有前向引用**
+ * —— 顶层 let 若被「前面定义的函数」引用，即使函数调用时变量早已赋值，取的仍是 null。
+ * 这个变量原来定义在 model.uc（common.uc 之后），导致 sw__uci_new_cursor 拿到 null，
+ * 防火墙自动发现 / 订阅覆盖读不到任何段（真机现象：0 条线路、零日志）。
+ */
+let sw__uci_mod = null;
+
+try { sw__uci_mod = require("uci"); } catch (e) { sw__uci_mod = null; }
+
 /* ------------------------------------------------------------------ 字符集合 */
 
 function sw__make_set(chars) {
@@ -599,6 +611,31 @@ function sw__ensure_dir(dir) {
 		return false;
 
 	return true;
+}
+
+/*
+ * 新建一个**独立**的 uci cursor。
+ *
+ * 为什么需要这个函数（真机踩过三次，都是「完全不生效且没有任何日志」）：
+ *   同一个 cursor 在 `foreach(config, typeA, cb)` 之后再 `foreach(config, typeB, cb)`
+ *   有可能**一个段都遍历不到**。已知会触发的场景：
+ *     * 跨配置文件（在 smartwan 的 cursor 上再读 firewall 的 zone）；
+ *     * 同配置文件但换 section type（读 smartwan/interface 之后再读 smartwan/subscription）。
+ *   而 smartwan/interface → smartwan/policy 这种组合又是正常的 —— 规律不可靠，
+ *   所以约定：**凡是要遍历第二种 section type，一律新建 cursor**。
+ *
+ * 具体表现（两次都是先排查很久）：
+ *   1) Open-Box 订阅覆盖（`line4`/`line6`）全被当成空 → 所有订阅静默回退默认线路；
+ *   2) 防火墙外网接口自动发现完全不生效 → 没有任何 auto 线路、日志里也没有「自动纳入」。
+ *
+ * 返回 cursor；失败返回 null（调用方自行判空）。
+ */
+function sw__uci_new_cursor() {
+	let c = null;
+
+	try { c = sw__uci_mod.cursor(); } catch (e) { c = null; }
+
+	return c;
 }
 
 function sw__fs_read(path) {

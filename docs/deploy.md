@@ -723,6 +723,19 @@ ss -ltn | grep 7853                             # Open-Box 的 DNS 入站（不�
 ubus call smartwan status | jsonfilter -e '@.applied[*].rule_base'   # 实际用的 ip rule 基数（逐线路）
 ```
 
+**订阅出口（v3）**
+
+Open-Box 与 smartwan 同机、多 WAN 时，可在「订阅出口」页启用：
+定时读 `/opt/open-box/etc/config.json` / `mihomo.yaml`（只读），按「订阅名 | 节点名」归并，
+为每个订阅自动生成 v4/v6 策略，并给代理服务器地址加 `ip rule to ... lookup <线路表>`。
+默认出口是第一条启用的非 standby 线路，可按地址族单独改。详见 README §2.5 与 config-reference 第 9 节。
+
+```sh
+ubus call smartwan openbox_status
+ubus call smartwan openbox_sync
+logread -e smartwan | grep -i openbox
+```
+
 排障见 [troubleshooting.md 第 7 节](troubleshooting.md)。
 
 ---

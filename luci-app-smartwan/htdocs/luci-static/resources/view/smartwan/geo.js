@@ -357,15 +357,16 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s.option(form.Flag, 'auto_update', _('自动更新'),
-			_('由守护进程按「更新间隔」定时刷新数据源。'));
+			_('由守护进程每天在指定时间定时刷新数据源。'));
 		o.default = o.enabled;
 		o.rmempty = false;
 
-		o = s.option(form.Value, 'update_interval', _('更新间隔（小时）'),
-			_('建议 12-72 小时。数据源在 GitHub 上，过于频繁的更新可能被限速。'));
-		o.datatype = 'range(1,720)';
-		o.default = '24';
-		o.placeholder = '24';
+		o = s.option(form.ListValue, 'daily_time', _('每天更新时间'),
+			_('守护进程每天在这个时间点检查并更新 GEO 数据。'));
+		for (var h = 0; h < 24; h++)
+			o.value((h < 10 ? '0' : '') + h + ':00', (h < 10 ? '0' : '') + h + ':00');
+		o.default = '04:00';
+		o.rmempty = false;
 		o.depends('auto_update', '1');
 
 		o = s.option(form.DynamicList, 'source', _('数据源'),
@@ -562,6 +563,34 @@ return view.extend({
 		ui.addNotification(null, E('p', {}, [ msg ]), type || 'info');
 	},
 
+
+	flash: function(msg, type, autoReload) {
+		var isErr = (type === 'danger' || type === 'error');
+
+		ui.showModal(isErr ? _('操作失败') : _('操作成功'), [
+			E('div', { 'class': 'alert-message ' + (type || 'info') }, [ msg ]),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'type': 'button', 'class': 'cbi-button', 'click': ui.hideModal }, [ _('关闭') ])
+			])
+		]);
+
+		if (autoReload)
+			window.setTimeout(function() { window.location.reload(); }, 1200);
+	},
+	flash: function(msg, type, autoReload) {
+		var isErr = (type === 'danger' || type === 'error');
+
+		ui.showModal(isErr ? _('操作失败') : _('操作成功'), [
+			E('div', { 'class': 'alert-message ' + (type || 'info') }, [ msg ]),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'type': 'button', 'class': 'cbi-button', 'click': ui.hideModal }, [ _('关闭') ])
+			])
+		]);
+
+		if (autoReload)
+			window.setTimeout(function() { window.location.reload(); }, 1200);
+	},
+
 	setBusy: function(btn, busy, text) {
 		if (!btn)
 			return;
@@ -622,7 +651,7 @@ return view.extend({
 			else
 				self.notify(_('已按当前 GEO 数据重新下发数据面'), 'info');
 		}).catch(function(err) {
-			self.notify(_('重新下发失败：') + errText(err), 'danger');
+			self.flash(_('重新下发失败：') + errText(err), 'danger');
 		}).then(function() {
 			self.setBusy(self.reloadBtn, false, _('重新下发数据面'));
 			return self.refreshStatus();
@@ -661,10 +690,10 @@ return view.extend({
 		}).then(function() {
 			return safe(callReconfigure(), null);
 		}).then(function() {
-			self.notify(_('GEO 库设置已保存并重新下发'), 'info');
+			self.flash(_('GEO 库设置已保存并重新下发'), 'info', true);
 			return self.refreshStatus();
 		}).catch(function(err) {
-			self.notify(_('保存或应用失败：') + errText(err), 'danger');
+			self.flash(_('保存或应用失败：') + errText(err), 'danger');
 		});
 	},
 

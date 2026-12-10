@@ -35,7 +35,7 @@
 | 章节 | 内容 |
 |---|---|
 | [1. 特性](#1-特性) | 完整能力清单 |
-| [2. 快速开始](#2-快速开始) | 安装 + 四种常见玩法 |
+| [2. 快速开始](#2-快速开始) | 安装 + 五种常见玩法（含订阅出口） |
 | [3. 架构](#3-架构数据面与控制面) | 一个包怎么被选线 |
 | [4. 与 mwan3 / pbr 对比](#4-与-mwan3--pbr-的对比) | 为什么不用现成的 |
 | [5. GEO 库](#5-geo-库运营商--国内地址库) | 数据源 / 在线更新 / 离线导入 |
@@ -65,8 +65,12 @@
 ### 🎯 策略路由
 
 * 匹配维度：**源接口 / 源 IP / 源 MAC / 源端口 / 目的 IP / 目的域名 / 目的端口 / 协议 / 目的运营商 / 地址族**
+* **地址族必选二选一**（`ipv4` / `ipv6`）：一条策略只有一个 `target`，单栈线路只承载一个地址族；
+  双栈场景请建两条策略（旧的 `both` 会归一化为 `ipv4`）
 * 动作：`线路` / `balance` / `main` / `block` / `proxy`
 * 按 `priority` 升序**首次命中即停**；表格按优先级自动排序
+* **订阅出口（v3）**：直接读 Open-Box 的 `config.json` / `mihomo.yaml`，按「订阅名 | 节点名」归并，
+  每个订阅自动生成最多两条同名策略路由（v4/v6 各一条），默认走非兜底线路；详见 [§2.5](#25-订阅出口open-box-订阅自动选线)
 
 ### 🌐 域名解析（不依赖代理插件）
 
@@ -258,6 +262,58 @@ uci show dhcp | grep smartwan_        # 段已建
 nft list set inet smartwan d_p1_v4    # 集合里有解析出来的地址
 logread -e dnsmasq | tail             # nftset 是否报错
 ```
+
+### 2.5 订阅出口（Open-Box 订阅自动选线）
+
+> 适用：Open-Box 与 smartwan 装在同一台多线主路由上；Open-Box 管「代理还是直连」，
+> smartwan 管「每个订阅的代理服务器从哪条 WAN 出去」。
+
+Open-Box 每次部署都会生成两份**可直接读取**的运行配置：
+
+| 文件 | 内容 | 本插件读取的字段 |
+|---|---|---|
+| `/opt/open-box/etc/config.json` | sing-box 配置 | `outbounds[].tag` / `outbounds[].server` |
+| `/opt/open-box/etc/mihomo.yaml` | mihomo 配置 | `proxies[].name` / `proxies[].server` |
+
+节点 tag 的约定是 **`<订阅名> | <节点名>`**（2026-12 用真实诊断配置核实），所以不需要查 Open-Box 的
+私有数据库或面板密码。**本插件只读这两个文件，不修改 `/opt/open-box`。**
+
+启用后（LuCI → 网络 → 多线管理 → **订阅出口**）：
+
+1. 启动时读一次；之后按 `openbox.interval`（默认 **4 小时**）定时读；
+2. Open-Box 重新部署 / 刷新订阅导致配置变化时，1 分钟内自动跟上，不必等 4 小时；
+3. 每个订阅自动生成最多两条策略路由（显示名 = 订阅名）：IPv4 一条、IPv6 一条，
+   把该订阅内所有服务器地址（域名 / IPv4 / IPv6）加入对应集合；
+4. 出口默认取**非兜底线路**：第一条启用的非 `standby` 线路；没有主线路才用 standby，
+   完全没有可用线路则 `main`（不干预）。IPv4 / IPv6 分开设置；
+5. 代理内核的出站连接（`reserved_marks`）通过 `ip rule to <服务器地址>` 走所选线路，
+   **不受 `proxy_follow_policy` 开关限制**（订阅策略始终生成）。
+
+```uci
+config openbox 'openbox'
+	option enabled '1'
+	option interval '4'                      # 小时，1..168
+	option config '/opt/open-box/etc/config.json'
+	option yaml '/opt/open-box/etc/mihomo.yaml'
+	option auto_policy '1'
+
+config subscription 'sub_example'            # 一般由 LuCI 创建，也可手写
+	option name '机场A'                       # 必须与 Open-Box 订阅名完全一致
+	option line4 'auto'                       # auto / 线路名 / balance / main
+	option line6 'auto'
+	option enabled '1'
+```
+
+```sh
+ubus call smartwan openbox_status            # 只读摘要（订阅数/地址数/最近读取/错误）
+ubus call smartwan openbox_sync              # 立即读一次
+logread -e smartwan | grep -i openbox        # 读取与策略更新日志
+```
+
+> 只读取 Open-Box **已启用**订阅生成的节点；停用订阅不会出现在运行配置里。
+> 服务器地址里的私网/回环/链路本地/FakeIP 会被跳过；域名类地址由自建解析
+> （`settings.dns.mode=self`）填真实 IP，`dns.mode=off` 时无法生成按目标 IP 的选路规则。
+> 单订阅单地址族最多 256 个地址、256 个域名；按目标 IP 的 `ip rule` 上限 = `rule_priority - 1`（默认 999 条）。
 
 ---
 
@@ -879,6 +935,15 @@ ss -ltn | grep 7853                              # Open-Box 的 DNS 入站（不
 uci show smartwan.settings.reserved_marks        # 内核 mark list（默认 0x2024）
 ```
 
+订阅出口：
+
+```sh
+ubus call smartwan openbox_status                # 订阅 / 地址数 / 最近读取 / 错误
+ubus call smartwan openbox_sync                  # 立即读一次 Open-Box 运行配置
+logread -e smartwan | grep -i openbox | tail -n 20
+uci show smartwan | grep -A4 "openbox\|subscription"   # 读取设置 / 每个订阅的出口覆盖
+```
+
 ### 9.6 数据面排查
 
 ```sh
@@ -924,6 +989,7 @@ python -c "import yaml;yaml.safe_load(open('.github/workflows/build.yml',encodin
 | **线路在中间插入会重排 mark/表号** | 索引 = uci 顺序；`reconfigure` 全量重下发，允许短暂重排 |
 | **单点写锁** | `/var/run/smartwan/lock` 串行化全部下发，极端并发下表现为排队而非并行 |
 | **不接管 DNS 劫持/透明代理** | 只提供 `dst_domain → nft set` 与 `target=proxy`，不做透明代理分流 |
+| **订阅出口只读 Open-Box 运行配置** | 只包含已启用订阅生成的节点；停用订阅 / 尚未部署过的订阅不会出现。域名类服务器在 `dns.mode=off` 时无法生成按目标 IP 的选路规则 |
 
 ---
 
@@ -943,7 +1009,7 @@ python -c "import yaml;yaml.safe_load(open('.github/workflows/build.yml',encodin
 
   ```sh
   python tools/verify_all.py                 # 7 项静态验证（含契约回归）
-  python -m unittest discover -s tests -v    # 31 条契约回归（只读源码，不需要 OpenWrt）
+  python -m unittest discover -s tests -v    # 125 条契约回归（只读源码，不需要 OpenWrt）
   ```
 
   这两条能在**没有设备、没有 CI**的情况下抓出「语法合法但运行时会静默失效」的改动
@@ -1174,7 +1240,7 @@ Smartwan/
 │   │   └── smartwan.css
 │   ├── root/usr/share/luci/menu.d/luci-app-smartwan.json
 │   ├── root/usr/share/rpcd/acl.d/luci-app-smartwan.json
-│   └── po/{templates/smartwan.pot,zh_Hans/smartwan.po}
+│   └── po/{templates/smartwan.pot,zh-cn/smartwan.po}
 ├── .github/workflows/build.yml          # 两阶段矩阵编译 + cidr-unit 离线单测 + QEMU 冒烟
 ├── scripts/
 │   ├── smoke.sh                         # 目标机冒烟测试（POSIX sh）

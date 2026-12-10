@@ -1,0 +1,107 @@
+#!/bin/sh
+# smartwan-dnsbatch —— 并发批量 DNS 解析（A + AAAA）
+#
+# 用法:
+#   smartwan-dnsbatch <上游DNS> [并发数] < 域名列表
+#
+#   输入：每行一个域名（空行/其他行忽略）
+#   输出：每行  <域名>|<IPv4 空格分隔>|<IPv6 空格分隔>
+#
+# 为什么要有这个工具:
+#   smartwand 原来是「逐域名 → 逐上游 → A/AAAA 各一次」地解析，每个域名都要
+#   fork 一次 nslookup 进程。真机实测（5 个 Open-Box 订阅 + 用户策略共 81 个域名）
+#   时，单轮 8 秒预算只够解析 8~10 个，其余全部拿到「预算已用完」，订阅策略的
+#   ip rule 永远补不全，而且从日志上看不出「其实是串行太慢」。
+#
+#   改成一次调用、内部并发后，77 个域名约 2~3 秒全部查完。
+#
+# 注意 BusyBox 的 xargs **没有 -P**（Parallel）:
+#   本机 BusyBox v1.37 的 xargs 只有 -0 -o -r -t -p -E -I -n -s -x。
+#   所以并发用 POSIX 的「后台启动 + 分组 wait」实现，不依赖 GNU xargs。
+#
+# 仍然走本插件的 dns_guard:
+#   nslookup 发出的包 mark=0，会命中 nft 的 dns_guard 规则而被自动打上「当前线路」
+#   的 mark，因此解析结果来自选定线路，不会被其它线路污染。
+#
+# 关于排除「上游自身地址」:
+#   nslookup 输出里第一条 Address 是上游 DNS 自己的地址（形如 223.5.5.5:53 或
+#   [2606:4700::1111]:53），必须排除，否则会被当成应答地址写进集合。
+
+if [ "$1" = "--one" ]; then
+	shift
+	d="$1"
+	ty="$2"
+
+	[ -n "$d" ] || exit 0
+	[ -n "$ty" ] || ty=both
+
+	s="$SW_DNSBATCH_SRV"
+	ns="$SW_DNSBATCH_NS"
+	[ -n "$ns" ] || ns=nslookup
+
+	# 从 nslookup 输出里挑出真正的应答地址：跳过上游自身地址（带 :53 的那条）
+	addr() {
+		"$ns" "$@" 2>/dev/null | awk -v s="$s" '
+			/^Address:[ \t]*/ {
+				x = $2
+				if (x == s ":53")      next
+				if (x == "[" s "]:53") next
+				print x
+			}'
+	}
+
+	a=""
+	q=""
+
+	if [ "$ty" = "a" ] || [ "$ty" = "both" ]; then
+		a=$(addr "$d" "$s"             | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | tr '\n' ' ')
+	fi
+
+	if [ "$ty" = "aaaa" ] || [ "$ty" = "both" ]; then
+		q=$(addr -query=aaaa "$d" "$s" | grep ':'                                | tr '\n' ' ')
+	fi
+
+	printf '%s|%s|%s\n' "$d" "$a" "$q"
+	exit 0
+fi
+
+srv="$1"
+conc="$2"
+ty="${3#--type=}"
+
+case "$ty" in
+	a|aaaa|both) ;;
+	*) ty=both ;;
+esac
+
+[ -n "$srv" ] || exit 1
+[ -n "$conc" ] || conc=16
+
+# 并发上限兜底：低端路由器别把进程数打爆
+[ "$conc" -gt 32 ] && conc=32
+[ "$conc" -lt 1 ] && conc=1
+
+SW_DNSBATCH_SRV="$srv"
+SW_DNSBATCH_NS="${NSLOOKUP:-nslookup}"
+SW_DNSBATCH_TYPE="$ty"
+export SW_DNSBATCH_SRV SW_DNSBATCH_NS SW_DNSBATCH_TYPE
+
+self="$0"
+[ -f "$self" ] || self=/usr/sbin/smartwan-dnsbatch
+
+i=0
+
+while IFS= read -r d; do
+	[ -n "$d" ] || continue
+
+	"$self" --one "$d" "$SW_DNSBATCH_TYPE" &
+
+	i=$((i + 1))
+
+	# 每攒够 conc 个就等一批，控制并发总量
+	if [ $((i % conc)) -eq 0 ]; then
+		wait
+	fi
+done
+
+wait

@@ -30,7 +30,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-smartwan
-PKG_VERSION:=1.0.9
+PKG_VERSION:=1.2.0
 PKG_RELEASE:=1
 
 PKG_LICENSE:=GPL-2.0
@@ -59,7 +59,7 @@ endef
 
 define Package/luci-app-smartwan/description
  smartwan 的 LuCI 中文管理界面：概览（线路状态/速率/延迟/丢包、一键切换）、
- 线路、负载均衡、策略路由、域名分流、日志六个页面。
+ 线路、负载均衡、策略路由、域名分流、订阅出口、日志七个页面。
  只依赖客户端 API（view.extend / form.GridSection / rpc.declare / poll.add），
  不使用旧式 lua CBI。
 endef
@@ -92,14 +92,14 @@ define Package/luci-app-smartwan/install
 	echo "$(PKG_VERSION)-r$(PKG_RELEASE)" > $(1)/usr/share/smartwan/UI_VERSION
 
 	# ---- 翻译：优先编译 .lmo；没有 po2lmo（未构建 luci-base）时退回装 .po ----
-	if [ -f "$(STAGING_DIR_HOST)/bin/po2lmo" ] && [ -f ./po/zh_Hans/smartwan.po ]; then \
+	if [ -f "$(STAGING_DIR_HOST)/bin/po2lmo" ] && [ -f ./po/zh-cn/smartwan.po ]; then \
 		$(INSTALL_DIR) $(1)/usr/lib/lua/luci/i18n; \
-		$(STAGING_DIR_HOST)/bin/po2lmo ./po/zh_Hans/smartwan.po \
-			$(1)/usr/lib/lua/luci/i18n/smartwan.zh_Hans.lmo; \
-	elif [ -f ./po/zh_Hans/smartwan.po ]; then \
+		$(STAGING_DIR_HOST)/bin/po2lmo ./po/zh-cn/smartwan.po \
+			$(1)/usr/lib/lua/luci/i18n/smartwan.zh-cn.lmo; \
+	elif [ -f ./po/zh-cn/smartwan.po ]; then \
 		$(INSTALL_DIR) $(1)/usr/share/luci/i18n; \
-		$(INSTALL_DATA) ./po/zh_Hans/smartwan.po \
-			$(1)/usr/share/luci/i18n/smartwan.zh_Hans.po; \
+		$(INSTALL_DATA) ./po/zh-cn/smartwan.po \
+			$(1)/usr/share/luci/i18n/smartwan.zh-cn.po; \
 	fi
 endef
 

@@ -40,6 +40,10 @@
  *     policies: [ { name, enabled, priority, seq, label, src_ip:[], src_mac:[],
  *                   src_port, dst_ip:[], dst_domain:[], dst_port, proto:[],
  *                   src_iface:[], match_geo, target, counter } ],
+ *     openbox: { enabled, interval, config, yaml, auto_policy,
+ *                subscriptions: [ { name, key, nodes, domains:[], dst4:[], dst6:[],
+ *                                   line4, line6, target4, target6,
+ *                                   default4, default6, enabled } ] },   // v3
  *     byName: { name: iface }
  *   }
  *   注：iface 额外带 track_method/track_port 别名（与 design 3.2 的 uci 字段名
@@ -61,10 +65,6 @@
  *   包在 try/catch 里，函数缺失时降级而不是崩溃。
  * -----------------------------------------------------------------------------
  */
-
-let sw__uci_mod = null;
-
-try { sw__uci_mod = require("uci"); } catch (e) { sw__uci_mod = null; }
 
 /* 单条线路最大值（design.md 2：i = 0..15） */
 let sw__model_max_ifaces = 16;
@@ -528,11 +528,11 @@ function sw__model_settings(m, cursor) {
 	 *   1 -> pre/out 链用 mangle + 5（在所有代理插件之后），生成 `meta mark != 0x0 return`
 	 * 由 nft.uc 落实；这里只做取值归一化。
 	 */
-	st["respect_foreign_mark"] = sw__uci_bool(s, "respect_foreign_mark", false);
+	st["respect_foreign_mark"] = sw__uci_bool(s, "respect_foreign_mark", true);
 
 	/* rule_priority：ip rule 优先级基数（priority = rule_priority + 线路序号），
 	 * 默认 100（比代理插件常用的 1000+ 更靠前，保证“smartwan 先选线”）。route.uc 使用。 */
-	st["rule_priority"] = sw__uci_int(s, "rule_priority", 100, 1, 32000);
+	st["rule_priority"] = sw__uci_int(s, "rule_priority", 1000, 1, 32000);
 
 	/* proxy_mark：target=proxy 时打的 mark；0x0 = 不打标（交给代理插件自己的规则） */
 	let pm = sw_hex(sw__uci_str(s, "proxy_mark", "0x0"));
@@ -618,7 +618,7 @@ function sw__model_settings(m, cursor) {
 	 *     ip rule add to <目标 CIDR> lookup <该策略目标线路的表> priority <rule_base - 10 + i>
 	 * 优先级高于 proxy_line 与 Open-Box 自己的 9000，且**不改写 mark**。
 	 */
-	st["proxy_follow_policy"] = sw__uci_bool(s, "proxy_follow_policy", false);
+	st["proxy_follow_policy"] = sw__uci_bool(s, "proxy_follow_policy", true);
 
 	/*
 	 * design-v2 9.2-4：fakeip_cidr —— FakeIP 网段（默认 198.19.0.0/16），其目标一律让
@@ -738,6 +738,303 @@ function sw__model_settings(m, cursor) {
 }
 
 /* ------------------------------------------------------------------ ifaces */
+
+/*
+ * 从 OpenWrt 防火墙区域自动发现外网接口。
+ *
+ * 为什么需要：手工维护 config interface 很麻烦，而防火墙本来就列全了所有外网接口
+ * （真机 wan 区域就是 network = 'wan' 'wan6' 'wan1' 'wan16'）。这里读**除 lan 以外**
+ * 的所有 zone，收集其中的 netifd 接口名，供模型自动补成线路。
+ *
+ * 落盘策略：自动发现的线路只进内存模型（auto=true），**不写 /etc/config/smartwan**。
+ * 这样开箱即用，又不会让守护进程擅自改用户配置；需要持久化时在「线路」页点「固化」。
+ */
+function sw__model_fw_nets(cursor) {
+	let out = [];
+	let seen = { };
+
+	/*
+	 * 必须**自己新建一个 cursor**，不能复用传进来的那个。
+	 * 调用点 sw__model_ifaces 已经在这个 cursor 上 foreach("smartwan","interface") 过，
+	 * 同一个 cursor 再 foreach 另一个 section type（firewall/zone）会拿不到任何段 ——
+	 * 真机现象就是「自动发现完全不生效、也没有任何日志」。
+	 * （这个坑在 openbox.uc 的订阅覆盖上已经踩过一次，这里是第三次。）
+	 */
+	let cur = sw__uci_new_cursor();
+
+	if (cur == null) {
+		if (type(cursor) == "object")
+			cur = cursor;
+		else
+			return out;
+	}
+
+	let cb = function(sec) {
+		let o = sw__sec_obj(cur, sec);
+
+		if (type(o) != "object")
+			return;
+
+		let zname = sw__lc(sw__trim(sw__uci_str(o, "name", "")));
+
+		if (length(zname) == 0 || zname == "lan" || zname == "loopback")
+			return;
+
+		let nets = o["network"];
+
+		if (type(nets) != "array")
+			nets = (type(nets) == "string") ? [ nets ] : [];
+
+		for (let i = 0; i < length(nets); i++) {
+			let raw = (type(nets[i]) == "string") ? nets[i] : "";
+
+			/* 有的固件写成 option network 'wan wan6'（空格分隔的单值） */
+			let parts = split(raw, " ");
+
+			for (let k = 0; k < length(parts); k++) {
+				let nm = sw__trim(parts[k]);
+
+				if (length(nm) == 0 || seen[nm] == true)
+					continue;
+
+				seen[nm] = true;
+				sw__push(out, nm);
+			}
+		}
+	};
+
+	try { cur.foreach("firewall", "zone", cb); } catch (e) { }
+
+	return out;
+}
+
+/*
+ * netifd 接口状态（一次 dump 拿全部）：返回 { name: { up, v4, v6 } }。
+ * 用来判断自动发现接口的能力：有全局 v4 地址 → 支持 ipv4；有全局 v6（非 fe80::/10）→ 支持 ipv6。
+ */
+function sw__model_netifd_status() {
+	let out = { };
+	let r = null;
+
+	try { r = sw_run("ubus call network.interface dump 2>/dev/null", 8); } catch (e) { r = null; }
+
+	if (type(r) != "object" || type(r["out"]) != "string" || length(r["out"]) == 0)
+		return out;
+
+	let doc = null;
+
+	try { doc = json(r["out"]); } catch (e) { doc = null; }
+
+	if (type(doc) != "object" || type(doc["interface"]) != "array")
+		return out;
+
+	for (let i = 0; i < length(doc["interface"]); i++) {
+		let it = doc["interface"][i];
+
+		if (type(it) != "object")
+			continue;
+
+		let nm = it["interface"];
+
+		if (type(nm) != "string" || length(nm) == 0)
+			continue;
+
+		let v4 = false;
+		let v6 = false;
+		let src4 = null;
+		let src6 = null;
+
+		let adds4 = (type(it["ipv4-address"]) == "array") ? it["ipv4-address"] : [];
+
+		for (let k = 0; k < length(adds4); k++) {
+			let a = (type(adds4[k]) == "object") ? adds4[k]["address"] : null;
+
+			if (type(a) != "string" || length(a) == 0)
+				continue;
+
+			v4 = true;
+
+			if (src4 == null)
+				src4 = a;
+		}
+
+		let adds6 = (type(it["ipv6-address"]) == "array") ? it["ipv6-address"] : [];
+
+		for (let k = 0; k < length(adds6); k++) {
+			let a = (type(adds6[k]) == "object") ? adds6[k]["address"] : null;
+
+			if (type(a) != "string" || length(a) == 0)
+				continue;
+
+			if (substr(a, 0, 4) == "fe80")
+				continue;
+
+			v6 = true;
+
+			if (src6 == null)
+				src6 = a;
+		}
+
+		out[nm] = { up: (it["up"] == true), v4: v4, v6: v6, src4: src4, src6: src6 };
+	}
+
+	return out;
+}
+
+/*
+ * 运营商英文名 → 中文显示名（与 LuCI 界面的文案保持一致）。
+ * 用于自动固化线路时生成显示名（label）。
+ */
+let sw__model_op_cn_map = {
+	telecom: "电信",
+	unicom: "联通",
+	mobile: "移动",
+	cernet: "教育网",
+	other: "其他"
+};
+
+/*
+ * 自动发现线路的显示名：运营商中文名 + IP 栈，如「移动-V4」「联通-V6」。
+ *
+ * 运营商用 GEO 库本地查公网 IP（sw_geo_operator 在 geo.uc，调用必须发生在
+ * sw_model_load() 执行时——本函数正是在 sw__model_ifaces 里被调用，满足要求，且包 try/catch）。
+ * 查不到（GEO 未启用/无数据/地址不在库内）就退化为「接口名-V4」，至少保留 IP 栈信息。
+ */
+function sw__model_auto_label(m, net, fam, info) {
+	let suffix = (fam == "ipv4") ? "V4" : (fam == "ipv6") ? "V6" : "双栈";
+	let ip = null;
+
+	if (type(info) == "object") {
+		if ((fam == "ipv4" || fam == "both") && type(info["src4"]) == "string" && length(info["src4"]) > 0)
+			ip = info["src4"];
+		else if ((fam == "ipv6" || fam == "both") && type(info["src6"]) == "string" && length(info["src6"]) > 0)
+			ip = info["src6"];
+	}
+
+	let op = null;
+
+	if (ip != null) {
+		try { op = sw_geo_operator(m, ip); } catch (e) { op = null; }
+	}
+
+	let cn = (type(op) == "string") ? sw__model_op_cn_map[op] : null;
+
+	if (cn != null)
+		return cn + "-" + suffix;
+
+	return net + "-" + suffix;
+}
+
+/* 批量写回线路 label（用于自动固化后、运营商识别完成时的 label 补全） */
+function sw__model_write_labels(list) {
+	if (type(list) != "array" || length(list) == 0)
+		return;
+
+	if (sw__uci_mod == null)
+		return;
+
+	let cur = sw__uci_new_cursor();
+
+	if (cur == null)
+		return;
+
+	try {
+		for (let i = 0; i < length(list); i++) {
+			let it = list[i];
+
+			if (type(it) != "object" || type(it["name"]) != "string" || type(it["label"]) != "string")
+				continue;
+
+			cur.set("smartwan", it["name"], "label", it["label"]);
+		}
+
+		cur.commit("smartwan");
+	}
+	catch (e) {
+		sw_logx("balance", "warn", "写回自动固化线路 label 失败：" + sw__errstr(e));
+	}
+}
+
+/*
+ * 把自动发现的线路**写入 uci**（首次自动固化）。
+ *
+ * 触发条件：配置里一条线路段都没有（config interface = 0），即「插件第一次发现线路」。
+ * 此时直接把防火墙外网接口固化进 /etc/config/smartwan，开箱即用、无需用户点按钮；
+ * 之后（已有线路）再发现新接口，只标 auto，交给用户在「线路」页手动点「固化」。
+ *
+ * 用独立 cursor 写（与读分开），写完 commit；不触发 reconfigure（由调用方统一重下发）。
+ */
+/*
+ * 「首次自动固化」的持久化标记。
+ *
+ * 为什么需要标记：不能只靠「config interface 数量 == 0」判断首次 ——
+ * reset（恢复默认）和用户在 UI 里删光所有线路，都会让 interface 归零，
+ * 若此时还当「首次」自动固化，用户刚清空的线路又会立刻被写回来（真机已踩到）。
+ *
+ * 所以用 /etc/smartwan/auto_persist.done 标记「已经做过首次固化」：
+ *   - 无标记 且 interface=0  → 真·首次 → 自动固化 + 写标记
+ *   - 有标记（哪怕 interface=0）→ 不自动固化，只标 auto 等用户手动点
+ *
+ * 标记文件放在 /etc/smartwan（不在 /etc/config/smartwan 里），
+ * 因此 reset_config 覆盖 uci 不会清掉它；重启也保留。
+ * 想重新触发首次固化：删掉这个文件（rm /etc/smartwan/auto_persist.done）。
+ */
+const D_FIRST_PERSIST_MARK = "/etc/smartwan/auto_persist.done";
+
+function sw__model_first_persist_done() {
+	let r = null;
+
+	try { r = sw_run("test -f " + D_FIRST_PERSIST_MARK, 8); } catch (e) { r = null; }
+
+	return (type(r) == "object" && r["code"] == 0);
+}
+
+function sw__model_mark_first_persist() {
+	try { sw_run("mkdir -p /etc/smartwan && touch " + D_FIRST_PERSIST_MARK, 8); } catch (e) { }
+}
+
+function sw__model_persist_ifaces(list) {
+	if (type(list) != "array" || length(list) == 0)
+		return false;
+
+	if (sw__uci_mod == null)
+		return false;
+
+	let cur = sw__uci_new_cursor();
+
+	if (cur == null)
+		return false;
+
+	try {
+		for (let i = 0; i < length(list); i++) {
+			let f = list[i];
+
+			if (type(f) != "object")
+				continue;
+
+			let name = f["name"];
+
+			cur.set("smartwan", name, "interface");
+			cur.set("smartwan", name, "network", f["network"]);
+			cur.set("smartwan", name, "label", (type(f["label"]) == "string" && length(f["label"]) > 0) ? f["label"] : name);
+			cur.set("smartwan", name, "family", f["family"]);
+			cur.set("smartwan", name, "enabled", "1");
+			cur.set("smartwan", name, "weight", "1");
+			cur.set("smartwan", name, "track_method", "tcp");
+			cur.set("smartwan", name, "track_port", "443");
+			cur.set("smartwan", name, "track", [ "baidu.com", "163.com" ]);
+		}
+
+		cur.commit("smartwan");
+
+		return true;
+	}
+	catch (e) {
+		sw_logx("balance", "warn", "首次自动固化线路失败：" + sw__errstr(e));
+
+		return false;
+	}
+}
 
 function sw__model_ifaces(m, cursor) {
 	let st = m["settings"];
@@ -900,6 +1197,124 @@ function sw__model_ifaces(m, cursor) {
 	} catch (e) {
 		sw_logx("run", "err", "uci foreach(interface) 失败：" + sw__errstr(e));
 	}
+
+	/* ---- 自动发现：防火墙非 lan 区域里、配置还没覆盖到的接口 ---- */
+	let fw_nets = sw__model_fw_nets(cursor);
+
+	if (length(fw_nets) == 0)
+		return;
+
+	let netmap = { };
+
+	for (let i = 0; i < length(m["ifaces"]); i++)
+		netmap[m["ifaces"][i]["network"]] = true;
+
+	/*
+	 * 「首次」= 配置里没有任何线路段，**且**还没做过首次固化（无持久化标记）。
+	 * 首次 → 自动固化进 uci（开箱即用）；其余（reset/删光线路/已有线路）→ 只标 auto。
+	 */
+	let first_run = (length(m["ifaces"]) == 0) && !sw__model_first_persist_done();
+
+	let fdump = null;
+	let added = [];
+	let persist = [];
+
+	for (let i = 0; i < length(fw_nets); i++) {
+		let net = fw_nets[i];
+
+		if (netmap[net] == true)
+			continue;
+
+		/* 逻辑名要合规：后续会用在 nft 集合名与策略引用上 */
+		if (length(net) > 15 || !sw__all_in(net, sw__cs_name)) {
+			sw_logx("balance", "warn", sprintf("防火墙接口 %s 的名字不符合 [A-Za-z0-9_]{1,15}，无法自动纳入线路", net));
+			continue;
+		}
+
+		if (idx >= sw__model_max_ifaces) {
+			sw_logx("balance", "warn", sprintf("自动发现接口 %s 时线路数量已达上限 %d，忽略", net, sw__model_max_ifaces));
+			continue;
+		}
+
+		if (fdump == null)
+			fdump = sw__model_netifd_status();
+
+		let info = fdump[net];
+		let fam = "both";
+
+		if (type(info) == "object") {
+			if (info["v4"] == true && info["v6"] != true)
+				fam = "ipv4";
+			else if (info["v6"] == true && info["v4"] != true)
+				fam = "ipv6";
+		}
+
+		let f = {
+			index: idx,
+			name: net,
+			network: net,
+			label: sw__model_auto_label(m, net, fam, info),
+			enabled: true,
+			family: fam,
+			weight: 1,
+			standby: false,
+			track: [ "baidu.com", "163.com" ],
+			method: "tcp",
+			port: 443,
+			interval: 10,
+			failure_interval: 3,
+			recovery_interval: 5,
+			timeout: 2,
+			count: 1,
+			reliability: 1,
+			down: 3,
+			up: 3,
+			latency_fail: 300,
+			latency_recover: 150,
+			loss_fail: 40,
+			loss_recover: 10,
+			quality_check: false,
+			flush_conntrack: true,
+			operator: "auto",
+			operator_resolved: "unknown",
+			operator_source: "pending",
+			mark: int(st["mark"]) + idx * 0x1000,
+			table: int(st["table_start"]) + idx,
+			/* 首次：直接固化（auto=false）；非首次：标 auto，UI 显示「自动发现」面板供手动固化 */
+			auto: !first_run,
+			/* 标记「本次是自动固化的线路」：operator_resolve 识别出运营商后，把 label
+			   从「接口名-V4」升级为「移动-V4」（CGNAT 的 IPv4 只有 ipip 能识别） */
+			auto_persisted: first_run
+		};
+
+		f["track_method"] = f["method"];
+		f["track_port"] = f["port"];
+
+		sw__push(m["ifaces"], f);
+		m["byName"][net] = f;
+
+		if (first_run)
+			sw__push(persist, f);
+
+		sw__push(added, sprintf("%s(%s)", net, fam));
+		idx = idx + 1;
+	}
+
+	if (first_run && length(persist) > 0) {
+		if (sw__model_persist_ifaces(persist)) {
+			sw__model_mark_first_persist();
+			/* 标记「本次是首次固化」：sw_model_load 末尾据此自动生成运营商分流策略 */
+			m["first_persist"] = true;
+			sw_logx("balance", "notice", sprintf(
+				"首次发现线路，已自动固化 %d 条到配置：%s",
+				length(persist), sw__join(added, ", ")));
+		}
+	}
+	else if (length(added) > 0) {
+		sw_logx("balance", "notice", sprintf(
+			"从防火墙外网区域自动纳入 %d 条新线路：%s（未写入配置；可在「线路」页点「固化」持久化）",
+			length(added), sw__join(added, ", ")));
+	}
 }
 
 /* ------------------------------------------------------------------ balance */
@@ -910,11 +1325,11 @@ function sw__model_balance(m, cursor) {
 
 	bal["enabled"] = sw__uci_bool(b, "enabled", true);
 
-	let mode = sw__lc(sw__trim(sw__uci_str(b, "mode", "weighted")));
+	let mode = sw__lc(sw__trim(sw__uci_str(b, "mode", "hash")));
 
 	if (mode != "weighted" && mode != "failover" && mode != "hash" && mode != "operator") {
-		sw_logx("run", "warn", sprintf("balance.mode '%s' 非法（weighted/failover/hash/operator），回退 weighted", mode));
-		mode = "weighted";
+		sw_logx("run", "warn", sprintf("balance.mode '%s' 非法（weighted/failover/hash/operator），回退 hash", mode));
+		mode = "hash";
 	}
 
 	bal["mode"] = mode;
@@ -970,6 +1385,314 @@ function sw__model_balance(m, cursor) {
 	bal["sticky"] = sw__uci_int(b, "sticky", 0, 0, 86400);
 }
 
+/* ------------------------------------------------------------------ openbox */
+
+/*
+ * 订阅出口（v3）：
+ *   - 订阅列表 / 服务器地址来自 openbox.uc 的运行态（/var/run/smartwan/openbox.json）；
+ *   - 每个订阅的 IPv4 / IPv6 出口来自 config subscription 段；
+ *   - 未设置（auto）时默认取「非兜底线路」：第一条启用的非 standby 线路；
+ *     standby 只有在没有主线路时才用；完全没有可用线路则回退 main（不干预）。
+ */
+function sw__model_ob_family_ok(fam, want) {
+	if (fam == "both")
+		return true;
+
+	return (fam == want);
+}
+
+function sw__model_ob_default_line(m, fam, status) {
+	let want = (fam == "ipv6") ? "ipv6" : "ipv4";
+	let ifaces = sw__ifaces_of(m);
+	let primary = "";
+	let backup = "";
+
+	for (let i = 0; i < length(ifaces); i++) {
+		let f = ifaces[i];
+
+		if (type(f) != "object" || !sw_bool(f["enabled"]))
+			continue;
+
+		if (!sw__model_ob_family_ok(f["family"], want))
+			continue;
+
+		let st = sw__state_of(status, f["name"]);
+
+		if (st == "offline" || st == "disabled")
+			continue;
+
+		if (sw_bool(f["standby"])) {
+			if (length(backup) == 0)
+				backup = f["name"];
+		}
+		else {
+			if (length(primary) == 0)
+				primary = f["name"];
+		}
+	}
+
+	if (length(primary) > 0)
+		return primary;
+
+	if (length(backup) > 0)
+		return backup;
+
+	return "";
+}
+
+/* 订阅出口值归一化：auto/空 -> 默认线；balance/main/已定义线路名才接受 */
+function sw__model_ob_pick_target(byName, raw, dflt, sub, fam) {
+	let v = sw__lc(sw__trim((type(raw) == "string") ? raw : ""));
+
+	/* 空串 = 用户没为该地址族设置出口 → 不生成策略（默认值，不干扰既有部署） */
+	if (length(v) == 0)
+		return "";
+
+	if (v == "auto")
+		return (length(dflt) > 0) ? dflt : "main";
+
+	if (v == "balance" || v == "main")
+		return v;
+
+	if (type(byName[v]) == "object") {
+		let f = byName[v];
+		let famv = (type(f["family"]) == "string") ? f["family"] : "both";
+
+		if (!sw_bool(f["enabled"])) {
+			sw_logx("policy", "warn", sprintf("订阅 %s 的 %s 出口 '%s' 已禁用，回退默认线路 %s",
+			                       sub, (fam == "ipv6") ? "IPv6" : "IPv4", raw,
+			                       (length(dflt) > 0) ? dflt : "main"));
+
+			return (length(dflt) > 0) ? dflt : "main";
+		}
+
+		if ((fam == "ipv4" && famv == "ipv6") || (fam == "ipv6" && famv == "ipv4")) {
+			sw_logx("policy", "warn", sprintf("订阅 %s 的 %s 出口 '%s' 不支持该地址族，回退默认线路 %s",
+			                       sub, (fam == "ipv6") ? "IPv6" : "IPv4", raw,
+			                       (length(dflt) > 0) ? dflt : "main"));
+
+			return (length(dflt) > 0) ? dflt : "main";
+		}
+
+		return v;
+	}
+
+	sw_logx("policy", "warn", sprintf("订阅 %s 的 %s 出口 '%s' 不是已定义线路，回退默认线路 %s",
+	                       sub, (fam == "ipv6") ? "IPv6" : "IPv4", raw,
+	                       (length(dflt) > 0) ? dflt : "main"));
+
+	return (length(dflt) > 0) ? dflt : "main";
+}
+
+function sw__model_openbox(m, cursor, status) {
+	let s = sw__uci_sec(cursor, "openbox", "openbox");
+	let o = {
+		enabled: false,
+		interval: 4,
+		config: "/opt/open-box/etc/config.json",
+		yaml: "/opt/open-box/etc/mihomo.yaml",
+		auto_policy: true,
+		state: null,
+		subscriptions: [],
+		byName: {}
+	};
+
+	if (type(s) == "object") {
+		o["enabled"] = sw__uci_bool(s, "enabled", false);
+		o["auto_policy"] = sw__uci_bool(s, "auto_policy", true);
+		o["interval"] = sw__uci_int(s, "interval", 4, 1, 168);
+
+		let cfg = sw__trim(sw__uci_str(s, "config", ""));
+
+		if (length(cfg) > 0)
+			o["config"] = cfg;
+
+		let yml = sw__trim(sw__uci_str(s, "yaml", ""));
+
+		if (length(yml) > 0)
+			o["yaml"] = yml;
+	}
+
+	let state = null;
+
+	if (o["enabled"]) {
+		try { state = sw_ob_read_state(); } catch (e) { state = null; }
+	}
+
+	o["state"] = state;
+
+	/*
+	 * UCI 覆盖值：按订阅名匹配，段名可以是任意合法 uci 段名。
+	 *
+	 * 这里刻意复用 openbox.uc 的 sw_ob_uci_subs()，而不是拿共享 cursor 再 foreach 一遍：
+	 * 真机验证过，sw_model_load 里那个共享 cursor 在 sw__model_ifaces 的 foreach 之后
+	 * 再 foreach 另一个 section type 会拿不到任何段，于是所有订阅都静默回退到默认线路
+	 * （uci 里明明写了 line4=wan1，nft 规则却全是首条线路的 mark，且没有任何日志）。
+	 * sw_ob_uci_subs 自己新建 cursor，已在「订阅出口」界面验证可靠。
+	 */
+	let ov = {};
+
+	try {
+		let us = sw_ob_uci_subs();
+
+		if (type(us) == "object" && type(us["by_name"]) == "object")
+			ov = us["by_name"];
+	}
+	catch (e) { ov = {}; }
+
+	let subs = (state != null && type(state["subscriptions"]) == "array") ? state["subscriptions"] : [];
+	let d4 = sw__model_ob_default_line(m, "ipv4", status);
+	let d6 = sw__model_ob_default_line(m, "ipv6", status);
+	let list = [];
+
+	for (let i = 0; i < length(subs); i++) {
+		let one = subs[i];
+
+		if (type(one) != "object")
+			continue;
+
+		let name = (type(one["name"]) == "string") ? one["name"] : "";
+
+		if (length(name) == 0)
+			continue;
+
+		let u = (type(ov[name]) == "object") ? ov[name] : null;
+		let line4 = (u != null && type(u["line4"]) == "string") ? sw__trim(u["line4"]) : "";
+		let line6 = (u != null && type(u["line6"]) == "string") ? sw__trim(u["line6"]) : "";
+
+		let rec = {
+			name: name,
+			key: (type(one["key"]) == "string" && length(one["key"]) > 0)
+			     ? one["key"] : sw_ob_key(name),
+			nodes: (type(one["nodes"]) == "int") ? one["nodes"] : 0,
+			domains: (type(one["domains"]) == "array") ? one["domains"] : [],
+			dst4: (type(one["dst4"]) == "array") ? one["dst4"] : [],
+			dst6: (type(one["dst6"]) == "array") ? one["dst6"] : [],
+			enabled: (u != null) ? u["enabled"] : true,
+			section: (u != null) ? u["section"] : null,
+			line4: line4,
+			line6: line6,
+			default4: d4,
+			default6: d6,
+			target4: sw__model_ob_pick_target(m["byName"], line4, d4, name, "ipv4"),
+			target6: sw__model_ob_pick_target(m["byName"], line6, d6, name, "ipv6")
+		};
+
+		sw__push(list, rec);
+		o["byName"][name] = rec;
+	}
+
+	o["subscriptions"] = list;
+	m["openbox"] = o;
+}
+
+/*
+ * 订阅策略（与 sw_model_policy_targets 元素同构，额外标记 openbox/agg_only）。
+ *
+ * 每个订阅最多两条：v4 / v6 各一条，各自匹配该订阅服务器地址的对应地址族；
+ * 域名类服务器统一进聚合集合（agg_only），避免 500 节点产生上千条 nft 规则。
+ * 策略显示名 label = 订阅名，nft 内部名用稳定 key（避免中文/空格/重名）。
+ */
+function sw_model_openbox_policies(m) {
+	let out = [];
+
+	if (type(m) != "object")
+		return out;
+
+	let o = sw__obj(m["openbox"]);
+
+	if (!sw_bool(o["enabled"]) || !sw_bool(o["auto_policy"]))
+		return out;
+
+	let byName = sw__obj(m["byName"]);
+	let subs = o["subscriptions"];
+
+	if (type(subs) != "array")
+		return out;
+
+	let seq = 100000;
+
+	for (let i = 0; i < length(subs); i++) {
+		let s = subs[i];
+
+		if (type(s) != "object" || !sw_bool(s["enabled"]))
+			continue;
+
+		let name = (type(s["name"]) == "string") ? s["name"] : "";
+		let key = (type(s["key"]) == "string" && length(s["key"]) > 0)
+		          ? s["key"] : sw_ob_key(name);
+
+		if (length(name) == 0)
+			continue;
+
+		let domains = (type(s["domains"]) == "array") ? s["domains"] : [];
+		let dst4 = (type(s["dst4"]) == "array") ? s["dst4"] : [];
+		let dst6 = (type(s["dst6"]) == "array") ? s["dst6"] : [];
+
+		let fams = [];
+
+		/* 出口没设置（空串）就不为该地址族生成策略 —— 默认完全不干扰 */
+		if (length(s["target4"]) > 0 && (length(dst4) > 0 || length(domains) > 0))
+			sw__push(fams, { fam: "v4", family: "ipv4", dst: dst4,
+			                 target: s["target4"], raw: s["line4"] });
+
+		if (length(s["target6"]) > 0 && (length(dst6) > 0 || length(domains) > 0))
+			sw__push(fams, { fam: "v6", family: "ipv6", dst: dst6,
+			                 target: s["target6"], raw: s["line6"] });
+
+		for (let k = 0; k < length(fams); k++) {
+			let f = fams[k];
+			let tgt = (type(f["target"]) == "string" && length(f["target"]) > 0)
+			          ? f["target"] : "main";
+			let rt = sw__model_resolve_target(byName, tgt);
+
+			if (rt == null) {
+				sw_logx("policy", "warn", sprintf("订阅 %s 的 %s 出口 '%s' 无法解析，跳过该地址族",
+				                       name, f["family"], tgt));
+				continue;
+			}
+
+			/* 订阅出口只允许具体线路 / 负载均衡 / 主路由；block/proxy 不适合代理服务器目标 */
+			if (rt["kind"] != "iface" && rt["kind"] != "balance" && rt["kind"] != "main") {
+				sw_logx("policy", "warn", sprintf("订阅 %s 的 %s 出口类型 %s 不受支持，按 main 处理",
+				                       name, f["family"], rt["kind"]));
+				tgt = "main";
+				rt = sw__model_resolve_target(byName, "main");
+			}
+
+			seq = seq + 1;
+
+			sw__push(out, {
+				name: sw_ob_policy_name(key, f["fam"]),
+				priority: 5000 + i * 2 + (k == 0 ? 0 : 1),
+				seq: seq,
+				label: name,
+				family: f["family"],
+				target: tgt,
+				kind: rt["kind"],
+				iface: rt["iface"],
+				counter: true,
+				src4: [],
+				src6: [],
+				dst4: (f["fam"] == "v4") ? f["dst"] : [],
+				dst6: (f["fam"] == "v6") ? f["dst"] : [],
+				mac: [],
+				domain: domains,
+				src_iface: [],
+				match_geo: "",
+				protos: [],
+				sport: null,
+				dport: null,
+				synthetic: true,
+				openbox: true,
+				agg_only: true
+			});
+		}
+	}
+
+	return out;
+}
+
 /* ------------------------------------------------------------------ geo */
 
 /*
@@ -1023,7 +1746,7 @@ function sw__model_geo(m, cursor) {
 
 	geo["enabled"] = sw__uci_bool(g, "enabled", true);
 	geo["auto_update"] = sw__uci_bool(g, "auto_update", true);
-	geo["update_interval"] = sw__uci_int(g, "update_interval", 24, 1, 8760);
+	geo["daily_time"] = sw__uci_str(g, "daily_time", "04:00");
 	geo["cn_direct"] = sw__uci_bool(g, "cn_direct", false);
 
 	/* 只读透传字段（由 smartwan-geo / daemon 维护，本文件不改写） */
@@ -1033,6 +1756,8 @@ function sw__model_geo(m, cursor) {
 	geo["cn_target"] = sw__model_geo_target(m, sw__uci_str(g, "cn_target", "main"), "main", "cn_target");
 	geo["cn_fallback_target"] = sw__model_geo_target(m, sw__uci_str(g, "cn_fallback_target", "balance"),
 	                                                 "balance", "cn_fallback_target");
+	geo["cn_fallback_target6"] = sw__model_geo_target(m, sw__uci_str(g, "cn_fallback_target6", "balance"),
+	                                                  "balance", "cn_fallback_target6");
 
 	if (sw_bool(geo["cn_direct"]) && !sw_bool(geo["enabled"])) {
 		sw_logx("geo", "warn", "geo.cn_direct=1 但 geo.enabled=0，国内分流规则不会生成");
@@ -1633,6 +2358,42 @@ function sw_model_operator_resolve(m, status) {
 		iface["operator_cgnat"] = (type(st2) == "object") ? sw__is_cgnat(st2["src4"]) : false;
 	}
 
+	/*
+	 * 自动固化线路的 label 补全：识别到运营商后，把「接口名-V4」升级为「移动-V4」。
+	 *
+	 * 为什么在这里做：首次固化发生在 sw__model_ifaces（模型加载早期），那时 IPv4 线路
+	 * 的运营商只能用 GEO 库本地查；而 CGNAT 大内网线路（wan=100.92.x.x）GEO 库永远查不到，
+	 * 必须等这里的 ipip 实测（sw_model_operator_ipip，curl 本线路出口）才拿得到。
+	 * 这里已经在同一次模型加载的末尾、operator_resolved 已就绪，所以一次性写回。
+	 */
+	let relabel = [];
+
+	for (let i = 0; i < length(ifaces); i++) {
+		let iface = ifaces[i];
+
+		if (type(iface) != "object" || iface["auto_persisted"] != true)
+			continue;
+
+		let op = iface["operator_resolved"];
+		let cn = (type(op) == "string") ? sw__model_op_cn_map[op] : null;
+
+		if (cn == null)
+			continue;
+
+		let fam = iface["family"];
+		let suffix = (fam == "ipv4") ? "V4" : (fam == "ipv6") ? "V6" : "双栈";
+		let newlabel = cn + "-" + suffix;
+
+		if (iface["label"] == newlabel)
+			continue;
+
+		iface["label"] = newlabel;
+		sw__push(relabel, { name: iface["name"], label: newlabel });
+	}
+
+	if (length(relabel) > 0)
+		sw__model_write_labels(relabel);
+
 	return m;
 }
 
@@ -1668,6 +2429,35 @@ function sw__sort_by_priority(arr) {
 	return out;
 }
 
+/*
+ * 策略的地址族归一化：ipv4 / ipv6 / both 三选一，默认 ipv4。
+ *
+ * both 是合法的：目标为 balance（调度器自动按 nfproto 分族）或 main 时，一条策略即可
+ * 同时管 v4/v6；目标为**具体单栈线路**时，nft.uc 会剔除该线路不支持的地址族并记 warn，
+ * 不会再把 v6 流量打上纯 IPv4 线路的 mark（那个「v6 静默失效」的坑已在 nft.uc 修掉）。
+ *
+ * 兼容：简写(v4,v6) 归一化；空 / 乱填 归 ipv4 并记 warn。
+ */
+function sw__model_family_norm(o, name) {
+	let fam = sw__lc(sw__trim(sw__uci_str(o, "family", "ipv4")));
+
+	if (fam == "ipv4" || fam == "ipv6" || fam == "both")
+		return fam;
+
+	if (fam == "v4")
+		return "ipv4";
+
+	if (fam == "v6")
+		return "ipv6";
+
+	if (length(fam) == 0)
+		return "ipv4";
+
+	sw_logx("policy", "warn", sprintf("策略 %s 的地址族「%s」非法，已按 IPv4 处理", name, fam));
+
+	return "ipv4";
+}
+
 function sw__model_policies(m, cursor) {
 	let seq = 0;
 	let raw = [];
@@ -1697,7 +2487,8 @@ function sw__model_policies(m, cursor) {
 			enabled: sw__uci_bool(o, "enabled", true),
 			priority: sw__uci_int(o, "priority", 100, 1, 9999),
 			label: sw__uci_str(o, "label", ""),
-			family: sw__lc(sw__trim(sw__uci_str(o, "family", "both"))),
+			/* 地址族必选二选一；both 已废弃（一条策略只有一个 target，双栈必须拆两条） */
+			family: sw__model_family_norm(o, name),
 			src_ip: sw__uci_list(o, "src_ip", []),
 			src_mac: sw__uci_list(o, "src_mac", []),
 			src_port: sw__uci_str(o, "src_port", ""),
@@ -1727,6 +2518,231 @@ function sw__model_policies(m, cursor) {
 
 /* ------------------------------------------------------------------ 导出 */
 
+/*
+ * 第一条「非主路由表」线路（index>0 且该地址族可用）。
+ * 供 proxy_line / proxy_line6 空值的「自动选线」展示；实际下发仍由 route.uc
+ * 校验在线状态后再生成 ip rule。找不到返回 null。
+ */
+function sw__model_first_non_main(m, fam) {
+	let best = null;
+	let best_idx = 1 << 30;
+	let ifaces = sw__ifaces_of(m);
+
+	for (let i = 0; i < length(ifaces); i++) {
+		let f = ifaces[i];
+
+		if (type(f) != "object")
+			continue;
+
+		if (!sw_bool(f["enabled"]))
+			continue;
+
+		if (int(f["index"]) <= 0)
+			continue;
+
+		let ffam = (type(f["family"]) == "string") ? f["family"] : "both";
+
+		if (fam == "v4" && !(ffam == "both" || ffam == "ipv4"))
+			continue;
+
+		if (fam == "v6" && !(ffam == "both" || ffam == "ipv6"))
+			continue;
+
+		if (int(f["index"]) < best_idx) {
+			best_idx = int(f["index"]);
+			best = f["name"];
+		}
+	}
+
+	return best;
+}
+
+/*
+ * 首次自动固化后，自动生成运营商分流 + 国内负载均衡策略。
+ *
+ * 触发条件：本次是首次固化（m.first_persist=true）且识别出的运营商数量 > 1。
+ * 规则（N = 运营商数量，N>1 才生成，N×2+1 条）：
+ *   每个运营商 2 条：目的运营商 v4→该运营商 v4 线路、v6→该运营商 v6 线路；
+ *   +1 条：国内负载均衡（family=both, match_geo=cn, target=balance）。
+ * 备注：运营商规则 =「线路label走线路label」（如 移动-V4走移动-V4）；国内 = 国内-负载均衡。
+ */
+function sw__model_auto_policies(m) {
+	if (type(m) != "object")
+		return;
+
+	let ifaces = sw__ifaces_of(m);
+	let ops = {};
+	let order = [];
+
+	for (let i = 0; i < length(ifaces); i++) {
+		let f = ifaces[i];
+
+		if (type(f) != "object")
+			continue;
+
+		let op = f["operator_resolved"];
+
+		if (type(op) != "string" || op == "unknown" || op == "other")
+			continue;
+
+		if (op != "telecom" && op != "unicom" && op != "mobile" && op != "cernet")
+			continue;
+
+		let fam = (type(f["family"]) == "string") ? f["family"] : "both";
+		let lbl = (type(f["label"]) == "string" && length(f["label"]) > 0) ? f["label"] : f["name"];
+
+		if (ops[op] == null) {
+			ops[op] = {};
+			sw__push(order, op);
+		}
+
+		if (fam == "both" || fam == "ipv4") {
+			ops[op]["v4"] = f["name"];
+			ops[op]["v4l"] = lbl;
+		}
+
+		if (fam == "both" || fam == "ipv6") {
+			ops[op]["v6"] = f["name"];
+			ops[op]["v6l"] = lbl;
+		}
+	}
+
+	if (length(order) <= 1) {
+		sw_logx("policy", "info", sprintf("首次固化识别到 %d 个运营商（不足 2 个），不自动生成运营商分流策略", length(order)));
+		return;
+	}
+
+	let pols = [];
+	let prio = 100;
+
+	for (let i = 0; i < length(order); i++) {
+		let op = order[i];
+		let o = ops[op];
+
+		if (type(o["v4"]) == "string") {
+			sw__push(pols, { match_geo: op, family: "ipv4", target: o["v4"],
+			                 label: o["v4l"] + "走" + o["v4l"], priority: prio });
+			prio = prio + 100;
+		}
+
+		if (type(o["v6"]) == "string") {
+			sw__push(pols, { match_geo: op, family: "ipv6", target: o["v6"],
+			                 label: o["v6l"] + "走" + o["v6l"], priority: prio });
+			prio = prio + 100;
+		}
+	}
+
+	sw__push(pols, { match_geo: "cn", family: "both", target: "balance",
+	                 label: "国内-负载均衡", priority: prio });
+
+	if (sw__model_write_policies(pols))
+		sw_logx("policy", "notice", sprintf("首次固化后自动生成 %d 条策略：%d 个运营商分流 + 1 条国内负载均衡",
+		                                    length(pols), length(order)));
+}
+
+/* 把自动生成的策略写回 uci（独立 cursor；段名 auto_<op>_v4/v6、auto_cn_balance，冲突加后缀） */
+function sw__model_write_policies(list) {
+	if (type(list) != "array" || length(list) == 0)
+		return false;
+
+	if (sw__uci_mod == null)
+		return false;
+
+	let cur = sw__uci_new_cursor();
+
+	if (cur == null)
+		return false;
+
+	try {
+		for (let i = 0; i < length(list); i++) {
+			let p = list[i];
+			let base = (p["match_geo"] == "cn")
+			           ? "auto_cn_balance"
+			           : sprintf("auto_%s_%s", p["match_geo"], (p["family"] == "ipv6") ? "v6" : "v4");
+			let name = base;
+			let n = 2;
+
+			while (cur.get_all("smartwan", name) != null) {
+				name = base + "_" + n;
+				n = n + 1;
+			}
+
+			cur.set("smartwan", name, "policy");
+			cur.set("smartwan", name, "enabled", "1");
+			cur.set("smartwan", name, "priority", sprintf("%d", p["priority"]));
+			cur.set("smartwan", name, "family", p["family"]);
+			cur.set("smartwan", name, "target", p["target"]);
+			cur.set("smartwan", name, "match_geo", p["match_geo"]);
+			cur.set("smartwan", name, "label", p["label"]);
+		}
+
+		cur.commit("smartwan");
+		return true;
+	}
+	catch (e) {
+		sw_logx("policy", "warn", "自动生成策略写回失败：" + sw__errstr(e));
+		return false;
+	}
+}
+
+/*
+ * 找「与 ref_name 线路同运营商」的 fam 线路（index>0、非主路由）。
+ * 用于 proxy_line6 默认值 = 与 proxy_line(v4) 同运营商的 v6 线路。
+ * 找不到（参考线路无运营商 / 无同运营商线路）返回 null。
+ */
+function sw__model_same_op_line(m, ref_name, fam, allow_main) {
+	if (type(ref_name) != "string" || length(ref_name) == 0)
+		return null;
+
+	let ref = m["byName"][ref_name];
+
+	if (type(ref) != "object")
+		return null;
+
+	let ref_op = ref["operator_resolved"];
+
+	if (type(ref_op) != "string" || ref_op == "unknown" || ref_op == "other")
+		return null;
+
+	let best = null;
+	let best_idx = 1 << 30;
+	let ifaces = sw__ifaces_of(m);
+
+	for (let i = 0; i < length(ifaces); i++) {
+		let f = ifaces[i];
+
+		if (type(f) != "object")
+			continue;
+
+		if (f["name"] == ref_name)
+			continue;
+
+		if (!sw_bool(f["enabled"]))
+			continue;
+
+		if (int(f["index"]) <= 0 && !sw_bool(allow_main))
+			continue;
+
+		let ffam = (type(f["family"]) == "string") ? f["family"] : "both";
+
+		if (fam == "v4" && !(ffam == "both" || ffam == "ipv4"))
+			continue;
+
+		if (fam == "v6" && !(ffam == "both" || ffam == "ipv6"))
+			continue;
+
+		if (f["operator_resolved"] != ref_op)
+			continue;
+
+		if (int(f["index"]) < best_idx) {
+			best_idx = int(f["index"]);
+			best = f["name"];
+		}
+	}
+
+	return best;
+}
+
 function sw_model_load(status) {
 	let m = {
 		settings: {
@@ -1740,25 +2756,26 @@ function sw_model_load(status) {
 			default_target: "balance",
 			/* design-v2 2.1 */
 			mode: "router",
-			respect_foreign_mark: false,
+			respect_foreign_mark: true,
 			proxy_mark: 0,
 			auto_rollback: true,
-			rule_priority: 100,
+			rule_priority: 1000,
 			/* design-v2 9.2：与 Open-Box/sing-box 共存的保留 mark 与 FakeIP 排除网段 */
 			reserved_marks: [0x2024],
 			fakeip_cidrs: ["198.19.0.0/16"],
 			fakeip_cidr: "198.19.0.0/16"
 		},
 		ifaces: [],
-		balance: { enabled: true, mode: "weighted", members: [], sticky: 0, operator_priority: [] },
+		balance: { enabled: true, mode: "hash", members: [], sticky: 0, operator_priority: [] },
 		/* design-v2 2.4 */
 		geo: {
 			enabled: true,
 			auto_update: true,
-			update_interval: 24,
+			daily_time: "04:00",
 			cn_direct: false,
 			cn_target: "main",
 			cn_fallback_target: "balance",
+			cn_fallback_target6: "balance",
 			source: [],
 			last_update: ""
 		},
@@ -1791,12 +2808,61 @@ function sw_model_load(status) {
 	sw__model_settings(m, cursor);
 	sw__model_ifaces(m, cursor);
 	sw__model_balance(m, cursor);
+	/* v3 订阅出口：依赖 ifaces（默认线路）与运行态 openbox.json */
+	sw__model_openbox(m, cursor, status);
 	/* geo 段依赖 byName 校验 cn_target，必须排在 ifaces 之后 */
 	sw__model_geo(m, cursor);
 	sw__model_policies(m, cursor);
 
 	/* design-v2 2.2：运营商识别（auto 时查 GEO 库）——放在最后，确保所有线路已就绪 */
 	sw_model_operator_resolve(m, status);
+
+	/*
+	 * proxy_line / proxy_line6 空值 = 自动选「第一条非主路由线路」，并**写回 uci**：
+	 * 用户在 uci / LuCI 里直接看到选中的实际线路名（不再是一团「空 = 自动」）。
+	 * 幂等：写回后下次加载读到非空值，不会再自动改写。
+	 * （route.uc 仍保留空值兜底解析，写回失败也不影响数据面。）
+	 */
+	let pline = m["settings"]["proxy_line"];
+	let pline6 = m["settings"]["proxy_line6"];
+	let auto_commit = false;
+	let ref4 = (type(pline) == "string") ? pline : "";
+
+	/* 1) proxy_line（v4）空 → 自动选第一条非主路由 v4 线路 */
+	if (type(pline) != "string" || length(pline) == 0) {
+		let auto4 = sw__model_first_non_main(m, "v4");
+
+		if (auto4 != null) {
+			m["settings"]["proxy_line"] = auto4;
+			m["settings"]["proxy_line_resolved"] = auto4;
+			try { sw_run("uci set smartwan.settings.proxy_line='" + auto4 + "'", 10); auto_commit = true; } catch (e) { }
+			ref4 = auto4;
+		}
+	}
+
+	/* 2) proxy_line6（v6）空 → 自动选「与 v4 参考线路同运营商」的 v6 线路；找不到则退化第一条非主路由 v6 */
+	if (type(pline6) != "string" || length(pline6) == 0) {
+		let auto6 = sw__model_same_op_line(m, ref4, "v6");
+
+		if (auto6 == null)
+			auto6 = sw__model_first_non_main(m, "v6");
+
+		if (auto6 != null) {
+			m["settings"]["proxy_line6"] = auto6;
+			m["settings"]["proxy_line6_resolved"] = auto6;
+			try { sw_run("uci set smartwan.settings.proxy_line6='" + auto6 + "'", 10); auto_commit = true; } catch (e) { }
+		}
+	}
+
+	if (auto_commit) {
+		try { sw_run("uci commit smartwan", 10); } catch (e) { }
+	}
+
+	/* 首次固化后：若识别出多个运营商，自动生成运营商分流 + 国内负载均衡策略 */
+	if (m["first_persist"] == true) {
+		try { sw__model_auto_policies(m); }
+		catch (e) { sw_logx("policy", "warn", "自动生成策略异常：" + sw__errstr(e)); }
+	}
 
 	return m;
 }
@@ -1840,7 +2906,7 @@ function sw_model_effective(m, status) {
 		states: {},
 		standby_used: false,
 		none: true,
-		mode: "weighted",
+		mode: "hash",
 		enabled: true
 	};
 
@@ -1863,7 +2929,7 @@ function sw_model_effective(m, status) {
 	if (settings["mode"] == "failover")
 		res["mode"] = "failover";
 	else
-		res["mode"] = (type(bal["mode"]) == "string") ? bal["mode"] : "weighted";
+		res["mode"] = (type(bal["mode"]) == "string") ? bal["mode"] : "hash";
 
 	let members = bal["members"];
 	let has_members = (type(members) == "array" && length(members) > 0);
@@ -2214,6 +3280,14 @@ function sw_model_policy_targets(m) {
 	 * 用户写的「某域名/某 IP 走某条线」永远轮不到 —— 域名的线路分配看起来完全不生效。
 	 */
 	let user = sw__sort_by_priority(out);
+
+	/* v3：订阅策略排在所有用户策略之后、内置 GEO 兜底之前。
+	 * 用户手写的同名目标策略优先；订阅策略只是把代理服务器地址固定到所选出口。 */
+	let obs = sw_model_openbox_policies(m);
+
+	for (let oi = 0; oi < length(obs); oi++)
+		sw__push(user, obs[oi]);
+
 	let extra = sw__sort_by_priority(sw_model_geo_split(m));
 
 	for (let i = 0; i < length(extra); i++)
@@ -2243,7 +3317,9 @@ function sw_model_geo_split(m) {
 	let geo = sw__obj(m["geo"]);
 	let settings = sw__obj(m["settings"]);
 
-	if (!sw_bool(geo["enabled"]) || !sw_bool(geo["cn_direct"]))
+	/* 非国内分流独立生效：不再依赖 cn_direct（国内直连分流已移除，避免抢占策略路由）。
+	 * 只要 GEO 启用且非 failover 模式，就按 cn_fallback_target / cn_fallback_target6 生成规则。 */
+	if (!sw_bool(geo["enabled"]))
 		return out;
 
 	if (settings["mode"] == "failover")
@@ -2251,7 +3327,7 @@ function sw_model_geo_split(m) {
 
 	let byName = sw__obj(m["byName"]);
 
-	let mk = function(name, prio, sq, label, geoq, tgt) {
+	let mk = function(name, prio, sq, label, geoq, tgt, fam) {
 		let t = (type(tgt) == "string" && length(tgt) > 0) ? tgt : "balance";
 		let rt = sw__model_resolve_target(byName, t);
 
@@ -2275,6 +3351,7 @@ function sw_model_geo_split(m) {
 			target: t,
 			kind: rt["kind"],
 			iface: rt["iface"],
+			family: fam,
 			counter: true,
 			src4: [], src6: [], dst4: [], dst6: [],
 			mac: [], domain: [],
@@ -2287,15 +3364,17 @@ function sw_model_geo_split(m) {
 		};
 	};
 
-	let a = mk("geo_cn", 50, -2, "内置：国内直连", "cn", geo["cn_target"]);
+	/* 国内直连分流（cn_target）已移除：国内流量交回策略路由（运营商分流/负载均衡），
+	 * 不再生成 auto_cn 抢占。只保留「非国内」分流，拆双栈，接口按族过滤。 */
+	let b4 = mk("geo_not_cn", 60, -1, "内置：非国内分流", "not_cn", geo["cn_fallback_target"], "ipv4");
 
-	if (type(a) == "object")
-		sw__push(out, a);
+	if (type(b4) == "object")
+		sw__push(out, b4);
 
-	let b = mk("geo_not_cn", 60, -1, "内置：非国内分流", "not_cn", geo["cn_fallback_target"]);
+	let b6 = mk("geo_not_cn6", 60, -1, "内置：非国内分流（IPv6）", "not_cn", geo["cn_fallback_target6"], "ipv6");
 
-	if (type(b) == "object")
-		sw__push(out, b);
+	if (type(b6) == "object")
+		sw__push(out, b6);
 
 	return sw__sort_by_priority(out);
 }

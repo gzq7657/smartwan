@@ -154,6 +154,7 @@ v2 追加（design-v2 2.3）：
 | `dst_port` | string | 空 | 空格分隔的端口或区间 | 目的端口；空 = 不限 |
 | `proto` | list | 空 | `tcp` / `udp` / `icmp` / `icmpv6` | 协议；空 = 不限 |
 | `target` | enum | `balance` | `<线路逻辑名>` / `balance` / `main` / `block` / `proxy` | 命中后的动作：走指定线路 / 参与默认负载 / 不进 smartwan 选线（走主表）/ 丢弃（`block` 只在 `pre` 链生效，不影响已建立会话）/ `proxy`（v2：交给代理插件，见下） |
+| `family` | enum | `ipv4` | **必选二选一**：`ipv4` / `ipv6`。**不支持双栈**：一条策略只有一个 `target`，而单栈线路只承载一个地址族；双栈请建两条策略。旧配置的 `both`/空值会归一化为 `ipv4` 并记 warn |
 | `schedule` | string | 空 | `HH:MM-HH:MM`（**预留，v1 不实现**） | 时间计划，读取时直接忽略；写非法值只记一条告警 |
 | `counter` | bool | `1` | `0` / `1` | 是否为该规则生成 nft `counter`（UI 显示命中包数；关闭可省一点开销） |
 
@@ -192,7 +193,7 @@ GEO 库（国内地址 + 四个运营商 CIDR 库）的总开关与数据源。�
 |---|---|---|---|---|
 | `enabled` | bool | `1` | `0` / `1` | GEO 总开关。`0` 时不做运营商识别、不生成 `cn_v4/cn_v6` 分流规则（集合声明保留但为空） |
 | `auto_update` | bool | `1` | `0` / `1` | 守护进程按 `update_interval` 定时执行 `smartwan-geo`（离线环境建议设 `0`，用离线导入） |
-| `update_interval` | int | `24` | `1`–`720`（小时） | 自动更新间隔 |
+| `daily_time` | string | `04:00` | `HH:MM` | 每天几点自动更新（24 小时制） |
 | `cn_direct` | bool | `0` | `0` / `1` | 是否自动生成「国内直连 / 非国内分流」两条内置策略（`priority=50/60`，见第 4 节） |
 | `cn_target` | enum | `main` | `main` / `balance` / `<线路逻辑名>` / `proxy` | 国内流量的目标。`main` = 直连（规则体只有 `counter return`） |
 | `cn_fallback_target` | enum | `balance` | `main` / `balance` / `<线路逻辑名>` / `proxy` | 非国内流量的目标。接代理插件时建议 `proxy` |
@@ -384,7 +385,7 @@ config policy 'block_test'
 config geo 'geo'
 	option enabled '1'
 	option auto_update '1'
-	option update_interval '24'
+	option daily_time '04:00'
 	option cn_direct '1'
 	option cn_target 'main'
 	option cn_fallback_target 'balance'
@@ -428,3 +429,46 @@ GEO 相关的运行态只从 `ubus call smartwan geo_status` 取：
 ```
 
 `count` 是 nft 集合里的元素数（`0` 表示数据还没导入 → 见 [troubleshooting.md 第 2 节](troubleshooting.md)）。
+
+## 9. `config openbox 'openbox'` / `config subscription '<name>'`（v3 订阅出口）
+
+### 9.1 `config openbox 'openbox'`
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `enabled` | bool | `0` | 总开关；默认关闭，不改变既有部署的选路行为 |
+| `interval` | int | `4` | 读取间隔（小时，1..168）；Open-Box 配置变化时 1 分钟内自动跟上 |
+| `config` | string | `/opt/open-box/etc/config.json` | sing-box 运行配置路径（`outbounds[].server`） |
+| `yaml` | string | `/opt/open-box/etc/mihomo.yaml` | mihomo 运行配置路径（`proxies[].server`） |
+| `auto_policy` | bool | `1` | 是否自动生成订阅策略路由 |
+
+### 9.2 `config subscription '<name>'`
+
+| 字段 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `name` | string | — | 必须与 Open-Box 订阅名完全一致（含中文/空格） |
+| `line4` | string | `auto` | IPv4 出口：`auto` / 线路逻辑名 / `balance` / `main` |
+| `line6` | string | `auto` | IPv6 出口（与 IPv4 分开设置） |
+| `enabled` | bool | `1` | `0` = 不生成该订阅的策略路由 |
+| `managed` | string | 空 | LuCI 创建时写 `luci`，标识本页创建的段（不自动删除：订阅临时缺失时保留用户的出口设置） |
+
+`auto` 的语义 = **非兜底线路**：第一条启用的非 `standby` 线路（按地址族过滤）；
+没有主线路才用 `standby`；完全没有可用线路则 `main`（不干预，nft 动作降级为 `counter return`）。
+
+### 9.3 运行态 / 观测
+
+* 运行态：`/var/run/smartwan/openbox.json`（tmpfs，重启后由启动时首次读取重建）
+* `ubus call smartwan openbox_status`：`{ enabled, interval, ok, state, at, source, stats,
+  subscriptions:[{name,key,section,nodes,domains,ipv4,ipv6,line4,line6,enabled,
+  default_line4,default_line6}], lines:[...], errors:[...] }`
+* `ubus call smartwan openbox_sync`：立即读一次，并返回同样的摘要
+* `ubus call smartwan status` 里的 `openbox_subs`：只含 `enabled/ok/at/source/interval/count/errors`
+
+### 9.4 行为边界
+
+* 只读取 Open-Box **已启用**订阅在运行配置里的节点；停用的订阅不会出现。
+* 私网 / 回环 / 链路本地 / FakeIP 地址跳过；域名由自建解析填真实 IP。
+* 单订阅单地址族最多 256 个地址、256 个域名；`ip rule` 上限 = `rule_priority - 1`（默认 999 条），
+  超出会截断并在日志说明（线性匹配，保护低端路由器）。
+* 读取失败时沿用上一次订阅表，5 分钟后重试，不会瞬间删除策略。
+* 只读 Open-Box 文件，绝不修改 `/opt/open-box` 下的任何内容。

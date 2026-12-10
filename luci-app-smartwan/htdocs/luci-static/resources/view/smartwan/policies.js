@@ -209,9 +209,23 @@ return view.extend({
 		s.max_cols = 10;
 		s.sortable = false;
 
-		/* 按优先级升序排列行 */
+		/* 列表显示顺序：已启用的排前面；各自内部仍按优先级升序（不改匹配顺序语义） */
 		s.cfgsections = function() {
-			return orderedPolicies().map(function(p) { return p.name; });
+			var names = orderedPolicies().map(function(p) { return p.name; });
+			var enabled = [];
+			var disabled = [];
+
+			for (var i = 0; i < names.length; i++) {
+				var name = names[i];
+
+				/* enabled 未设置视为启用（后端默认 true）；只有显式 '0' 算禁用 */
+				if (uci.get('smartwan', name, 'enabled') !== '0')
+					enabled.push(name);
+				else
+					disabled.push(name);
+			}
+
+			return enabled.concat(disabled);
 		};
 
 		this.map = m;
@@ -228,31 +242,39 @@ return view.extend({
 		/* 新增策略：自动生成不重复的段名，并把优先级排在最后 */
 		s.handleAdd = function(ev) {
 			var grid = this;
-			var list = orderedPolicies();
-			var priority = list.length ? (list[list.length - 1].priority + 100) : 100;
-			var n = 1;
-			var name = 'policy1';
 
-			while (uci.get('smartwan', name) != null) {
-				n++;
-				name = 'policy' + n;
-			}
+			/*
+			 * 先保存表格当前未提交的编辑（备注 label、目标 target 等）。
+			 *
+			 * 真机踩到：不先 save 就直接 uci.add + 打开弹窗，表格里刚填的
+			 * 备注 / 选定的目标线路会丢失 —— 连续添加策略时，前一条的备注变空、
+			 * 目标回退成默认 balance。save(null, true) 会 parse 表格 + 写回 uci 内存。
+			 */
+			return grid.map.save(null, true).then(function() {
+				var list = orderedPolicies();
+				var priority = list.length ? (list[list.length - 1].priority + 100) : 100;
+				var n = 1;
+				var name = 'policy1';
 
-			uci.add('smartwan', 'policy', name);
-			uci.set('smartwan', name, 'enabled', '1');
-			uci.set('smartwan', name, 'priority', String(priority));
-			uci.set('smartwan', name, 'target', 'balance');
-			uci.set('smartwan', name, 'counter', '1');
-
-			try {
-				if (typeof(grid.renderMoreOptionsModal) == 'function') {
-					grid.renderMoreOptionsModal(name);
-					return;
+				while (uci.get('smartwan', name) != null) {
+					n++;
+					name = 'policy' + n;
 				}
-			}
-			catch (e) { }
 
-			return grid.map.save(null, true);
+				uci.add('smartwan', 'policy', name);
+				uci.set('smartwan', name, 'enabled', '1');
+				uci.set('smartwan', name, 'priority', String(priority));
+				uci.set('smartwan', name, 'target', 'balance');
+				uci.set('smartwan', name, 'counter', '1');
+
+				try {
+					if (typeof(grid.renderMoreOptionsModal) == 'function')
+						return grid.renderMoreOptionsModal(name);
+				}
+				catch (e) { }
+
+				return Promise.resolve();
+			});
 		};
 
 		/* ---- 表格列 ---- */
@@ -286,6 +308,21 @@ return view.extend({
 		o.value('main', _('主路由表（不参与多线）'));
 		o.value('block', _('阻断（丢弃新连接）'));
 
+		/* 地址族只读列：与弹窗里的 family 下拉同源，这里只做一列速览 */
+		o = s.option(form.DummyValue, '_family', _('地址族'));
+		o.modalonly = false;
+		o.textvalue = function(section_id) {
+			var fam = uci.get('smartwan', section_id, 'family');
+
+			if (fam === 'ipv6')
+				return E('small', {}, [ _('仅 IPv6') ]);
+
+			if (fam === 'both')
+				return E('small', {}, [ _('IPv4 + IPv6') ]);
+
+			return E('small', {}, [ _('仅 IPv4') ]);
+		};
+
 		o = s.option(form.DummyValue, '_match', _('匹配条件'));
 		o.modalonly = false;
 		o.textvalue = function(section_id) {
@@ -300,14 +337,24 @@ return view.extend({
 
 		/* ---- 弹窗字段 ---- */
 
-		o = s.option(form.ListValue, 'family', _('地址族'));
+		/*
+		 * 地址族**必选**，只有 IPv4 / IPv6 两种。
+		 *
+		 * 不提供「IPv4 + IPv6」的原因：一条策略只有一个 target，而单栈线路
+		 * （PPPoE 双栈里 wan=移动V4、wan16=联通V6 很常见）只承载一个地址族。
+		 * 若允许双栈，指向 wan1 的策略会给 IPv6 流量打上 wan1 的 mark，
+		 * 而 wan1 没有 IPv6 路由表 —— 该 mark 只会让流量落到「非代理 mark → tun」
+		 * 的规则上，IPv6 部分静默失效。所以双栈场景请建两条策略。
+		 */
+		o = s.option(form.ListValue, 'family', _('地址族'),
+			_('本规则匹配哪一族流量。选「IPv4 + IPv6」时，目标为负载均衡/主路由表可一条策略同时管双栈'
+			  + '（自动按族分流）；若目标是具体单栈线路，插件会自动剔除该线路不支持的地址族并提示。'));
 		o.modalonly = true;
-		o.default = 'both';
+		o.default = 'ipv4';
 		o.rmempty = false;
 		o.value('both', _('IPv4 + IPv6'));
 		o.value('ipv4', _('仅 IPv4'));
 		o.value('ipv6', _('仅 IPv6'));
-		o.description = _('限制本规则只匹配指定地址族的流量；默认双栈都匹配');
 
 		o = s.option(form.DynamicList, 'src_ip', _('源地址'));
 		o.modalonly = true;
@@ -401,10 +448,7 @@ return view.extend({
 		 * TypedSection 会去遍历「所有 settings 类型的段」，在有多个 anonymous 段
 		 * 或多个 section 混排时容易拿到空列表（真机踩过：区块整个不渲染）。
 		 */
-		s = m.section(form.NamedSection, 'settings', _('代理兼容设置'),
-			_('这些开关决定 smartwan 与代理插件（OpenClash / Open-Box / sing-box / PassWall）如何共存：'
-			  + '是否尊重别人的 mark、工作模式、保留哪些 mark 绝不改写、以及代理出站走哪条线路。'
-			  + '保存后会立即重新下发数据面；改动「工作模式」会重建整个 nft 规则集，正在使用的连接由「切换模式」决定是否保留。'));
+		s = m.section(form.NamedSection, 'settings', 'settings', _('代理兼容设置'));
 		s.addremove = false;
 
 		/*
@@ -413,7 +457,7 @@ return view.extend({
 		 */
 		o = s.option(form.Flag, 'openbox_detach_iface', _('关闭内核的「出口网卡绑定」'),
 			_('Open-Box 的 sing-box / mihomo 默认会「自动检测出口网卡」并用 SO_BINDTODEVICE 把出站连接绑死到某个网卡。'
-			  + '这个绑定**优先于所有 ip rule**，所以「代理出站固定走线路」「跟随策略路由」对代理完全不起作用。'
+			  + '这个绑定**优先于所有 ip rule**，所以「代理出站兜底线路」「代理内核跟随策略路由」对代理完全不起作用。'
 			  + '开启本项后配套服务每 15 秒检查一次，被面板写回 true 时自动关掉并重启内核（会短暂断代理）。'
 			  + '没装 Open-Box 时它不做任何事。'));
 		o.default = o.enabled;
@@ -422,6 +466,44 @@ return view.extend({
 			_('开启后，包上已经存在不是本插件设置的 mark 时一律 return，交给代理插件自己的规则处理。接入代理插件时建议保持开启。'));
 		o.default = o.enabled;
 		o.rmempty = false;
+
+		/*
+		 * 非国内流量目标（从「分流模板」页迁移过来）：
+		 * 只有关闭「尊重外部 mark」（smartwan 先选线）时，smartwan 才有机会
+		 * 决定非国内流量走代理还是多线；开启「尊重外部 mark」时代理先接管，
+		 * 此选项不生效，故设为不可选。
+		 */
+		o = s.option(form.ListValue, 'cn_fallback_target', _('非国内流量目标'),
+			_('非国内 IPv4 流量的走向；接代理插件时建议选「代理插件（不干预）」，只用多线选负载均衡。'
+			  + '仅在关闭「尊重外部 mark」时可选。'));
+		o.value('main', _('主路由表（直连）'));
+		o.value('balance', _('负载均衡（多线调度）'));
+		o.value('proxy', _('代理插件（不干预）'));
+
+		uci.sections('smartwan', 'interface', function(section, name) {
+			if (section.family === 'ipv4' || section.family === 'both')
+				o.value(name, _('线路') + ' ' + (section.label || name) + ' (' + name + ')');
+		});
+
+		o.default = 'balance';
+		o.rmempty = false;
+		o.depends('respect_foreign_mark', '0');
+
+		o = s.option(form.ListValue, 'cn_fallback_target6', _('非国内流量目标（IPv6）'),
+			_('非国内 IPv6 流量的走向，与 IPv4 分开设置；接代理插件时建议选「代理插件（不干预）」。'
+			  + '仅在关闭「尊重外部 mark」时可选。'));
+		o.value('main', _('主路由表（直连）'));
+		o.value('balance', _('负载均衡（多线调度）'));
+		o.value('proxy', _('代理插件（不干预）'));
+
+		uci.sections('smartwan', 'interface', function(section, name) {
+			if (section.family === 'ipv6' || section.family === 'both')
+				o.value(name, _('线路') + ' ' + (section.label || name) + ' (' + name + ')');
+		});
+
+		o.default = 'balance';
+		o.rmempty = false;
+		o.depends('respect_foreign_mark', '0');
 
 		o = s.option(form.Flag, 'auto_rollback', _('自动回滚'),
 			_('下发后如果原本至少有一条线路在线、而在 1 分钟内全部掉线，自动回滚到上一个快照。'));
@@ -461,13 +543,14 @@ return view.extend({
 			return true;
 		};
 
-		o = s.option(form.ListValue, 'proxy_line', _('代理出站固定走线路'),
+		o = s.option(form.ListValue, 'proxy_line', _('代理出站兜底线路'),
 			_('代理内核（Open-Box / mihomo）的出站连接默认只走主路由表 —— 多线环境下代理服务器的连接会一直压在那条默认线路上。'
-			  + '选一条线路可以让它们固定从该线路出去；不改变代理的保留 mark，只额外加一条优先级更高的 ip rule，'
-			  + '代理自身的路由与回环保护逻辑不受影响。'));
+			  + '选一条线路作为兜底出口（当订阅出口/跟随策略没有命中时从这里出去）；不改变代理的保留 mark，只额外加一条优先级最低的 ip rule，'
+			  + '代理自身的路由与回环保护逻辑不受影响。留空 = 自动选第一条非主路由线路（会写回配置）。'));
 		o.default = '';
 		o.rmempty = true;
-		o.value('', _('不干预（走主路由表）'));
+		/* 空值 = 自动选第一条非主路由线路（后端 route.uc 解析）；none = 显式不干预走主路由 */
+		o.value('none', _('不干预（走主路由表）'));
 
 		uci.sections('smartwan', 'interface', function(section, name) {
 			var fam = String(section.family == null ? 'both' : section.family);
@@ -482,12 +565,13 @@ return view.extend({
 			o.value(name, _('线路') + ' ' + (section.label || name));
 		});
 
-		o = s.option(form.ListValue, 'proxy_line6', _('代理出站固定走线路（IPv6）'),
-			_('代理内核的 IPv6 出站连接固定走哪条 IPv6 线路。PPPoE 双栈的 v4/v6 常常挂在不同逻辑线路上'
-			  + '（例如 wan=移动V4、wan6=移动V6），所以与上一项分开指定；同样只加 ip -6 rule，不改写代理的 mark。'));
+		o = s.option(form.ListValue, 'proxy_line6', _('代理出站兜底线路（IPv6）'),
+			_('代理内核的 IPv6 出站连接兜底走哪条 IPv6 线路。PPPoE 双栈的 v4/v6 常常挂在不同逻辑线路上'
+			  + '（例如 wan=移动V4、wan6=移动V6），所以与上一项分开指定；同样只加 ip -6 rule，不改写代理的 mark。'
+			  + '留空 = 自动选第一条非主路由线路（会写回配置）。'));
 		o.default = '';
 		o.rmempty = true;
-		o.value('', _('不干预（走主路由表）'));
+		o.value('none', _('不干预（走主路由表）'));
 
 		uci.sections('smartwan', 'interface', function(section, name) {
 			var fam = String(section.family == null ? 'both' : section.family);
@@ -502,10 +586,10 @@ return view.extend({
 			o.value(name, _('线路') + ' ' + (section.label || name));
 		});
 
-		o = s.option(form.Flag, 'proxy_follow_policy', _('代理出站跟随策略路由（按目标 IP 选线）'),
+		o = s.option(form.Flag, 'proxy_follow_policy', _('代理内核跟随策略路由'),
 			_('多个代理服务器（节点）需要各走各的线路时开启：本插件会为每条「目的地址明确、且没有源地址/MAC/源接口条件」的策略'
 			  + '生成一条 ip rule，把访问该目标的流量（包括代理内核的出站）导向策略指定的线路。'
-			  + '不改写代理的保留 mark，只按目标地址选路由表。上方的「代理出站固定走线路」作为兜底，本项优先级更高。'));
+			  + '不改写代理的保留 mark，只按目标地址选路由表。上方的「代理出站兜底线路」作为兜底，本项优先级更高。'));
 		o.default = o.disabled;
 
 		o = s.option(form.Value, 'fakeip_cidr', _('FakeIP 网段'),
@@ -518,6 +602,34 @@ return view.extend({
 
 	notify: function(msg, type) {
 		ui.addNotification(null, E('p', {}, [ msg ]), type || 'info');
+	},
+
+
+	flash: function(msg, type, autoReload) {
+		var isErr = (type === 'danger' || type === 'error');
+
+		ui.showModal(isErr ? _('操作失败') : _('操作成功'), [
+			E('div', { 'class': 'alert-message ' + (type || 'info') }, [ msg ]),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'type': 'button', 'class': 'cbi-button', 'click': ui.hideModal }, [ _('关闭') ])
+			])
+		]);
+
+		if (autoReload)
+			window.setTimeout(function() { window.location.reload(); }, 1200);
+	},
+	flash: function(msg, type, autoReload) {
+		var isErr = (type === 'danger' || type === 'error');
+
+		ui.showModal(isErr ? _('操作失败') : _('操作成功'), [
+			E('div', { 'class': 'alert-message ' + (type || 'info') }, [ msg ]),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'type': 'button', 'class': 'cbi-button', 'click': ui.hideModal }, [ _('关闭') ])
+			])
+		]);
+
+		if (autoReload)
+			window.setTimeout(function() { window.location.reload(); }, 1200);
 	},
 
 	handleSave: function(ev) {
@@ -563,14 +675,14 @@ return view.extend({
 			return callReconfigure().then(function() {
 				return true;
 			}).catch(function(err) {
-				self.notify(_('策略与代理兼容设置已保存，但重新下发失败：') + errText(err), 'danger');
+				self.flash(_('策略与代理兼容设置已保存，但重新下发失败：') + errText(err), 'danger');
 				return false;
 			});
 		}).then(function(ok) {
 			if (ok)
-				self.notify(_('策略与代理兼容设置已保存并重新下发'), 'info');
+				self.flash(_('策略与代理兼容设置已保存并重新下发'), 'info', true);
 		}).catch(function(err) {
-			self.notify(_('保存或应用失败：') + errText(err), 'danger');
+			self.flash(_('保存或应用失败：') + errText(err), 'danger');
 		});
 	},
 

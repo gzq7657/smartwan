@@ -112,12 +112,23 @@ return view.extend({
 		o.rmempty = false;
 
 		o = s.option(form.ListValue, 'mode', _('调度模式'),
-			_('weighted 按权重随机分配新连接；failover 只使用当前最优可用线路；hash 按五元组粘滞到同一条线路。'));
+			_('weighted 按权重随机分配新连接；failover 只使用当前最优可用线路；hash 按五元组粘滞到同一条线路；'
+			  + 'operator 按目的地址运营商优先走对应运营商的线路，零命中回落 weighted。'));
 		o.value('weighted', _('weighted（按权重随机）'));
 		o.value('failover', _('failover（只用最优线路）'));
 		o.value('hash', _('hash（按五元组粘滞）'));
-		o.default = 'weighted';
+		o.value('operator', _('operator（运营商优先）'));
+		o.default = 'hash';
 		o.rmempty = false;
+
+		o = s.option(form.MultiValue, 'operator_priority', _('参与的运营商'),
+			_('operator 模式下只对勾选的运营商做优先匹配；留空表示全部运营商都参与。'));
+		o.multiple = true;
+		o.value('telecom', _('电信'));
+		o.value('unicom', _('联通'));
+		o.value('mobile', _('移动'));
+		o.value('cernet', _('教育网'));
+		o.depends('mode', 'operator');
 
 		o = s.option(form.MultiValue, 'members', _('参与线路'),
 			_('留空表示所有已启用的非备用线路都参与调度。'));
@@ -149,6 +160,34 @@ return view.extend({
 		ui.addNotification(null, E('p', {}, [ msg ]), type || 'info');
 	},
 
+
+	flash: function(msg, type, autoReload) {
+		var isErr = (type === 'danger' || type === 'error');
+
+		ui.showModal(isErr ? _('操作失败') : _('操作成功'), [
+			E('div', { 'class': 'alert-message ' + (type || 'info') }, [ msg ]),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'type': 'button', 'class': 'cbi-button', 'click': ui.hideModal }, [ _('关闭') ])
+			])
+		]);
+
+		if (autoReload)
+			window.setTimeout(function() { window.location.reload(); }, 1200);
+	},
+	flash: function(msg, type, autoReload) {
+		var isErr = (type === 'danger' || type === 'error');
+
+		ui.showModal(isErr ? _('操作失败') : _('操作成功'), [
+			E('div', { 'class': 'alert-message ' + (type || 'info') }, [ msg ]),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'type': 'button', 'class': 'cbi-button', 'click': ui.hideModal }, [ _('关闭') ])
+			])
+		]);
+
+		if (autoReload)
+			window.setTimeout(function() { window.location.reload(); }, 1200);
+	},
+
 	handleSave: function(ev) {
 		var self = this;
 
@@ -178,14 +217,14 @@ return view.extend({
 			return callReconfigure().then(function() {
 				return true;
 			}).catch(function(err) {
-				self.notify(_('负载均衡配置已保存，但重新下发失败：') + errText(err), 'danger');
+				self.flash(_('负载均衡配置已保存，但重新下发失败：') + errText(err), 'danger');
 				return false;
 			});
 		}).then(function(ok) {
 			if (ok)
-				self.notify(_('负载均衡配置已保存并重新下发'), 'info');
+				self.flash(_('负载均衡配置已保存并重新下发'), 'info', true);
 		}).catch(function(err) {
-			self.notify(_('保存或应用失败：') + errText(err), 'danger');
+			self.flash(_('保存或应用失败：') + errText(err), 'danger');
 		});
 	},
 

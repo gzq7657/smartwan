@@ -61,8 +61,9 @@ def read(path):
 # --------------------------------------------------------------------------
 # design.md 声明的 uci 字段
 # --------------------------------------------------------------------------
-SECTION_FIELDS = {"settings": set(), "interface": set(), "balance": set(), "policy": set(), "geo": set()}
-ALLOWED_EXTRA_SECTIONS = {"geo"}
+SECTION_FIELDS = {"settings": set(), "interface": set(), "balance": set(), "policy": set(),
+                  "geo": set(), "openbox": set(), "subscription": set()}
+ALLOWED_EXTRA_SECTIONS = {"geo", "openbox", "subscription"}
 
 
 def parse_design_fields():
@@ -92,7 +93,8 @@ def parse_design_fields():
     note(f"契约字段：settings={len(SECTION_FIELDS['settings'])} "
          f"interface={len(SECTION_FIELDS['interface'])} "
          f"balance={len(SECTION_FIELDS['balance'])} policy={len(SECTION_FIELDS['policy'])} "
-         f"geo={len(SECTION_FIELDS['geo'])}")
+         f"geo={len(SECTION_FIELDS['geo'])} openbox={len(SECTION_FIELDS['openbox'])} "
+         f"subscription={len(SECTION_FIELDS['subscription'])}")
 
 
 # --------------------------------------------------------------------------
@@ -421,6 +423,45 @@ def _is_ucode_script(path):
     return False
 
 
+def check_ucode_literal_traps(uc_files):
+    """ucode 特有陷阱：对象字面量不支持数字键。
+
+    `{ 1: "x" }` 在 ucode 里是**语法错误**（Expecting label），但 node --check
+    只查 JS 语法、抓不到 —— 真机上直接让守护进程起不来（部署后 ubus 全部 Not found）。
+    这里做静态拦截，匹配前先剥掉行注释与块注释，避免把文档注释里的示例当成代码。
+    """
+    pat = re.compile(r"\{\s*\d+\s*:")
+
+    for path in uc_files:
+        text = read(path)
+        in_block = False
+
+        for i, raw in enumerate(text.split("\n"), 1):
+            line = raw
+
+            if in_block:
+                if "*/" in line:
+                    in_block = False
+                    line = line.split("*/", 1)[1]
+                else:
+                    continue
+
+            if "/*" in line:
+                before, after = line.split("/*", 1)
+
+                if "*/" in after:
+                    line = before + after.split("*/", 1)[1]
+                else:
+                    in_block = True
+                    line = before
+
+            line = re.sub(r"//.*$", "", line)
+
+            if pat.search(line):
+                blocker("%s:%d 用了数字键的对象字面量，ucode 不支持（会报 Expecting label）: %s"
+                        % (os.path.basename(path), i, raw.strip()[:80]))
+
+
 def main():
     verbose = "-v" in sys.argv
     if not os.path.isdir(ROOT):
@@ -464,6 +505,7 @@ def main():
     check_makefile_install()
     check_toplevel_function_depth(uc_files)
     check_toplevel_decl_order(uc_files)
+    check_ucode_literal_traps(uc_files)
 
     if verbose:
         for n in notes:

@@ -396,7 +396,7 @@ function sw_health_stop()
 - 不引用任何 `view/mwan3/*` 样式；自带 `smartwan.css`（放 `htdocs/luci-static/resources/view/smartwan/smartwan.css`）。
 - ACL（`root/usr/share/rpcd/acl.d/luci-app-smartwan.json`）：`ubus.smartwan`（全部方法）+ `uci.smartwan`（read/write）+ `service.smartwan`（read/restart）。
 - 菜单（`root/usr/share/luci/menu.d/luci-app-smartwan.json`）：一级「网络 → 多线管理」，二级 5 项；权限 `luci-app-smartwan`。
-- 中文文案：`po/zh_Hans/smartwan.po` + `po/templates/smartwan.pot`，源码里 `_()` 直接写中文原文。
+- 中文文案：`po/zh-cn/smartwan.po` + `po/templates/smartwan.pot`，源码里 `_()` 直接写中文原文。
 
 ---
 

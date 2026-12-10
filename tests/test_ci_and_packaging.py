@@ -401,8 +401,8 @@ class TestLuCiMakefile(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(LUCI_DIR, rel)), f"源文件不存在: {rel}")
 
     def test_translation_handled(self):
-        self.assertIn("po/zh_Hans/smartwan.po", self.mk, "未处理中文翻译")
-        self.assertTrue(os.path.exists(os.path.join(LUCI_DIR, "po/zh_Hans/smartwan.po")))
+        self.assertIn("po/zh-cn/smartwan.po", self.mk, "未处理中文翻译")
+        self.assertTrue(os.path.exists(os.path.join(LUCI_DIR, "po/zh-cn/smartwan.po")))
 
     def test_all_view_js_reachable(self):
         """每个视图文件都必须在 htdocs 下（否则 LuCI 404）。"""

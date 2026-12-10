@@ -27,7 +27,11 @@
 					"deps_status",
 					"deps_install",
 					"dns_status",
-					"dns_resolve"
+					"dns_resolve",
+					"restart",
+				"reset_config",
+				"openbox_status",
+					"openbox_sync"
 				],
 				"service": [
 					"list"
@@ -53,7 +57,8 @@
 					"update_check",
 					"update_do",
 					"deps_install",
-					"dns_resolve"
+					"dns_resolve",
+					"openbox_sync"
 				],
 				"uci": [
 					"commit"

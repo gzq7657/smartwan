@@ -1124,6 +1124,34 @@ return view.extend({
 		ui.addNotification(null, E('p', {}, [ msg ]), type || 'info');
 	},
 
+
+	flash: function(msg, type, autoReload) {
+		var isErr = (type === 'danger' || type === 'error');
+
+		ui.showModal(isErr ? _('操作失败') : _('操作成功'), [
+			E('div', { 'class': 'alert-message ' + (type || 'info') }, [ msg ]),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'type': 'button', 'class': 'cbi-button', 'click': ui.hideModal }, [ _('关闭') ])
+			])
+		]);
+
+		if (autoReload)
+			window.setTimeout(function() { window.location.reload(); }, 1200);
+	},
+	flash: function(msg, type, autoReload) {
+		var isErr = (type === 'danger' || type === 'error');
+
+		ui.showModal(isErr ? _('操作失败') : _('操作成功'), [
+			E('div', { 'class': 'alert-message ' + (type || 'info') }, [ msg ]),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'type': 'button', 'class': 'cbi-button', 'click': ui.hideModal }, [ _('关闭') ])
+			])
+		]);
+
+		if (autoReload)
+			window.setTimeout(function() { window.location.reload(); }, 1200);
+	},
+
 	run: function(promise, okMsg) {
 		var self = this;
 
@@ -1215,12 +1243,12 @@ return view.extend({
 			return callReconfigure().then(function() {
 				return true;
 			}).catch(function(err) {
-				self.notify(_('配置已保存，但重新下发失败：') + errText(err), 'danger');
+				self.flash(_('配置已保存，但重新下发失败：') + errText(err), 'danger');
 				return false;
 			});
 		}).then(function(ok) {
 			if (ok) {
-				self.notify(_('配置已保存并重新下发'), 'info');
+				self.flash(_('配置已保存并重新下发'), 'info', true);
 
 				if (typeof(poll.start) == 'function')
 					poll.start();
@@ -1228,7 +1256,7 @@ return view.extend({
 
 			return self.refreshStatus();
 		}).catch(function(err) {
-			self.notify(_('保存或应用失败：') + errText(err), 'danger');
+			self.flash(_('保存或应用失败：') + errText(err), 'danger');
 		});
 	},
 

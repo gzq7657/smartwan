@@ -26,6 +26,7 @@ OUT = os.path.join(ROOT, "smartwan", "files", "usr", "sbin", "smartwand")
 MODULES = [
     "common.uc",
     "model.uc",
+    "openbox.uc",
     "geo.uc",
     "route.uc",
     "nft.uc",

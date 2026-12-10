@@ -72,6 +72,12 @@ var callStatus = rpc.declare({
 	reject: true
 });
 
+var callRestart = rpc.declare({
+	object: 'smartwan',
+	method: 'restart',
+	reject: true
+});
+
 function safe(promise, fallback) {
 	return Promise.resolve(promise).then(function(res) {
 		return res;
@@ -200,6 +206,18 @@ return L.view.extend({
 			};
 		}
 
+		o = s.option(form.Button, '_restart', _('重启服务'),
+			_('一键重启整个 smartwan 守护进程（不影响其它网络服务）。改了外部脚本、或想立即重载全部状态时使用。'));
+		o.inputstyle = 'apply';
+		o.onclick = function(ev) {
+			return callRestart().then(function() {
+				self.notify(_('服务正在重启，约 3 秒后自动刷新页面…'), 'info');
+				window.setTimeout(function() { window.location.reload(); }, 3000);
+			}).catch(function(err) {
+				self.notify(_('重启服务失败：') + errText(err), 'danger');
+			});
+		};
+
 		o = s.option(form.Flag, 'ipv6', _('下发 IPv6 路由规则'),
 			_('关闭后只处理 IPv4 流量。'));
 		o.default = o.enabled;
@@ -327,14 +345,14 @@ return L.view.extend({
 			return safeApply();
 		}).then(function() {
 			return callReconfigure().catch(function(err) {
-				self.notify(_('配置已保存，但重新下发失败：') + errText(err), 'danger');
+				self.flash(_('配置已保存，但重新下发失败：') + errText(err), 'danger');
 				return false;
 			});
 		}).then(function(ok) {
 			if (ok)
-				self.notify(_('配置已保存并重新下发'), 'info');
+				self.flash(_('配置已保存并重新下发'), 'info', true);
 		}).catch(function(err) {
-			self.notify(_('保存或应用失败：') + errText(err), 'danger');
+			self.flash(_('保存或应用失败：') + errText(err), 'danger');
 		});
 	},
 
@@ -343,5 +361,28 @@ return L.view.extend({
 			return this.map.reset();
 
 		return Promise.resolve();
-	}
+	},
+
+	/*
+	 * 本页之前只调用 self.notify 却没有定义这个方法（L.view 基类不提供），
+	 * 导致「重启服务 / 保存并应用」成功或失败都没有任何提示，看起来像没反应。
+	 * 这里补上，和其它页面保持一致。
+	 */
+	notify: function(msg, type) {
+		ui.addNotification(null, E('p', {}, [ msg ]), type || 'info');
+	},
+
+	flash: function(msg, type, autoReload) {
+		var isErr = (type === 'danger' || type === 'error');
+
+		ui.showModal(isErr ? _('操作失败') : _('操作成功'), [
+			E('div', { 'class': 'alert-message ' + (type || 'info') }, [ msg ]),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'type': 'button', 'class': 'cbi-button', 'click': ui.hideModal }, [ _('关闭') ])
+			])
+		]);
+
+		if (autoReload)
+			window.setTimeout(function() { window.location.reload(); }, 1200);
+	},
 });

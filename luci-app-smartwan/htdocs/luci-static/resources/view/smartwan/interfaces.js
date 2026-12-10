@@ -324,10 +324,13 @@ return view.extend({
 	load: function() {
 		loadCSS();
 
-		/* network 只读：用于「导入未纳管接口」的候选列表 */
+		/* network / firewall 只读：
+		 *   network  → 候选接口列表（netifd 接口名）
+		 *   firewall → 判断哪些接口属于「外网区域」（比按名字猜 wan* 准确得多） */
 		return Promise.all([
 			uci.load('smartwan'),
 			uci.load('network'),
+			uci.load('firewall'),
 			safe(callStatus(), null)
 		]);
 	},
@@ -336,7 +339,7 @@ return view.extend({
 		var m, s, o;
 		var self = this;
 
-		this.state = (data && data[2]) || null;
+		this.state = (data && data[3]) || null;
 
 		m = new form.Map('smartwan', _('线路'),
 			_('每条线路对应一个 /etc/config/network 中的接口。段名即线路逻辑名（字母、数字、下划线，最长 15 字符），策略路由通过它引用线路；行的先后顺序决定线路索引，索引决定 fwmark 与路由表号。'));
@@ -443,7 +446,7 @@ return view.extend({
 
 		/* ---- 基本 ---- */
 
-		o = s.option(form.Value, 'label', _('显示名'));
+		o = s.option(form.Value, 'label', _('线路备注'));
 		o.modalonly = false;
 		o.editable = true;
 		o.placeholder = _('例如：联通500M');
@@ -689,10 +692,18 @@ return view.extend({
 		return Promise.resolve(m.render()).then(function(gridNode) {
 			self.gridHolder = E('div', {}, [ gridNode ]);
 
-			return E('div', {}, [
-				self.renderImportPanel(),
-				self.gridHolder
-			]);
+			var kids = [];
+
+			/* 自动发现的线路排在最前面：它们已经在生效，只是还没写进配置 */
+			var autoPanel = self.renderAutoPanel();
+
+			if (autoPanel != null)
+				kids.push(autoPanel);
+
+			kids.push(self.renderImportPanel());
+			kids.push(self.gridHolder);
+
+			return E('div', {}, kids);
 		});
 	},
 
@@ -701,8 +712,45 @@ return view.extend({
 	/* --------------------------------------------------------------- */
 
 	/* 候选 = network 中还没有被任何线路段引用（network 选项不匹配）的接口 */
+	/*
+	 * firewall 里所有「非 lan」区域的接口名 → 区域名。
+	 *
+	 * 为什么用它判断外网接口：真实设备上防火墙的 wan 区域本来就列全了所有外网接口
+	 * （network='wan' 'wan6' 'wan1' 'wan16'），远比按名字前缀猜测准确；
+	 * 用户也可能把 4G / VPN 接口放进同一个区域。
+	 */
+	firewallWanNets: function() {
+		var out = {};
+
+		try {
+			uci.sections('firewall', 'zone', function(sec) {
+				var z = String(sec.name || '').toLowerCase();
+
+				if (!z || z === 'lan' || z === 'loopback')
+					return;
+
+				var nets = sec.network;
+
+				if (!Array.isArray(nets))
+					nets = nets ? [ String(nets) ] : [];
+
+				for (var i = 0; i < nets.length; i++) {
+					var parts = String(nets[i]).split(/\s+/);
+
+					for (var k = 0; k < parts.length; k++)
+						if (parts[k])
+							out[parts[k]] = z;
+				}
+			});
+		}
+		catch (e) { }
+
+		return out;
+	},
+
 	networkCandidates: function() {
 		var managed = {};
+		var fw = this.firewallWanNets();
 		var out = [];
 
 		uci.sections('smartwan', 'interface', function(section) {
@@ -728,7 +776,9 @@ return view.extend({
 				proto: proto,
 				device: String(section.device || section.ifname || ''),
 				label: String(section.label || ''),
-				wanish: wanish
+				fw_zone: fw[name] || null,
+				/* 在防火墙外网区域里 → 优先勾选（这是最可靠的判断） */
+				wanish: (fw[name] != null) || wanish
 			});
 		});
 
@@ -760,6 +810,136 @@ return view.extend({
 		used[name] = true;
 
 		return name;
+	},
+
+	/*
+	 * 自动发现的外网线路（model 层从防火墙「非 lan」区域读出来、还没写进配置的接口）。
+	 * 它们已经参与调度（有 mark / table / 健康检测），但没有 config interface 段，
+	 * 所以不会出现在下面的表格里 —— 这里单独列出来，并提供「固化」写入配置。
+	 */
+	renderAutoPanel: function() {
+		var self = this;
+		var st = this.state || {};
+		var all = (st.ifaces || []);
+		var list = [];
+
+		/* status.ifaces 是对象（name → 详情），兼容成数组 */
+		if (Array.isArray(all))
+			list = all;
+		else
+			for (var k in all)
+				if (all[k] && all[k].name)
+					list.push(all[k]);
+
+		var auto = list.filter(function(f) { return f && f.auto === true; });
+
+		if (!auto.length)
+			return null;
+
+		var rows = auto.map(function(f) {
+			return E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td' }, [ E('strong', {}, [ String(f.name || '?') ]) ]),
+				E('td', { 'class': 'td' }, [ String(f.network || '-') ]),
+				E('td', { 'class': 'td' }, [ String(f.family || '-') ]),
+				E('td', { 'class': 'td' }, [ String(f.state || '-') ])
+			]);
+		});
+
+		return E('div', { 'class': 'cbi-section' }, [
+			E('h3', {}, [ _('自动发现的外网线路') ]),
+			E('div', { 'class': 'cbi-section-descr' }, [
+				_('以下接口出现在 OpenWrt 防火墙的「非 lan」区域里（如 wan 区域），但配置里还没有对应的线路段。'
+				  + '插件已自动把它们纳入调度（标 auto，已在生效），点「固化到配置」会写入 /etc/config/smartwan，'
+				  + '之后就能像普通线路一样在下方表格里编辑。')
+			]),
+			E('table', { 'class': 'table' }, [
+				E('tr', { 'class': 'tr table-titles' }, [
+					E('th', { 'class': 'th' }, [ _('逻辑名') ]),
+					E('th', { 'class': 'th' }, [ _('network 接口') ]),
+					E('th', { 'class': 'th' }, [ _('地址族') ]),
+					E('th', { 'class': 'th' }, [ _('状态') ])
+				])
+			].concat(rows)),
+			E('div', { 'class': 'sw-actions' }, [
+				E('button', {
+					'type': 'button',
+					'class': 'cbi-button cbi-button-action',
+					'click': function(ev) {
+						return self.handlePersistAuto(ev);
+					}
+				}, [ _('固化到配置') ])
+			])
+		]);
+	},
+
+	/* 把自动发现的线路写进 config interface（之后的编辑/保存都走正常表格） */
+	handlePersistAuto: function(ev) {
+		var self = this;
+
+		/*
+		 * 把「收集 auto 列表 + 写 uci」全部放进 Promise 链里执行：
+		 * 此前这些是 return 之前的同步代码，任何 API 抛异常都会直接逃出方法，
+		 * 末尾的 .catch 根本接不住 —— 表现就是「点击没反应、也没有任何提示」。
+		 */
+		return Promise.resolve().then(function() {
+			var st = self.state || {};
+			var all = (st.ifaces || {});
+			var list = [];
+
+			if (Array.isArray(all))
+				list = all;
+			else
+				for (var k in all)
+					if (all[k] && all[k].name)
+						list.push(all[k]);
+
+			return list.filter(function(f) { return f && f.auto === true; });
+		}).then(function(auto) {
+			if (!auto.length)
+				return 0;
+
+			for (var i = 0; i < auto.length; i++) {
+				var f = auto[i];
+				var sec = String(f.name);
+
+				uci.add('smartwan', 'interface', sec);
+				uci.set('smartwan', sec, 'network', String(f.network || sec));
+				uci.set('smartwan', sec, 'label', String(f.label || sec));
+				uci.set('smartwan', sec, 'family', String(f.family || 'both'));
+				uci.set('smartwan', sec, 'enabled', '1');
+				uci.set('smartwan', sec, 'weight', String(f.weight || 1));
+				uci.set('smartwan', sec, 'track_method', String(f.method || 'tcp'));
+				uci.set('smartwan', sec, 'track_port', String(f.port || 443));
+
+				/* 与 importIfaces 一致：list 类型用 uci.set 直接设数组，
+				   不要用 uci.add_list 循环（新 add 的 named section 上 add_list 会出问题） */
+				var tr = (Array.isArray(f.track) && f.track.length) ? f.track : [ 'baidu.com', '163.com' ];
+				uci.set('smartwan', sec, 'track', tr);
+			}
+
+			return auto.length;
+		}).then(function(count) {
+			if (!count)
+				return null;
+
+			return uci.save()
+				.then(function() { return callCommit('smartwan'); })
+				.then(function() {
+					/* 与 safeApply 一致：unload + load 清掉客户端「未保存」指示 */
+					uci.unload('smartwan');
+					return uci.load('smartwan');
+				})
+				.then(function() {
+					document.dispatchEvent(new CustomEvent('uci-applied'));
+					return safe(callReconfigure(), null);
+				})
+				.then(function() {
+					self.notify(_('已固化') + ' ' + count + ' ' + _('条自动发现线路到配置'), 'info');
+					window.setTimeout(function() { window.location.reload(); }, 1400);
+				});
+		}).catch(function(err) {
+			self.notify(_('固化失败：') + errText(err), 'danger');
+		});
 	},
 
 	renderImportPanel: function() {
@@ -944,6 +1124,34 @@ return view.extend({
 		ui.addNotification(null, E('p', {}, [ msg ]), type || 'info');
 	},
 
+
+	flash: function(msg, type, autoReload) {
+		var isErr = (type === 'danger' || type === 'error');
+
+		ui.showModal(isErr ? _('操作失败') : _('操作成功'), [
+			E('div', { 'class': 'alert-message ' + (type || 'info') }, [ msg ]),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'type': 'button', 'class': 'cbi-button', 'click': ui.hideModal }, [ _('关闭') ])
+			])
+		]);
+
+		if (autoReload)
+			window.setTimeout(function() { window.location.reload(); }, 1200);
+	},
+	flash: function(msg, type, autoReload) {
+		var isErr = (type === 'danger' || type === 'error');
+
+		ui.showModal(isErr ? _('操作失败') : _('操作成功'), [
+			E('div', { 'class': 'alert-message ' + (type || 'info') }, [ msg ]),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'type': 'button', 'class': 'cbi-button', 'click': ui.hideModal }, [ _('关闭') ])
+			])
+		]);
+
+		if (autoReload)
+			window.setTimeout(function() { window.location.reload(); }, 1200);
+	},
+
 	handleSave: function(ev) {
 		var self = this;
 
@@ -973,17 +1181,17 @@ return view.extend({
 			return callReconfigure().then(function() {
 				return true;
 			}).catch(function(err) {
-				self.notify(_('线路配置已保存，但重新下发失败：') + errText(err), 'danger');
+				self.flash(_('线路配置已保存，但重新下发失败：') + errText(err), 'danger');
 				return false;
 			});
 		}).then(function(ok) {
 			if (ok)
-				self.notify(_('线路配置已保存并重新下发'), 'info');
+				self.flash(_('线路配置已保存并重新下发'), 'info', true);
 
 			/* 下发后刷新运行态，让运营商 / 公网 IP 列立即显示新线路的探测结果 */
 			return self.refreshStatus();
 		}).catch(function(err) {
-			self.notify(_('保存或应用失败：') + errText(err), 'danger');
+			self.flash(_('保存或应用失败：') + errText(err), 'danger');
 		});
 	},
 

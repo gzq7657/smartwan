@@ -380,10 +380,11 @@ function sw__geo_conf(model)
 	let c = {
 		enabled: true,
 		auto_update: true,
-		update_interval: 24,
+		daily_time: "04:00",
 		cn_direct: false,
 		cn_target: "main",
 		cn_fallback_target: "balance",
+		cn_fallback_target6: "balance",
 		last_update: "",
 		source: [],
 		errors: []
@@ -423,15 +424,7 @@ function sw__geo_conf(model)
 		c["enabled"] = sw__geo_bool(sec["enabled"], c["enabled"]);
 		c["auto_update"] = sw__geo_bool(sec["auto_update"], c["auto_update"]);
 
-		let iv = sw__geo_int(sec["update_interval"], c["update_interval"]);
-
-		if (iv < 1)
-			iv = 1;
-
-		if (iv > 24 * 30)
-			iv = 24 * 30;
-
-		c["update_interval"] = iv;
+		c["daily_time"] = sw__geo_trim(sw__geo_str(sec["daily_time"], c["daily_time"]));
 		c["cn_direct"] = sw__geo_bool(sec["cn_direct"], c["cn_direct"]);
 
 		let t = sw__geo_trim(sw__geo_str(sec["cn_target"], ""));
@@ -443,6 +436,11 @@ function sw__geo_conf(model)
 
 		if (length(ft) > 0)
 			c["cn_fallback_target"] = sw__geo_lower(ft);
+
+		let ft6 = sw__geo_trim(sw__geo_str(sec["cn_fallback_target6"], ""));
+
+		if (length(ft6) > 0)
+			c["cn_fallback_target6"] = sw__geo_lower(ft6);
 
 		let lu = sw__geo_trim(sw__geo_str(sec["last_update"], ""));
 
@@ -828,10 +826,11 @@ function sw_geo_status()
 	let res = {
 		enabled: conf["enabled"],
 		auto_update: conf["auto_update"],
-		update_interval: conf["update_interval"],
+		daily_time: conf["daily_time"],
 		cn_direct: conf["cn_direct"],
 		cn_target: conf["cn_target"],
 		cn_fallback_target: conf["cn_fallback_target"],
+		cn_fallback_target6: conf["cn_fallback_target6"],
 		last_update: conf["last_update"],
 		dir: SW__GEO_DATA_DIR,
 		updated_ts: null,
@@ -1004,12 +1003,19 @@ function sw_geo_update_needed()
 		return true;
 
 	let now = time();
-	let iv = conf["update_interval"] * 3600;
+	let dt = sw__geo_parse_daily_time(conf["daily_time"]);
 
-	if (iv <= 0)
-		iv = 86400;
+	if (dt < 0)
+		dt = 4 * 60;
 
-	if (now - ts >= iv)
+	let lt = localtime(int(now));
+	let now_day = int(lt.year) * 10000 + int(lt.mon) * 100 + int(lt.mday);
+	let now_hm = int(lt.hour) * 60 + int(lt.min);
+	let last_lt = localtime(int(ts));
+	let last_day = int(last_lt.year) * 10000 + int(last_lt.mon) * 100 + int(last_lt.mday);
+
+	/* 每天 daily_time 点更新：上次更新在今天之前，且当前时间已到点 */
+	if (now_day > last_day && now_hm >= dt)
 		return true;
 
 	/* 时间戳远在未来（时钟回退/时区事故）：也重建一次，避免永远不更新 */
@@ -1017,5 +1023,24 @@ function sw_geo_update_needed()
 		return true;
 
 	return false;
+}
+
+/* 解析「每天几点更新」的 "HH:MM"，返回当天分钟数（0..1439）；非法返回 -1 */
+function sw__geo_parse_daily_time(s) {
+	if (type(s) != "string")
+		return -1;
+
+	let parts = split(s, ":");
+
+	if (length(parts) != 2)
+		return -1;
+
+	let h = int(sw__geo_trim(parts[0]));
+	let m = int(sw__geo_trim(parts[1]));
+
+	if (h < 0 || h > 23 || m < 0 || m > 59)
+		return -1;
+
+	return h * 60 + m;
 }
 

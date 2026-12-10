@@ -37,7 +37,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=smartwan
-PKG_VERSION:=1.0.9
+PKG_VERSION:=1.2.0
 PKG_RELEASE:=1
 
 PKG_LICENSE:=GPL-2.0
@@ -82,6 +82,7 @@ define Package/smartwan/description
  的策略路由、IPv4/IPv6 双栈同一 mark。
  v2 追加：运营商自动识别与 GEO 分流（smartwan-cidr + smartwan-geo）、
  分流模板、与 OpenClash/sing-box/PassWall 等代理插件共存、事务更新与快照回滚。
+ v3 追加：Open-Box 订阅出口（直接读运行配置，按订阅自动生成 v4/v6 策略路由）。
 endef
 
 define Package/smartwan/conffiles
@@ -139,10 +140,14 @@ define Package/smartwan/install
 	$(INSTALL_BIN) ./files/usr/sbin/smartwan-update $(1)/usr/sbin/smartwan-update
 	$(INSTALL_BIN) ./files/usr/sbin/smartwan-deps $(1)/usr/sbin/smartwan-deps
 	$(INSTALL_BIN) ./files/usr/sbin/openbox-detach-iface $(1)/usr/sbin/openbox-detach-iface
+	$(INSTALL_BIN) ./files/usr/sbin/smartwan-dnsbatch $(1)/usr/sbin/smartwan-dnsbatch
 
 	# ---- 版本号（ubus version / 快照 meta.json 读取，格式 1.0.6-r1）----
 	$(INSTALL_DIR) $(1)/usr/share/smartwan
 	echo "$(PKG_VERSION)-r$(PKG_RELEASE)" > $(1)/usr/share/smartwan/VERSION
+
+	# 「一键恢复默认配置」用的模板：与安装时的默认配置保持同一份，避免依赖 opkg 的 -opkg 副本
+	$(INSTALL_DATA) ./files/etc/config/smartwan $(1)/usr/share/smartwan/smartwan.default
 
 	# ---- ucode 模块：放在 /usr/share/smartwan/ 供阅读/诊断；运行时不逐个 include ----
 	# 真机实测 ucode 的 include() 不共享作用域，所以 /usr/sbin/smartwand 是
@@ -151,6 +156,7 @@ define Package/smartwan/install
 	$(INSTALL_DATA) ./files/usr/share/smartwan/daemon.uc $(1)/usr/share/smartwan/daemon.uc
 	$(INSTALL_DATA) ./files/usr/share/smartwan/common.uc $(1)/usr/share/smartwan/common.uc
 	$(INSTALL_DATA) ./files/usr/share/smartwan/model.uc $(1)/usr/share/smartwan/model.uc
+	$(INSTALL_DATA) ./files/usr/share/smartwan/openbox.uc $(1)/usr/share/smartwan/openbox.uc
 	$(INSTALL_DATA) ./files/usr/share/smartwan/route.uc $(1)/usr/share/smartwan/route.uc
 	$(INSTALL_DATA) ./files/usr/share/smartwan/nft.uc $(1)/usr/share/smartwan/nft.uc
 	$(INSTALL_DATA) ./files/usr/share/smartwan/dns.uc $(1)/usr/share/smartwan/dns.uc
@@ -186,6 +192,18 @@ endef
 define Package/smartwan/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] || {
+	# ---- v3 升级迁移：老配置没有 config openbox 段，补一段默认（不改变原有选路）----
+	if ! uci -q get smartwan.openbox >/dev/null 2>&1; then
+		uci -q set smartwan.openbox=openbox
+		uci -q set smartwan.openbox.enabled=0
+		uci -q set smartwan.openbox.interval=4
+		uci -q set smartwan.openbox.config='/opt/open-box/etc/config.json'
+		uci -q set smartwan.openbox.yaml='/opt/open-box/etc/mihomo.yaml'
+		uci -q set smartwan.openbox.auto_policy=1
+		uci -q commit smartwan || true
+		logger -t smartwan "v1.1.0: 已补充 config openbox 段（默认关闭，可在「订阅出口」页启用）"
+	fi
+
 	# 新增 ucode 模块 / ubus 对象后需要 rpcd 重新扫描
 	/etc/init.d/rpcd restart 2>/dev/null || true
 	/etc/init.d/smartwan enable 2>/dev/null || true

@@ -30,7 +30,7 @@
 //     txn.uc 不可用时退化为 d_legacy_apply()（v1 的"清理 + route + nft"流程）。
 //   * auto_rollback=1 时启用看门狗：应用后 60s 内若"应用前至少一条在线、现在全掉线"，
 //     自动回滚到本次事务开始时生成的快照并记日志。
-//   * GEO 定时器：按 uci `config geo` 的 update_interval（小时）在后台拉起
+//   * GEO 定时器：按 uci `config geo` 的 daily_time（每天几点）在后台检查
 //     /usr/sbin/smartwan-geo --quiet；失败只记日志（脚本自己会在成功后 ubus geo_reload）。
 //   * status.json 按 design.md 6.5 原子写入（sw_write_json：tmp + rename）。
 //
@@ -109,7 +109,10 @@ let D = {
 	rb_guard: false,       // 正在自动回滚（防止递归触发）
 	geo_timer: null,
 	geo_busy: false,
-	geo_busy_at: 0
+	geo_busy_at: 0,
+	last_openbox_at: 0,
+	openbox_dns_reapplied: false,
+	openbox_dns_sig: null
 };
 
 // ---------------------------------------------------------------------------
@@ -1286,7 +1289,12 @@ function d_iface_public(ifc, hs, scheduled, global_on) {
 		operator_source: (type(ifc.operator_source) == 'string') ? ifc.operator_source : null,
 		/* IPv4 线路走本线路实测 myip.ipip.net 得到的真实出口公网 IP 与归属运营商 */
 		operator_ipip_ip: (type(ifc.operator_ipip_ip) == 'string') ? ifc.operator_ipip_ip : null,
-		operator_ipip_org: (type(ifc.operator_ipip_org) == 'string') ? ifc.operator_ipip_org : null
+		operator_ipip_org: (type(ifc.operator_ipip_org) == 'string') ? ifc.operator_ipip_org : null,
+		/*
+		 * 自动发现标记：这条线路是从防火墙外网区域自动纳入的（没有对应的 config interface 段）。
+		 * true 表示「临时生效、未写入配置」，UI 会显示「自动」并提供「固化」按钮。
+		 */
+		auto: (ifc.auto == true)
 	};
 
 	return out;
@@ -1311,7 +1319,7 @@ function d_balance_info(m, snap, scheduled) {
 
 	return {
 		enabled: d_bool(b.enabled),
-		mode: (type(b.mode) == 'string') ? b.mode : 'weighted',
+		mode: (type(b.mode) == 'string') ? b.mode : 'hash',
 		members: members,
 		scheduled: sched,
 		sticky: sticky
@@ -1606,14 +1614,13 @@ function d_watch_fire() {
 
 // 读 config geo：优先用 geo.uc 的 sw_geo_status()（它已处理 uci 默认值），失败再直读 uci
 function d_geo_conf() {
-	let out = { enabled: true, auto_update: true, update_interval: 24 };
+	let out = { enabled: true, auto_update: true, daily_time: "04:00" };
 
 	let g = D_MODS.geo ? d_try0(sw_geo_status) : null;
 	if (type(g) == 'object') {
 		out.enabled = (g.enabled == null) ? true : d_bool(g.enabled);
 		out.auto_update = (g.auto_update == null) ? true : d_bool(g.auto_update);
-		let iv = d_num(g.update_interval, 24);
-		out.update_interval = (iv == null || iv < 1) ? 24 : iv;
+		out.daily_time = (type(g.daily_time) == 'string' && length(g.daily_time) > 0) ? g.daily_time : "04:00";
 		return out;
 	}
 
@@ -1631,8 +1638,7 @@ function d_geo_conf() {
 
 	out.enabled = (s.enabled == null) ? true : d_bool(s.enabled);
 	out.auto_update = (s.auto_update == null) ? true : d_bool(s.auto_update);
-	let iv = d_num(s.update_interval, 24);
-	out.update_interval = (iv == null || iv < 1) ? 24 : iv;
+	out.daily_time = (type(s.daily_time) == 'string' && length(s.daily_time) > 0) ? s.daily_time : "04:00";
 	return out;
 }
 
@@ -1694,7 +1700,15 @@ function d_geo_spawn(why, extra) {
 
 function d_geo_tick() {
 	D.geo_timer = null;
-	d_geo_spawn('timer');
+
+	/* 到 daily_time 且今天还没更新才触发；否则只重新排下一次检查 */
+	let needed = false;
+
+	try { needed = (sw_geo_update_needed() == true); } catch (e) { needed = false; }
+
+	if (needed)
+		d_geo_spawn('timer');
+
 	d_geo_timer_start();
 }
 
@@ -1706,11 +1720,8 @@ function d_geo_timer_start() {
 		return false;
 	}
 
-	let hours = d_num(g.update_interval, 24);
-	if (hours == null || hours < 1) hours = 24;
-	if (hours > 720) hours = 720;
-
-	let ms = int(hours * 3600 * 1000);
+	/* 每 60 秒检查一次：到 daily_time 且今天没更新时，由 d_geo_tick 触发更新 */
+	let ms = 60000;
 	let t = d_timer_new(ms, d_geo_tick);
 	if (t == null) {
 		d_logc("geo", 'warn', 'GEO 自动更新定时器创建失败（uloop 不可用）');
@@ -1719,7 +1730,8 @@ function d_geo_timer_start() {
 
 	d_geo_timer_kill();
 	D.geo_timer = t;
-	d_logc("geo", 'info', sprintf('GEO 自动更新：每 %d 小时执行一次 smartwan-geo --quiet', hours));
+	d_logc("geo", 'info', sprintf('GEO 定时更新：每天 %s 检查 smartwan-geo --quiet',
+	                              (type(g.daily_time) == 'string' && length(g.daily_time) > 0) ? g.daily_time : "04:00"));
 	return true;
 }
 
@@ -1889,9 +1901,26 @@ function d_apply_inner(reason, opts) {
 			warnings[length(warnings)] = 'dns-self: ' + '' + dself.errors[i];
 	}
 
+	/* 订阅策略的域名解析好后补一次 reconfigure：route 在 DNS 之前执行，
+	 * 首次下发时还拿不到真实 IP，补这一次才会生成 `ip rule to`。 */
+	if (type(dself) == 'object' && length((type(dself.domains) == 'array') ? dself.domains : []) > 0) {
+		d_openbox_dns_observe(dself);
+		d_openbox_dns_replan();
+	}
+
 	D.generation++;
 	d_counters_flush();
 	d_logc("run", txn.ok ? 'notice' : 'warn', '已下发（' + reason + '，第 ' + D.generation + ' 代）');
+
+		/*
+		 * 表刚重建 → 集合元素被清空。这里**立即**按 DNS 缓存补回（毫秒级），
+		 * 不等心跳：心跳最多滞后 1 秒，那段时间域名过滤完全不生效，
+		 * 而且期间若有并发写还会互相覆盖。
+		 */
+		if (txn.ok) {
+			try { sds_restore_sets(); } catch (e) { }
+			D.last_restored_gen = D.generation;
+		}
 	d_write_status(reason);
 
 	// 5) 自动回滚看门狗（只在"改配置/改线路"类原因、且事务真的成功时才起表）
@@ -1901,7 +1930,8 @@ function d_apply_inner(reason, opts) {
 		d_watch_arm(reason, m, pre_online, snap_id);
 
 	// 6) 快照清理（保留最近 10 份，避免把 /etc 撑爆）
-	if (d_watch_reason_ok(reason) || reason == 'state-change') {
+	if (d_watch_reason_ok(reason) || reason == 'state-change'
+	    || reason == 'openbox-subscriptions' || reason == 'openbox-dns-resolved') {
 		let pr = D_MODS.snapshot ? d_try1(sw_snap_prune, D_SNAP_KEEP) : null;
 		if (type(pr) == 'object' && type(pr.errors) == 'array' && length(pr.errors) > 0)
 			d_logc("run", 'warn', '快照清理有问题：' + join('; ', pr.errors));
@@ -2231,6 +2261,21 @@ function swd_method_status(req, msg) {
 		openbox_proc: (function() {
 			try { return d_openbox_proc(); } catch (e) { return null; }
 		})(),
+		/* 订阅出口摘要（v3）：只含数量/时间/错误，不把整份订阅表塞进 status */
+		openbox_subs: (function() {
+			try {
+				let s = sw_ob_status();
+
+				return {
+					enabled: (s.enabled == true),
+					ok: (s.ok == true),
+					at: s.at,
+					source: s.source,
+					count: length((type(s.subscriptions) == 'array') ? s.subscriptions : []),
+					errors: (type(s.errors) == 'array') ? s.errors : []
+				};
+			} catch (e) { return null; }
+		})(),
 		proxy_routes: (function() {
 			try { return d_proxy_routes(); } catch (e) { return []; }
 		})(),
@@ -2241,6 +2286,22 @@ function swd_method_status(req, msg) {
 		dns: { nftset: d_dns_nftset(), ok: D.dns_ok },
 		mode: (m != null && type(m.settings) == 'object' && type(m.settings.mode) == 'string')
 		      ? m.settings.mode : 'router',
+		/*
+		 * 代理出站选线相关：line 是 uci 原始值（空 = 自动），resolved 是自动解析出的
+		 * 实际线路（uci 不写回，便于界面显示「自动 → 实际线路」）。
+		 */
+		proxy_line: (m != null && type(m.settings) == 'object' && type(m.settings.proxy_line) == 'string')
+		            ? m.settings.proxy_line : '',
+		proxy_line_resolved: (m != null && type(m.settings) == 'object')
+		                     ? m.settings.proxy_line_resolved : null,
+		proxy_line6: (m != null && type(m.settings) == 'object' && type(m.settings.proxy_line6) == 'string')
+		             ? m.settings.proxy_line6 : '',
+		proxy_line6_resolved: (m != null && type(m.settings) == 'object')
+		                      ? m.settings.proxy_line6_resolved : null,
+		proxy_follow_policy: (m != null && type(m.settings) == 'object')
+		                     ? d_bool(m.settings.proxy_follow_policy) : false,
+		respect_foreign_mark: (m != null && type(m.settings) == 'object')
+		                      ? d_bool(m.settings.respect_foreign_mark) : false,
 		auto_rollback: (m != null) ? d_auto_rollback_on(m) : true,
 		watchdog: (type(D.watch) == 'object')
 		          ? { active: true, snapshot: D.watch.snapshot_id, pre_online: D.watch.pre_online }
@@ -2308,6 +2369,72 @@ function d_dns_public() {
 	};
 }
 
+/*
+ * dns_status：detail 只返回摘要 + 前 N 条域名。
+ *
+ * 原来直接把整个解析缓存（80+ 域名 × v4/v6 + 24 个集合的 bases）塞进 ubus，
+ * 输出 57 KB，真机上这个调用要 17 秒 —— LuCI 页面直接卡死甚至超时。
+ * 排查用的明细不需要全量：前 40 条 + 总数足够定位问题（真正要全量时看
+ * /var/run/smartwan/dns.json 或 smartwan diag）。
+ */
+const D_DNS_DETAIL_MAX = 40;
+
+function d_dns_detail_slim(st) {
+	if (type(st) != 'object')
+		return null;
+
+	let doms = (type(st.domains) == 'object') ? st.domains : {};
+	let bases = (type(st.bases) == 'object') ? st.bases : {};
+	let slim = {
+		at: st.at,
+		mode: st.mode,
+		ttl: st.ttl,
+		refresh: st.refresh,
+		servers: st.servers,
+		line: st.line,
+		sets: st.sets,
+		elements: st.elements,
+		stale: st.stale,
+		over_budget: st.over_budget,
+		cursor: st.cursor,
+		errors: (type(st.errors) == 'array') ? st.errors : [],
+		domain_total: 0,
+		base_total: 0,
+		domains: { }
+	};
+
+	let n = 0;
+
+	for (let k in doms) {
+		slim.domain_total = slim.domain_total + 1;
+
+		if (n >= D_DNS_DETAIL_MAX)
+			continue;
+
+		let d = doms[k];
+
+		if (type(d) != 'object')
+			continue;
+
+		slim.domains[k] = {
+			v4: (type(d.v4) == 'array') ? d.v4 : [],
+			v6: (type(d.v6) == 'array') ? d.v6 : [],
+			ok: d.ok,
+			stale: d.stale,
+			error: d.error,
+			policy: d.policy
+		};
+
+		n = n + 1;
+	}
+
+	for (let b in bases)
+		slim.base_total = slim.base_total + 1;
+
+	return slim;
+}
+
+/* dns_status：返回自建解析摘要 + 前 N 条域名明细（明细已精简，见 d_dns_detail_slim） */
 function swd_method_dns_status(req, msg) {
 	let st = null;
 
@@ -2316,11 +2443,12 @@ function swd_method_dns_status(req, msg) {
 	let out = d_dns_public();
 
 	out.ok = true;
-	out.detail = (type(st) == 'object') ? st : null;
+	out.detail = d_dns_detail_slim(st);
 
 	return out;
 }
 
+/* dns_resolve：手动「立即解析」（强制忽略刷新周期） */
 function swd_method_dns_resolve(req, msg) {
 	let m = D.model;
 
@@ -2328,20 +2456,152 @@ function swd_method_dns_resolve(req, msg) {
 		try { m = sw_model_load(); } catch (e) { m = null; }
 	}
 
-	let r = d_dns_tick(m, true);
+	let r = null;
+
+	try { r = d_dns_tick(m, true); } catch (e) { r = null; }
 
 	if (type(r) != 'object')
-		return { ok: false, error: '当前版本不支持自建解析' };
+		return { ok: false, skipped: false, reason: "自建解析不可用", domains: [], sets: 0, elements: 0, errors: [] };
 
-	return {
-		ok: (r.ok == true),
-		skipped: (r.skipped == true),
-		reason: r.reason,
-		domains: length((type(r.domains) == 'array') ? r.domains : []),
-		sets: r.sets,
-		elements: r.elements,
-		errors: (type(r.errors) == 'array') ? r.errors : []
+	return r;
+}
+
+/*
+ * 一键恢复默认配置。
+ *
+ * 背景：配置项很多（线路 / 负载 / 策略 / 域名 / 订阅出口 / GEO / 代理共存），
+ * 手工改错后逐项回退很麻烦，所以提供「恢复默认」。
+ *
+ * 恢复范围：**整份覆盖** /etc/config/smartwan，包括线路段（config interface）也一并清空。
+ *   —— 因为有了「从防火墙自动发现外网接口」的能力：默认配置里不预置任何线路，
+ *   守护进程启动后会读防火墙的非 lan 区域，把 wan / wan6 / wan1 / wan16 之类
+ *   接口自动纳回调度（标 auto，立即生效）。用户确认无误后可在「线路」页点「固化」持久化。
+ *
+ * 安全：先把现有配置备份成 /etc/config/smartwan.bak.<时间戳>；写失败自动回滚。
+ */
+/*
+ * 一键重启整个插件服务（/etc/init.d/smartwan restart）。
+ *
+ * 关键：不能在本方法里同步 restart —— 那会 kill 掉正在应答 ubus 的守护进程，
+ * ubus 响应永远发不出去，前端表现为「调用超时/无反应」。
+ * 所以 setsid + & 双重脱离 + sleep 1，让 ubus 先返回 ok，再真正重启。
+ */
+function swd_method_restart(req, msg) {
+	try {
+		sw_run("setsid /bin/sh -c 'sleep 1; /etc/init.d/smartwan restart' >/dev/null 2>&1 &", 5);
+	} catch (e) { }
+
+	return { ok: true };
+}
+
+function swd_method_reset_config(req, msg) {
+	let out = { ok: false, backup: null, source: null, errors: [] };
+	let cur = "/etc/config/smartwan";
+	let def = "/usr/share/smartwan/smartwan.default";
+
+	/* 1) 备份（失败就中止，绝不覆盖没有备份的配置） */
+	let bak = cur + ".bak." + time();
+	let r = null;
+
+	try { r = sw_run("cp " + cur + " " + bak, 15); } catch (e) { r = null; }
+
+	if (type(r) != "object" || r["code"] != 0) {
+		sw__push(out["errors"], "备份现有配置失败，已中止（未做任何修改）");
+		return out;
+	}
+
+	out["backup"] = bak;
+
+	/* 2) 找默认模板 */
+	let has = function(pth) {
+		let rr = null;
+
+		try { rr = sw_run("test -f " + pth, 10); } catch (e) { rr = null; }
+
+		return (type(rr) == "object" && rr["code"] == 0);
 	};
+
+	if (!has(def)) {
+		def = cur + "-opkg";
+
+		if (!has(def)) {
+			sw__push(out["errors"], "找不到默认配置模板（" + def + "），已中止；原配置未改动");
+			return out;
+		}
+	}
+
+	out["source"] = def;
+
+	/* 3) 整份覆盖 + commit；失败则从备份回滚 */
+	try { r = sw_run("cp " + def + " " + cur + " && uci commit smartwan", 30); } catch (e) { r = null; }
+
+	if (type(r) != "object" || r["code"] != 0) {
+		try { sw_run("cp " + bak + " " + cur + " && uci commit smartwan", 30); } catch (e) { }
+
+		sw__push(out["errors"], "写入默认配置失败，已从备份回滚："
+		                        + ((type(r) == "object" && type(r["out"]) == "string") ? sw__trim(r["out"]) : "未知错误"));
+		return out;
+	}
+
+	/*
+	 * 清除「首次固化」标记：恢复默认 = 回到出厂 = 等同于新装，
+	 * 让下次模型加载判定为「首次」（无标记 + interface=0），自动发现并固化线路。
+	 */
+	try { sw_run("rm -f " + D_FIRST_PERSIST_MARK, 8); } catch (e) { }
+
+	/* 4) 让模型失效 + 异步重下发（不在这里同步 sw_model_load，避免 ubus 方法超时） */
+	D.model = null;
+
+	d_schedule_reconfigure(300, 'reset-config');
+
+	out["ok"] = true;
+
+	d_logc("run", 'notice', sprintf("已恢复默认配置（备份 %s）；线路将按「新装」自动固化", bak));
+
+	return out;
+}
+
+function swd_method_openbox_status(req, msg) {
+	let out = null;
+
+	try { out = sw_ob_status(); } catch (e) { out = null; }
+
+	if (type(out) != 'object')
+		out = { ok: false, state: false, subscriptions: [], errors: [ '订阅出口模块不可用' ] };
+
+	out.ok = (out.ok == true) && (length((type(out.errors) == 'array') ? out.errors : []) == 0);
+
+	return out;
+}
+
+function swd_method_openbox_sync(req, msg) {
+	let r = null;
+
+	try { r = sw_ob_sync(null, { force: true }); } catch (e) { r = null; }
+
+	let out = null;
+
+	try { out = sw_ob_status(); } catch (e) { out = null; }
+
+	if (type(out) != 'object')
+		out = { ok: false, state: false, subscriptions: [], errors: [] };
+
+	if (type(r) == 'object') {
+		out.sync = {
+			ok: (r.ok == true),
+			changed: (r.changed == true),
+			source: r.source,
+			stats: r.stats,
+			errors: (type(r.errors) == 'array') ? r.errors : []
+		};
+
+		if (r.changed == true) {
+			D.openbox_dns_reapplied = false;
+			d_schedule_reconfigure(300, 'openbox-subscriptions');
+		}
+	}
+
+	return out;
 }
 
 function swd_method_interfaces(req, msg) {
@@ -2514,7 +2774,7 @@ function swd_method_geo_status(req, msg) {
 		return {
 			enabled: false,
 			auto_update: false,
-			update_interval: 0,
+			daily_time: "04:00",
 			last_update: null,
 			sets: {},
 			set_list: [],
@@ -2553,11 +2813,12 @@ function swd_method_geo_status(req, msg) {
 	return {
 		enabled: d_bool(g.enabled),
 		auto_update: d_bool(g.auto_update),
-		update_interval: d_num(g.update_interval, 24),
+		daily_time: (type(g.daily_time) == 'string' && length(g.daily_time) > 0) ? g.daily_time : "04:00",
 		last_update: (type(g.last_update) == 'string' && length(g.last_update) > 0) ? g.last_update : null,
 		cn_direct: d_bool(g.cn_direct),
 		cn_target: (type(g.cn_target) == 'string') ? g.cn_target : null,
 		cn_fallback_target: (type(g.cn_fallback_target) == 'string') ? g.cn_fallback_target : null,
+		cn_fallback_target6: (type(g.cn_fallback_target6) == 'string') ? g.cn_fallback_target6 : null,
 		dir: (type(g.dir) == 'string') ? g.dir : '/usr/share/smartwan/data',
 		sets: sets,
 		set_list: set_list,
@@ -3237,8 +3498,192 @@ function d_methods() {
 		update_status: d_method_wrap(swd_method_update_status, 'update_status', {}),
 		update_do: d_method_wrap(swd_method_update_do, 'update_do', {}),
 		deps_status: d_method_wrap(swd_method_deps_status, 'deps_status', {}),
-		deps_install: d_method_wrap(swd_method_deps_install, 'deps_install', {})
+		deps_install: d_method_wrap(swd_method_deps_install, 'deps_install', {}),
+		restart: d_method_wrap(swd_method_restart, 'restart', {}),
+		reset_config: d_method_wrap(swd_method_reset_config, 'reset_config', {}),
+		openbox_status: d_method_wrap(swd_method_openbox_status, 'openbox_status', {}),
+		openbox_sync: d_method_wrap(swd_method_openbox_sync, 'openbox_sync', { force: true })
 	};
+}
+
+// ---------------------------------------------------------------------------
+// 订阅出口：Open-Box 配置读取（v3）
+// ---------------------------------------------------------------------------
+
+/*
+ * 启动时先读一次：运行态在 /var/run（tmpfs），重启后为空；
+ * 不先读的话首次 d_apply 会没有订阅策略。
+ */
+function d_openbox_initial() {
+	let conf = null;
+
+	try { conf = sw_ob_conf(); } catch (e) { conf = null; }
+
+	if (type(conf) != 'object' || conf.enabled != true)
+		return false;
+
+	let r = null;
+
+	try { r = sw_ob_sync(null, { force: true }); } catch (e) { r = null; }
+
+	if (type(r) != 'object') {
+		d_logc('policy', 'warn', 'Open-Box 订阅读取失败（初始化）');
+		return false;
+	}
+
+	if (length(r.errors) > 0)
+		d_logc('policy', 'warn', 'Open-Box 订阅读取：' + sw__join(r.errors, '；'));
+
+	return (r.ok == true);
+}
+
+/* 心跳里每 60 秒检查一次：到点或配置文件变化才真正读 */
+function d_openbox_tick() {
+	let r = null;
+
+	try { r = sw_ob_tick(); } catch (e) { r = null; }
+
+	if (type(r) != 'object')
+		return false;
+
+	if (r.changed == true) {
+		/* 订阅集合变了：允许下一次 DNS 解析后再补一次按目标 IP 的选路规则 */
+		D.openbox_dns_reapplied = false;
+		d_schedule_reconfigure(300, 'openbox-subscriptions');
+	}
+
+	return (r.changed == true);
+}
+
+/*
+ * 订阅策略里的域名要等自建解析拿到真实 IP 后才能生成 `ip rule to`。
+ * 首次下发时 route 先于 DNS 刷新执行，所以 DNS 解析成功后补一次 reconfigure；
+ * 用进程级标志保证每次订阅变化/解析结果变化最多补一次，避免 reconfigure ↔ DNS 循环。
+ */
+function d_openbox_dns_observe(r) {
+	if (type(r) != 'object' || type(r.domains) != 'array' || length(r.domains) == 0)
+		return false;
+
+	let m = D.model;
+
+	if (type(m) != 'object')
+		return false;
+
+	/* 只看订阅策略的域名：用户策略自己也会解析，但不该触发订阅出口的 reconfigure */
+	let wanted = {};
+	let pols = [];
+
+	try { pols = sw_model_openbox_policies(m); } catch (e) { pols = []; }
+
+	for (let i = 0; i < length(pols); i++) {
+		let doms = (type(pols[i]) == 'object' && type(pols[i].domain) == 'array') ? pols[i].domain : [];
+
+		for (let k = 0; k < length(doms); k++)
+			wanted[doms[k]] = true;
+	}
+
+	let n_wanted = 0;
+
+	for (let k in wanted)
+		n_wanted = n_wanted + 1;
+
+	if (n_wanted == 0)
+		return false;
+
+	let arr = [];
+
+	for (let i = 0; i < length(r.domains); i++) {
+		let e = r.domains[i];
+
+		if (type(e) != 'object' || wanted[e.domain] != true)
+			continue;
+
+		let v4 = (type(e.v4) == 'array') ? sort(e.v4) : [];
+		let v6 = (type(e.v6) == 'array') ? sort(e.v6) : [];
+
+		sw__push(arr, { domain: e.domain, v4: v4, v6: v6 });
+	}
+
+	let sig = null;
+
+	try { sig = sprintf("%J", arr); } catch (e) { sig = null; }
+
+	if (sig == null || sig == D.openbox_dns_sig)
+		return false;
+
+	D.openbox_dns_sig = sig;
+	D.openbox_dns_reapplied = false;
+
+	return true;
+}
+
+/*
+ * DNS 变化触发的 reconfigure 冷却（秒）。
+ *
+ * 为什么必须有：
+ *   reconfigure 是「重建整张 nft 表」，而域名集合的元素是 dns.uc 事后写进去的。
+ *   CDN 类代理服务器域名每次解析出的 IP 都可能不同（真机实测 an7.ayrxbc.cn 在
+ *   16.208.170.26 / 16.208.21.180 / 56.155.24.71 之间轮询），于是
+ *   「解析 → 签名变化 → 重建表（集合清空） → 下一轮再解析」会形成死循环，
+ *   真机跑到第 30 代，集合反复被清空、订阅出口策略长期不生效。
+ *
+ *   这里只做「防抖」：集合内容每轮都照常更新（那不需要重建表），
+ *   只有新增的「ip rule to <服务器IP>」才需要重建。
+ *
+ *   冷却一度设成 600 秒，结果真机上订阅出口的 to-rule 迟迟补不上：
+ *   reconfigure 时 DNS 缓存里还没有该域名的地址（解析发生在建表之后）→ 跳过，
+ *   等解析完想补下发时又撞上冷却，于是 10 分钟内一条 to-rule 都没有。
+ *   现在「集合被清空」已由 dns.uc 的 sds_restore_sets（表重建后按缓存毫秒级恢复）解决，
+ *   所以冷却可以缩短到 30 秒，只用于防止签名抖动导致的频繁重建。
+ */
+const D_OB_DNS_REPLAN_COOLDOWN = 120;
+
+function d_openbox_dns_replan() {
+	if (D.openbox_dns_reapplied == true)
+		return false;
+
+	let now = time();
+	let last = (type(D.openbox_dns_replan_at) == 'int') ? D.openbox_dns_replan_at : 0;
+
+	if (last > 0 && (now - last) < D_OB_DNS_REPLAN_COOLDOWN)
+		return false;
+
+	let m = D.model;
+
+	if (type(m) != 'object')
+		return false;
+
+	let pols = [];
+
+	try { pols = sw_model_openbox_policies(m); } catch (e) { pols = []; }
+
+	for (let i = 0; i < length(pols); i++) {
+		let p = pols[i];
+		let doms = (type(p) == 'object' && type(p.domain) == 'array') ? p.domain : [];
+
+		if (length(doms) > 0) {
+			D.openbox_dns_reapplied = true;
+			D.openbox_dns_replan_at = now;
+			d_schedule_reconfigure(800, 'openbox-dns-resolved');
+			return true;
+		}
+	}
+
+	/* 没有域名类服务器：不需要补 */
+	D.openbox_dns_reapplied = true;
+	return false;
+}
+
+/* 心跳里的周期解析：成功后若订阅域名还没生成过 to-rule，补一次 reconfigure */
+function d_dns_tick_and_replan() {
+	let r = d_dns_tick(null, false);
+
+	if (type(r) == 'object' && length((type(r.domains) == 'array') ? r.domains : []) > 0) {
+		d_openbox_dns_observe(r);
+		d_openbox_dns_replan();
+	}
+
+	return r;
 }
 
 // ---------------------------------------------------------------------------
@@ -3256,19 +3701,47 @@ function d_heartbeat() {
 	}
 	d_lock_beat();
 
+	/*
+	 * nft 表刚被重建（generation 增加）→ 表里的集合元素是空的。
+	 *
+	 * reconfigure 是「整表原子替换」，域名集合的元素全靠 dns.uc 事后写入；
+	 * 80+ 个域名重新解析要 8~10 轮、每轮 30 秒续跑，等于重建后最长 5 分钟里
+	 * 订阅出口策略对「域名类服务器」完全不生效（真机实测集合反复被清空）。
+	 * 这里有 generation 变化就用 sds.last.bases 缓存一次性补回（毫秒级）。
+	 */
+	if (type(D.last_restored_gen) != 'int')
+		D.last_restored_gen = -1;
+
+	if (D.generation != D.last_restored_gen) {
+		let first = (D.last_restored_gen < 0);
+
+		D.last_restored_gen = D.generation;
+
+		/* 首次启动时表是新搭的，元素由随后的 DNS 轮次正常写入，不必补 */
+		if (first != true && D.generation > 0) {
+			try { sds_restore_sets(); } catch (e) { }
+		}
+	}
+
 	let now = sw_mono();
 
 	/* 自建解析：每 30 秒探一次，是否真的解析由 settings.dns.refresh 决定 */
 	/* 注意 sw_mono() 返回的是**秒**（clock(true)[0]），不是毫秒 */
 	if ((now - D.last_dns_at) >= 30) {
 		D.last_dns_at = now;
-		d_try2(d_dns_tick, null, false, 'dns-tick');
+		d_try2(d_dns_tick_and_replan, null, null, 'dns-tick');
 	}
 
 	/* 代理出站按目标 IP 选路：每 30 秒扫一次 conntrack，首次有流量时记一条 */
 	if ((now - D.last_proxy_routes_at) >= 30) {
 		D.last_proxy_routes_at = now;
 		d_try2(d_proxy_routes_tick, null, null, 'proxy-routes-tick');
+	}
+
+	/* 订阅出口：每 60 秒检查一次（真正读文件由配置文件 md5 哈希变化 / 失败重试决定） */
+	if ((now - D.last_openbox_at) >= 60) {
+		D.last_openbox_at = now;
+		d_try0(d_openbox_tick, 'openbox-tick');
 	}
 
 	/* 策略命中：每 3 秒读一次 nft 计数器并记日志（实时性） */
@@ -3330,11 +3803,14 @@ function d_main() {
 
 	d_heartbeat_start();
 
+	// 订阅出口：先读 Open-Box 配置，保证首次下发就带订阅策略
+	d_try0(d_openbox_initial, 'openbox-initial');
+
 	// 首次全量下发（走事务：预检 → 快照 → 应用 → 校验）
 	d_apply('start', { keep_override: true });
 	d_write_status('start');
 
-	// GEO 自动更新定时器（config geo：enabled + auto_update + update_interval 小时）
+	// GEO 自动更新定时器（config geo：enabled + auto_update + daily_time 每天几点）
 	d_geo_timer_start();
 
 	// 主循环
