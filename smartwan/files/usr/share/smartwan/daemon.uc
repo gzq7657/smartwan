@@ -1887,7 +1887,9 @@ function d_apply_inner(reason, opts) {
 	   GEO 库是运营商识别 / 国内分流 / 策略命中集的基础，缺数据时下发出来的规则
 	   会把本该直连或走指定线路的流量全部导错，所以宁可不启用。 */
 	if (opts.skip_geo_gate != true) {
-		let gr = d_geo_ready();
+		/* 门禁检查必须用最新 GEO 状态（force 绕过缓存）：smoke/CI 里刚播种 GEO 样本，
+		 * 若命中 30 秒旧缓存会误判「未就绪」而拒绝下发。 */
+		let gr = d_geo_ready(true);
 		if (gr.ready != true) {
 			let why = 'GEO 数据未就绪，已拒绝启用插件';
 			if (length(gr.missing) > 0)
@@ -3141,10 +3143,10 @@ function d_deps_spawn() {
 
 /* ---- GEO 数据就绪判断：没有数据就不允许启用插件 ---- */
 
-function d_geo_ready() {
+function d_geo_ready(force) {
 	let now2 = sw_mono();
 
-	if (D.geo_ready_cache != null && (now2 - D.geo_ready_at) < 30)
+	if (force != true && D.geo_ready_cache != null && (now2 - D.geo_ready_at) < 30)
 		return D.geo_ready_cache;
 
 	let __georesult = null;

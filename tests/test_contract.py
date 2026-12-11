@@ -476,12 +476,12 @@ class TestGeoGate(unittest.TestCase):
         m = re.search(r"if\s*\(!enabled\)\s*return\s+d_teardown", code)
         self.assertIsNotNone(m, "找不到「未启用则 teardown」的分支")
         tail = code[m.end():m.end() + 1200]
-        self.assertIn("d_geo_ready()", tail,
-                      "启用分支必须先用 d_geo_ready() 做门禁")
+        self.assertIn("d_geo_ready(true)", tail,
+                      "启用分支必须先用 d_geo_ready(true) 做门禁（强制刷新，避免旧缓存误判）")
 
     def test_geo_ready_requires_manifest_and_sets(self):
         code = strip_comments(read(os.path.join(CORE, "daemon.uc")))
-        m = re.search(r"function d_geo_ready\(\).*?\n\}", code, re.S)
+        m = re.search(r"function d_geo_ready\(force\).*?\n\}", code, re.S)
         self.assertIsNotNone(m, "daemon.uc 里找不到 d_geo_ready")
         body = m.group(0)
         self.assertIn("sets.json", body, "d_geo_ready 必须检查 GEO 清单 sets.json")
