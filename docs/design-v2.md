@@ -110,7 +110,7 @@ list source 'cernet:cidr:https://raw.githubusercontent.com/gaoyifan/china-operat
 
 **做法**：`dns.uc` 里新增一套自建解析（`sw_dns_self_refresh()` / `sw_dns_self_status()`）：
 
-1. 上游：`dns_servers`（默认 `223.5.5.5` / `119.29.29.29`），按顺序尝试，第一个拿到地址的就用；
+1. 上游：`dns_servers`（默认 `223.5.5.5` / `1.1.1.1`），按顺序尝试，第一个拿到地址的就用；
 2. 查询：设备自带的 `nslookup`（不引入任何新依赖），A 与 AAAA 各查一次；
 3. 出接口：`nft.uc` 在 `out` 链**最前面**生成守卫规则
    `ip daddr { <上游> } meta mark 0x0 meta l4proto { tcp, udp } th dport 53 meta mark set <线路 mark> return`，

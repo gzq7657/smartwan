@@ -4,6 +4,7 @@
 'require uci';
 'require rpc';
 'require ui';
+'require poll';
 
 
 /*
@@ -48,6 +49,12 @@ var callOpenboxSync = rpc.declare({
 	reject: true
 });
 
+var callStatus = rpc.declare({
+	object: 'smartwan',
+	method: 'status',
+	reject: true
+});
+
 function loadCSS() {
 	if (document.getElementById('smartwan-css'))
 		return;
@@ -66,6 +73,37 @@ function loadCSS() {
 		'type': 'text/css',
 		'href': href
 	}));
+}
+
+function fmtDuration(sec) {
+	sec = Number(sec) || 0;
+
+	if (sec < 60)
+		return sec + ' ' + _('秒');
+
+	var m = Math.floor(sec / 60);
+	var h = Math.floor(m / 60);
+	var d = Math.floor(h / 24);
+
+	if (d > 0)
+		return d + ' ' + _('天') + ' ' + (h % 24) + ' ' + _('小时');
+
+	if (h > 0)
+		return h + ' ' + _('小时') + ' ' + (m % 60) + ' ' + _('分');
+
+	return m + ' ' + _('分');
+}
+
+function replaceChildren(node, children) {
+	if (!node)
+		return;
+
+	while (node.firstChild)
+		node.removeChild(node.firstChild);
+
+	for (var i = 0; i < children.length; i++)
+		if (children[i] != null)
+			node.appendChild(children[i]);
 }
 
 function safeApply() {
@@ -348,9 +386,11 @@ return view.extend({
 
 		return Promise.all([
 			uci.load('smartwan'),
-			safe(callOpenboxStatus(), null)
+			safe(callOpenboxStatus(), null),
+			safe(callStatus(), null)
 		]).then(function(res) {
 			this.status = res[1] || null;
+			this.proc = res[2] || null;
 
 			return true;
 		}.bind(this));
@@ -399,14 +439,121 @@ return view.extend({
 		 * 返回 DOM 节点会被渲染成 "null"（真机就是这样）。
 		 * 所以改成页面里的独立节点，表单只负责全局读取设置。
 		 */
+		this.procNode = E('div', { 'class': 'cbi-section' }, []);
 		this.subsNode = E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, [ _('订阅与出口') ]),
 			buildSubsTable(this.status)
 		]);
 
+		this.updateProcView();
+
+		/* 内核进程状态变化很快（更新/重启），5 秒刷一次 */
+		poll.add(function() {
+			return safe(callStatus(), null).then(function(res) {
+				if (res) {
+					self.proc = res;
+					self.updateProcView();
+				}
+			});
+		}, 5);
+
 		return Promise.resolve(m.render()).then(function(formNode) {
-			return E('div', {}, [ formNode, self.subsNode ]);
+			return E('div', {}, [ formNode, self.procNode, self.subsNode ]);
 		});
+	},
+
+	/* -------------------------------------------------------------- */
+	/* Open-Box 内核进程 / 出口绑定自愈服务状态                        */
+	/* -------------------------------------------------------------- */
+
+	updateProcView: function() {
+		if (!this.procNode)
+			return;
+
+		var p = (this.proc && this.proc.openbox_proc) || null;
+		var nodes = [];
+
+		if (!p) {
+			replaceChildren(this.procNode, []);
+			return;
+		}
+
+		var kernel = p.kernel ? String(p.kernel) : '';
+		var phase = p.phase ? String(p.phase) : '';
+		var pid = p.pid ? String(p.pid) : '';
+		var uptime = (p.uptime != null) ? Number(p.uptime) : null;
+		var left = (p.settle_left != null) ? Number(p.settle_left) : null;
+		var fixed = (p.fixed != null) ? Number(p.fixed) : 0;
+		var svc = (p.service === true);
+		var en = (p.enabled !== false);
+
+		var phaseText = _('未知'), phaseColor = 'inherit';
+
+		if (!kernel) {
+			phaseText = _('内核未运行（面板正在更新/重启，或未启用代理）');
+			phaseColor = '#9e9e9e';
+		}
+		else if (phase === 'settling') {
+			phaseText = _('内核刚启动/重启，等待稳定') + ((left != null && left > 0) ? '（还需 ' + left + ' 秒）' : '');
+			phaseColor = '#ff9800';
+		}
+		else if (phase === 'fixing') {
+			phaseText = _('正在修正出口绑定并重启内核…');
+			phaseColor = '#2196f3';
+		}
+		else if (phase === 'ok') {
+			phaseText = _('出口绑定已关闭（策略路由对代理出站生效）');
+			phaseColor = '#2e7d32';
+		}
+		else if (phase === 'disabled') {
+			phaseText = _('自愈服务已停用');
+			phaseColor = '#9e9e9e';
+		}
+
+		var rows = [];
+
+		rows.push(E('tr', { 'class': 'tr' }, [
+			E('td', { 'class': 'td' }, [ _('当前内核') ]),
+			E('td', { 'class': 'td' }, [ E('code', {}, [ kernel || '—' ]) ])
+		]));
+		rows.push(E('tr', { 'class': 'tr' }, [
+			E('td', { 'class': 'td' }, [ _('进程 PID') ]),
+			E('td', { 'class': 'td' }, [ E('code', {}, [ pid || '—' ]) ])
+		]));
+		rows.push(E('tr', { 'class': 'tr' }, [
+			E('td', { 'class': 'td' }, [ _('已运行') ]),
+			E('td', { 'class': 'td' }, [ (uptime != null && uptime > 0) ? fmtDuration(uptime) : '—' ])
+		]));
+		rows.push(E('tr', { 'class': 'tr' }, [
+			E('td', { 'class': 'td' }, [ _('状态') ]),
+			E('td', { 'class': 'td' }, [
+				E('span', { 'style': 'color:' + phaseColor + ';font-weight:600;' }, [ phaseText ])
+			])
+		]));
+		rows.push(E('tr', { 'class': 'tr' }, [
+			E('td', { 'class': 'td' }, [ _('自愈服务') ]),
+			E('td', { 'class': 'td' }, [
+				en
+					? (svc
+						? E('span', { 'style': 'color:#2e7d32;' }, [ _('运行中') ])
+						: E('span', { 'style': 'color:#c62828;' }, [ _('已启用但进程不在（检查 /etc/init.d/openbox-detach-iface）') ]))
+					: E('span', { 'style': 'opacity:.6;' }, [ _('已停用（开关在「策略路由」页的「代理兼容设置」）') ])
+			])
+		]));
+		rows.push(E('tr', { 'class': 'tr' }, [
+			E('td', { 'class': 'td' }, [ _('累计修正次数') ]),
+			E('td', { 'class': 'td' }, [ String(fixed) ])
+		]));
+
+		nodes.push(E('h3', {}, [ _('Open-Box 内核进程') ]));
+		nodes.push(E('div', { 'class': 'cbi-section-descr' }, [
+			_('Open-Box 更新频繁，每次更新/保存都会重新生成配置并把「自动检测出口网卡」写回开启，'
+			  + '这会让本插件的策略路由对代理出站失效。自愈服务会盯住内核 PID，等它稳定后再修正，'
+			  + '不会在更新过程中打断面板。这里可以看到它当前在做什么。')
+		]));
+		nodes.push(E('table', { 'class': 'table' }, rows));
+
+		replaceChildren(this.procNode, nodes);
 	},
 
 	/* 把表格里的订阅出口写回 config subscription 段 */

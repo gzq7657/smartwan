@@ -1386,6 +1386,22 @@ function sw__pxy_obox_analyze(settings, our_mask, our_mask_str, ours_values, tab
  *   dnsmasq ipset 段名冲突，并给出中文建议。
  */
 function sw_proxy_audit(model) {
+	/* 文件缓存：30 秒内复用（daemon 的 audit 方法与 diag 子进程共享，避免重复审计） */
+	try {
+		let ct = sw__fs_read("/var/run/smartwan/audit.json");
+
+		if (type(ct) == "string" && length(ct) > 0) {
+			let cj = null;
+
+			try { cj = json(ct); } catch (e) { cj = null; }
+
+			if (type(cj) == "object" && cj["at"] != null && (time() - int(cj["at"])) < 30
+			    && type(cj["res"]) == "object")
+				return cj["res"];
+		}
+	}
+	catch (e) { }
+
 	let res = {
 		ok: true,
 		detected: [],
@@ -1843,6 +1859,14 @@ function sw_proxy_audit(model) {
 		                       length(res["detected"]),
 		                       (res["summary"]["openbox"] == true)
 		                       ? "；Open-Box 在场，DNS 模式=" + res["summary"]["openbox_dns_mode"] : ""));
+
+		/* 写文件缓存（30 秒内复用） */
+	try {
+		let cj = { at: time(), res: res };
+
+		sw__fs_write("/var/run/smartwan/audit.json", sprintf("%J", cj));
+	}
+	catch (e) { }
 
 	return res;
 }

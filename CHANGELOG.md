@@ -2,6 +2,31 @@
 
 版本号规则：`PKG_VERSION-PKG_RELEASE`（例：`1.0.1-1`）；Git 提交信息里写作 `v1.0.1-r1`。
 
+## v1.2.2-r1（2026-12-11）
+
+**自建解析改 DoH + 全站性能优化**
+
+### 自建域名解析（DoH）
+* 自建解析一律改 DoH（DNS over HTTPS），绕开代理对 UDP 53 的劫持；默认上游改为两个国内 DoH 端点：腾讯 `https://doh.pub/dns-query`、阿里云 `https://dns.alidns.com/resolve`。
+* 每个域名对每个 DoH 端点只查一次（不换线路、不重复），批量阶段多端点并发轮询。
+* 查不到的域名自动进入排除名单（`/etc/smartwan/dns_exclude.list`），之后每轮先剔除再查；「全局设置」新增「清理排除名单」按钮。
+* 解析改为后台子进程（`smartwand --dns-refresh`），主循环不阻塞，页面不再卡；子进程日志走 logger 进 logread。
+
+### 性能优化（页面秒开）
+* 工具与诊断：`diag` 后台生成（`--diag`）+ 结果文件 + 前端轮询；`audit` 结果文件缓存 + 后台刷新，缓存失效也不再阻塞页面。
+* 概览页 `status` 加 3 秒缓存；`geo_ready` 缓存 30 秒；去掉 `d_openbox_proc` 的 pidof fork/exec。
+* 自建解析状态域名明细改为全量返回（不再只显示前 40 条）。
+* 修复「补 to-rule → force 重解析 → 再补」死循环（内部补 to-rule 不再 force 解析），消除每 36 秒 fork 子进程导致的页面抖动。
+
+### 订阅出口
+* 新增「Open-Box 内核进程 / 出口绑定自愈服务」状态卡（原「兼容提醒」页的模块迁入，5 秒自动刷新）。
+* 订阅出口切换后按新出口重新解析节点域名并补 `ip rule to`。
+* 修复页面 `replaceChildren` / `poll` 未定义的报错。
+
+### 其他
+* 代理出站选路明细隐藏 DNS 请求（53/853/5353 端口）。
+* 概览页移除「线路状态」模块。
+
 ## v1.2.1-r1（2026-12-11）
 
 **菜单改名 SmartWan + README/文档重写**

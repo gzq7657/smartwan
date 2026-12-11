@@ -49,7 +49,7 @@ function safeApply() {
  * smartwan 概览页
  *
  * 数据来源：
- *   ubus smartwan status   —— 运行态（线路状态、速率计数、覆盖模式、下发代数）
+ *   ubus smartwan status   —— 运行态（速率计数、覆盖模式、下发代数）
  *   ubus smartwan log      —— 事件日志尾
  *   ubus smartwan reconfigure / switch / flush / probe —— 操作
  *   uci smartwan           —— 线路定义（顺序、显示名、全局设置）
@@ -347,13 +347,11 @@ return view.extend({
 		this.summaryNode = E('div', { 'class': 'sw-summary' }, []);
 		this.versionNode = E('div', { 'class': 'sw-version' }, []);
 		this.depsNode = E('div', { 'class': 'sw-deps' }, []);
-		this.cardsNode = E('div', { 'class': 'sw-cards' }, []);
 		this.proxyRoutesNode = E('div', { 'class': 'sw-proxy-routes' }, []);
 
 		this.updateSummary();
 		this.updateVersionView();
 		this.updateDepsView();
-		this.updateCards();
 		this.updateProxyRoutes();
 
 		/* 标题旁的版本徽章：进页面第一眼就能看到当前跑的是哪个版本 */
@@ -363,15 +361,13 @@ return view.extend({
 			E('div', { 'class': 'cbi-map' }, [
 				E('h2', {}, [ _('多线负载概览'), ' ', this.titleBadge ]),
 				E('div', { 'class': 'cbi-map-descr' }, [
-					_('版本与在线更新在最上面，其次才是运行依赖与线路状态。数据来自 ubus 对象 smartwan，每 3 秒自动刷新。')
+					_('版本与在线更新在最上面，其次才是运行依赖。数据来自 ubus 对象 smartwan，每 3 秒自动刷新。')
 				]),
 				E('h3', {}, [ _('插件版本与在线更新') ]),
 				this.versionNode,
 				this.summaryNode,
 				E('h3', {}, [ _('运行依赖') ]),
 				this.depsNode,
-				E('h3', {}, [ _('线路状态') ]),
-				this.cardsNode,
 				E('h3', {}, [ _('代理出站选路明细') ]),
 				E('div', { 'class': 'cbi-section-descr' }, [
 					_('代理内核（Open-Box / sing-box / mihomo）连到每个代理服务器时，实际从哪条线路出去。'
@@ -460,30 +456,6 @@ return view.extend({
 
 	/* -------------------------------------------------------------- */
 
-	updateCards: function() {
-		if (!this.cardsNode)
-			return;
-
-		var st = this.state || {};
-		var ifaces = st.ifaces || {};
-		var sections = uci.sections('smartwan', 'interface');
-		var nodes = [];
-
-		for (var i = 0; i < sections.length; i++) {
-			var section = sections[i];
-			var name = section['.name'];
-
-			nodes.push(this.renderCard(name, section, ifaces[name] || null));
-		}
-
-		if (!nodes.length)
-			nodes.push(E('div', { 'class': 'alert-message warning' }, [
-				_('还没有配置任何线路，请先在「网络 → SmartWan → 线路」中添加。')
-			]));
-
-		replaceChildren(this.cardsNode, nodes);
-	},
-
 	
 
 	computeRates: function(name, info) {
@@ -514,86 +486,6 @@ return view.extend({
 
 	
 
-	renderCard: function(name, section, info) {
-		var self = this;
-		var st = this.state || {};
-		var cfgEnabled = section.enabled !== '0';
-		var state = info ? info.state : (cfgEnabled ? null : 'disabled');
-		var title = section.label ? (String(section.label) + ' (' + name + ')') : name;
-		var rates = this.computeRates(name, info);
-		var weight = (info && info.weight != null) ? info.weight : (section.weight || '1');
-		var standby = (info && info.standby != null) ? !!info.standby : (section.standby === '1');
-		var scheduled = info ? !!info.scheduled : null;
-		var managed = info ? !!info.managed : null;
-		var dev = (info && info.dev) ? info.dev : '—';
-		var src = (info && info.src4) ? info.src4 : '—';
-		var gw = (info && info.gw4) ? info.gw4 : '—';
-		var counters = (st.counters && st.counters[name]) || null;
-
-		var scheduleRow = '—';
-
-		if (scheduled != null)
-			scheduleRow = scheduled ? _('参与调度') : _('不参与调度');
-
-		if (managed != null)
-			scheduleRow += ' / ' + (managed ? _('已托管') : _('未托管'));
-
-		var weightText = String(weight) + (standby ? ' ' + _('（备用）') : '');
-
-		if (counters != null && typeof(counters) == 'number')
-			weightText += ' / ' + _('策略命中') + ' ' + String(counters);
-
-		var rows = [
-			cellRow(_('状态'), E('span', { 'class': stateClass(state) }, [ stateText(state) ])),
-			cellRow(_('下行速率'), fmtSpeed(rates ? rates.rx : null)),
-			cellRow(_('上行速率'), fmtSpeed(rates ? rates.tx : null)),
-			cellRow(_('累计流量'), _('接收') + ' ' + fmtBytes(info ? info.rx_bytes : 0) +
-				' / ' + _('发送') + ' ' + fmtBytes(info ? info.tx_bytes : 0)),
-			cellRow(_('延迟'), latencyText(info)),
-			cellRow(_('丢包'), lossText(info)),
-			cellRow(_('探测'), probesText(info)),
-			cellRow(_('权重'), weightText),
-			cellRow(_('调度'), scheduleRow),
-			cellRow(_('出口'), dev + ' / ' + _('源地址') + ' ' + src + ' / ' + _('网关') + ' ' + gw)
-		];
-
-		var actions = [
-			E('button', {
-				'class': 'cbi-button cbi-button-apply',
-				'click': function(ev) {
-					return self.run(callSwitch(name), _('已临时切换到线路') + ' ' + title);
-				}
-			}, [ _('切换到该线路') ]),
-			E('button', {
-				'class': 'cbi-button cbi-button-neutral',
-				'click': function(ev) {
-					return self.handleProbe(ev, name, title);
-				}
-			}, [ _('立即探测') ]),
-			E('button', {
-				'class': 'cbi-button cbi-button-reset',
-				'click': function(ev) {
-					return self.run(callFlush(name), _('已清理该线路的会话'));
-				}
-			}, [ _('清空会话') ])
-		];
-
-		if (st.override && st.override === name) {
-			actions.push(E('button', {
-				'class': 'cbi-button cbi-button-action',
-				'click': function(ev) {
-					return self.run(callReconfigure(), _('已恢复自动调度'));
-				}
-			}, [ _('恢复自动调度') ]));
-		}
-
-		return E('div', { 'class': 'cbi-section sw-card' }, [
-			E('h4', { 'class': 'sw-card-title' }, [ title ]),
-			E('table', { 'class': 'table' }, rows),
-			E('div', { 'class': 'sw-actions' }, actions)
-		]);
-	},
-
 	
 
 	/* -------------------------------------------------------------- */
@@ -604,7 +496,6 @@ return view.extend({
 		return safe(callStatus(), null).then(function(res) {
 			self.state = res;
 			self.updateSummary();
-			self.updateCards();
 			/* 明细表的「实际走的线路」来自 conntrack，需要随轮询一起刷新 */
 			self.updateProxyRoutes();
 		});

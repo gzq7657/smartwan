@@ -66,8 +66,8 @@ config settings 'settings'
 	#   own  = self + 顺带解析缓存线路探测目标域名（完全自给自足）
 	option dns_mode 'self'
 	# 上游 DNS：按顺序尝试，第一个能返回地址的就用
-	list dns_servers '223.5.5.5'
-	list dns_servers '119.29.29.29'
+	list dns_servers 'https://doh.pub/dns-query'
+	list dns_servers 'https://dns.alidns.com/resolve'
 	# 重新解析的周期（秒）
 	option dns_refresh '300'
 	# 解析结果缓存有效期（秒，展示用；实际刷新以 dns_refresh 为准）

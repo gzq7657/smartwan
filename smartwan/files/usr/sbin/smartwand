@@ -58,54 +58,54 @@ let sw__nft_last_resort = null, sw__nft_apply_sched = null, sw__nft_variants = n
 let sw_nft_counters = null, sw_nft_counters_detail = null, sw_nft_clear = null, sdf_is_num = null, sdf_unquote = null, sdf_set_base = null;
 let sdf_section_name = null, sdf_parse_show = null, sdf_dhcp_show = null, sdf_opt_first = null, sdf_current_sections = null, sdf_section_sig = null;
 let sw_dns_nftset_supported = null, sdf_desired = null, sdf_desired_sig = null, sdf_current_sig = null, sdf_run_uci = null, sdf_delete_sections = null;
-let sdf_write_section = null, sdf_commit = null, sdf_reload_dnsmasq = null, sw_dns_sync = null, sw_dns_clear = null, sds_bad_count = null;
-let sds_bad_mark = null, sds_cooling = null, sds_servers_ordered = null, sds_head = null, sds_v4_int = null, sds_v6_groups = null;
-let sds_in_cidr = null, sds_conf = null, sdf_int_or = null, sdf_self_owns_sets = null, sw_dns_self_conf = null, sw_dns_self_enabled = null;
-let sds_strip_port = null, sds_nslookup = null, sds_dns_guard_current_mark = null, sds_mark_for_target = null, sds_dns_guard_default_mark = null, sds_group_by_egress = null;
-let sds_batch_resolve = null, sds_resolve = null, sds_online_lines = null, sds_switch_guard_mark = null, sds_resolve_failover = null, sds_filter_addrs = null;
-let sds_targets = null, sdf_is_ip_literal = null, sds_write_sets = null, sds_restore_sets = null, sds_prev_domain = null, sds_cache_write = null;
-let sw_dns_self_status = null, sw_dns_self_clear = null, sw_dns_self_refresh = null, sds_refresh_impl = null, shf_is_num = null, shf_int = null;
-let shf_num = null, shf_safe = null, shf_phase_public = null, shf_ext_state = null, shf_mark_str = null, shf_sys_read = null;
-let shf_sys_stats = null, shf_rec_params = null, shf_record_new = null, shf_refresh_route = null, shf_probe_cmd = null, shf_target_family = null;
-let shf_json_obj = null, shf_probe_unreachable = null, shf_probe_one = null, shf_aggregate = null, shf_run_probe = null, shf_interval = null;
-let shf_verdict = null, shf_apply_round = null, shf_notify = null, shf_step = null, shf_timer_arm = null, shf_timer_stop = null;
-let shf_tick = null, shf_tick_run = null, sw_health_start = null, sw_health_probe_now = null, shf_conn_mask = null, shf_conn_tally = null;
-let shf_conn_of = null, shf_conn_refresh = null, sw_health_status = null, sw_health_stop = null, sw__snap_root = null, sw__snap_now = null;
-let sw__snap_time_str = null, sw__snap_safe = null, sw__snap_valid_id = null, sw__snap_slug = null, sw__snap_ts_of = null, sw__snap_seq_of = null;
-let sw__snap_dir = null, sw__snap_exists = null, sw__snap_fsize = null, sw__snap_size = null, sw__snap_version = null, sw__snap_count = null;
-let sw_snap_names = null, sw__snap_pick_id = null, sw__snap_ruleset_text = null, sw__snap_host = null, sw_snap_take = null, sw_snap_list = null;
-let sw_snap_latest = null, sw_snap_resolve = null, sw__snap_write_atomic = null, sw_snap_restore = null, sw_snap_rollback = null, sw_snap_prune = null;
-let sw__txn_pending_path = null, sw__txn_ruleset_path = null, sw__txn_nft_exists = null, sw__txn_render = null, sw__txn_nft_apply_fn = null, sw__txn_is_full = null;
-let sw__txn_prepare_text = null, sw__txn_generate = null, sw__txn_expect = null, sw__txn_rule_in = null, sw__txn_rules = null, sw__txn_verify = null;
-let sw__txn_applied_map = null, sw__txn_route_extras = null, sw__txn_stale = null, sw_txn_apply = null, sw__txn_applied_map_list = null, sw__txn_apply_via_nft_uc = null;
-let sw__txn_fail = null, sw__pxy_has = null, sw__pxy_hex_at = null, sw__pxy_int_at = null, sw__pxy_is_mask_pos = null, sw__pxy_lower3 = null;
-let sw__pxy_tables = null, sw__pxy_table_text = null, sw__pxy_scan_marks = null, sw__pxy_parse_rule = null, sw__pxy_rules = null, sw__pxy_rules_all = null;
-let sw__pxy_hooks = null, sw__pxy_dhcp_ipsets = null, sw__pxy_ls = null, sw__pxy_match_plugin = null, sw__pxy_setbase = null, sw__pxy_stat_mode = null;
-let sw__pxy_is_dir = null, sw__pxy_is_file = null, sw__pxy_uci_get = null, sw__pxy_reserved_marks = null, sw__pxy_fakeip = null, sw__pxy_line_has_port = null;
-let sw__pxy_listen_text = null, sw__pxy_redirect_hits = null, sw__pxy_obox_cfg_dns_hint = null, sw__pxy_obox_dns_mode = null, sw__pxy_obox_presence = null, sw__pxy_obox_mark_in_tables = null;
-let sw__pxy_obox_analyze = null, sw_proxy_audit = null, sw__diag_geo_status = null, sw__diag_snap_list = null, sw__diag_proxy_audit = null, sw__diag_hms = null;
-let sw__diag_now_str = null, sw__diag_append = null, sw__diag_head = null, sw__diag_status = null, sw__diag_nft_own = null, sw__diag_nft_all = null;
-let sw__diag_rules = null, sw__diag_routes = null, sw__diag_conntrack = null, sw__diag_log = null, sw__diag_geo = null, sw__diag_snaps = null;
-let sw__diag_audit = null, sw_diag = null, sw__diag_dns = null, d_now = null, d_hexstr = null, d_num = null;
-let d_bool = null, d_hms = null, d_logc = null, d_log = null, d_try_note = null, d_try0 = null;
-let d_try1 = null, d_try2 = null, d_try3 = null, d_timer_new = null, d_timer_kill = null, d_lock_beat = null;
-let d_lock_beat_age = null, d_lock_wipe = null, d_lock_mkdir = null, d_lock_acquire = null, d_lock_release = null, d_collect_states = null;
-let d_effective_model = null, d_scheduled_names = null, d_online_count = null, d_counters_flush = null, d_policy_target_text = null, d_ct_proto_port = null;
-let d_counters_emit = null, d_openbox_proc = null, d_proxy_routes = null, d_proxy_routes_tick = null, d_counters_tick = null, d_counters = null;
+let sdf_write_section = null, sdf_commit = null, sdf_reload_dnsmasq = null, sw_dns_sync = null, sw_dns_clear = null, sds_head = null;
+let sds_v4_int = null, sds_v6_groups = null, sds_in_cidr = null, sds_conf = null, sdf_int_or = null, sdf_self_owns_sets = null;
+let sw_dns_self_conf = null, sw_dns_self_enabled = null, sds_strip_port = null, sds_doh_query = null, sds_dns_guard_current_mark = null, sds_mark_for_target = null;
+let sds_dns_guard_default_mark = null, sds_group_by_egress = null, sds_batch_resolve = null, sds_resolve = null, sds_online_lines = null, sds_switch_guard_mark = null;
+let sds_filter_addrs = null, sds_exclude_load = null, sds_exclude_add = null, sw_dns_exclude_clear = null, sds_targets = null, sdf_is_ip_literal = null;
+let sds_write_sets = null, sds_restore_sets = null, sds_prev_domain = null, sds_cache_write = null, sw_dns_self_status = null, sw_dns_self_clear = null;
+let sw_dns_self_refresh = null, sds_refresh_impl = null, shf_is_num = null, shf_int = null, shf_num = null, shf_safe = null;
+let shf_phase_public = null, shf_ext_state = null, shf_mark_str = null, shf_sys_read = null, shf_sys_stats = null, shf_rec_params = null;
+let shf_record_new = null, shf_refresh_route = null, shf_probe_cmd = null, shf_target_family = null, shf_json_obj = null, shf_probe_unreachable = null;
+let shf_probe_one = null, shf_aggregate = null, shf_run_probe = null, shf_interval = null, shf_verdict = null, shf_apply_round = null;
+let shf_notify = null, shf_step = null, shf_timer_arm = null, shf_timer_stop = null, shf_tick = null, shf_tick_run = null;
+let sw_health_start = null, sw_health_probe_now = null, shf_conn_mask = null, shf_conn_tally = null, shf_conn_of = null, shf_conn_refresh = null;
+let sw_health_status = null, sw_health_stop = null, sw__snap_root = null, sw__snap_now = null, sw__snap_time_str = null, sw__snap_safe = null;
+let sw__snap_valid_id = null, sw__snap_slug = null, sw__snap_ts_of = null, sw__snap_seq_of = null, sw__snap_dir = null, sw__snap_exists = null;
+let sw__snap_fsize = null, sw__snap_size = null, sw__snap_version = null, sw__snap_count = null, sw_snap_names = null, sw__snap_pick_id = null;
+let sw__snap_ruleset_text = null, sw__snap_host = null, sw_snap_take = null, sw_snap_list = null, sw_snap_latest = null, sw_snap_resolve = null;
+let sw__snap_write_atomic = null, sw_snap_restore = null, sw_snap_rollback = null, sw_snap_prune = null, sw__txn_pending_path = null, sw__txn_ruleset_path = null;
+let sw__txn_nft_exists = null, sw__txn_render = null, sw__txn_nft_apply_fn = null, sw__txn_is_full = null, sw__txn_prepare_text = null, sw__txn_generate = null;
+let sw__txn_expect = null, sw__txn_rule_in = null, sw__txn_rules = null, sw__txn_verify = null, sw__txn_applied_map = null, sw__txn_route_extras = null;
+let sw__txn_stale = null, sw_txn_apply = null, sw__txn_applied_map_list = null, sw__txn_apply_via_nft_uc = null, sw__txn_fail = null, sw__pxy_has = null;
+let sw__pxy_hex_at = null, sw__pxy_int_at = null, sw__pxy_is_mask_pos = null, sw__pxy_lower3 = null, sw__pxy_tables = null, sw__pxy_table_text = null;
+let sw__pxy_scan_marks = null, sw__pxy_parse_rule = null, sw__pxy_rules = null, sw__pxy_rules_all = null, sw__pxy_hooks = null, sw__pxy_dhcp_ipsets = null;
+let sw__pxy_ls = null, sw__pxy_match_plugin = null, sw__pxy_setbase = null, sw__pxy_stat_mode = null, sw__pxy_is_dir = null, sw__pxy_is_file = null;
+let sw__pxy_uci_get = null, sw__pxy_reserved_marks = null, sw__pxy_fakeip = null, sw__pxy_line_has_port = null, sw__pxy_listen_text = null, sw__pxy_redirect_hits = null;
+let sw__pxy_obox_cfg_dns_hint = null, sw__pxy_obox_dns_mode = null, sw__pxy_obox_presence = null, sw__pxy_obox_mark_in_tables = null, sw__pxy_obox_analyze = null, sw_proxy_audit = null;
+let sw__diag_geo_status = null, sw__diag_snap_list = null, sw__diag_proxy_audit = null, sw__diag_hms = null, sw__diag_now_str = null, sw__diag_append = null;
+let sw__diag_head = null, sw__diag_status = null, sw__diag_nft_own = null, sw__diag_nft_all = null, sw__diag_rules = null, sw__diag_routes = null;
+let sw__diag_conntrack = null, sw__diag_log = null, sw__diag_geo = null, sw__diag_snaps = null, sw__diag_audit = null, sw_diag = null;
+let sw__diag_dns = null, d_now = null, d_hexstr = null, d_num = null, d_bool = null, d_hms = null;
+let d_logc = null, d_log = null, d_try_note = null, d_try0 = null, d_try1 = null, d_try2 = null;
+let d_try3 = null, d_timer_new = null, d_timer_kill = null, d_lock_beat = null, d_lock_beat_age = null, d_lock_wipe = null;
+let d_lock_mkdir = null, d_lock_acquire = null, d_lock_release = null, d_collect_states = null, d_effective_model = null, d_scheduled_names = null;
+let d_online_count = null, d_counters_flush = null, d_policy_target_text = null, d_ct_proto_port = null, d_counters_emit = null, d_openbox_proc = null;
+let d_proxy_routes = null, d_proxy_routes_tick = null, d_counters_tick = null, d_counters = null, d_dns_child = null, d_diag_child = null;
 let d_dns_tick = null, d_dns_nftset = null, d_iface_public = null, d_balance_info = null, d_snapshot = null, d_write_status = null;
 let d_txn_norm = null, d_legacy_apply = null, d_txn_apply = null, d_auto_rollback_on = null, d_watch_cancel = null, d_watch_reason_ok = null;
 let d_watch_arm = null, d_watch_fire = null, d_geo_conf = null, d_geo_busy_clear = null, d_geo_spawn = null, d_geo_tick = null;
 let d_geo_timer_start = null, d_geo_timer_kill = null, d_teardown = null, d_apply_inner = null, d_apply = null, swd_on_health_change = null;
 let d_reconf_timer_cb = null, d_schedule_reconfigure = null, d_log_parse = null, d_log_match = null, d_read_log = null, swd_method_status = null;
-let d_dns_public = null, d_dns_detail_slim = null, swd_method_dns_status = null, swd_method_dns_resolve = null, swd_method_restart = null, swd_method_reset_config = null;
-let swd_method_openbox_status = null, swd_method_openbox_sync = null, swd_method_interfaces = null, swd_method_reconfigure = null, swd_method_switch = null, swd_method_flush = null;
-let swd_method_probe = null, swd_method_notify = null, swd_method_log = null, swd_method_geo_status = null, swd_method_geo_update = null, swd_method_geo_reload = null;
-let d_dep_ok = null, d_deps_check = null, d_deps_install_state = null, d_deps_spawn = null, d_geo_ready = null, swd_method_deps_status = null;
-let swd_method_deps_install = null, d_update_script = null, d_update_script_ok = null, d_update_state = null, d_update_spawn = null, d_version = null;
-let d_ui_version = null, swd_method_version = null, swd_method_update_check = null, swd_method_update_status = null, swd_method_update_do = null, swd_method_audit = null;
-let swd_method_snapshots = null, swd_method_snapshot = null, swd_method_rollback = null, swd_method_diag = null, d_method_wrap = null, d_methods = null;
-let d_openbox_initial = null, d_openbox_tick = null, d_openbox_dns_observe = null, d_openbox_dns_replan = null, d_dns_tick_and_replan = null, d_heartbeat = null;
-let d_heartbeat_start = null, d_main = null;
+let d_dns_public = null, d_dns_detail_slim = null, swd_method_dns_status = null, swd_method_dns_exclude_clear = null, swd_method_dns_resolve = null, swd_method_restart = null;
+let swd_method_reset_config = null, swd_method_openbox_status = null, swd_method_openbox_sync = null, swd_method_interfaces = null, swd_method_reconfigure = null, swd_method_switch = null;
+let swd_method_flush = null, swd_method_probe = null, swd_method_notify = null, swd_method_log = null, swd_method_geo_status = null, swd_method_geo_update = null;
+let swd_method_geo_reload = null, d_dep_ok = null, d_deps_check = null, d_deps_install_state = null, d_deps_spawn = null, d_geo_ready = null;
+let swd_method_deps_status = null, swd_method_deps_install = null, d_update_script = null, d_update_script_ok = null, d_update_state = null, d_update_spawn = null;
+let d_version = null, d_ui_version = null, swd_method_version = null, swd_method_update_check = null, swd_method_update_status = null, swd_method_update_do = null;
+let d_audit_child = null, d_audit_cached = null, swd_method_audit = null, swd_method_snapshots = null, swd_method_snapshot = null, swd_method_rollback = null;
+let swd_method_diag = null, d_method_wrap = null, d_methods = null, d_openbox_initial = null, d_openbox_tick = null, d_openbox_dns_observe = null;
+let d_openbox_dns_replan = null, d_dns_tick_and_replan = null, d_heartbeat = null, d_heartbeat_start = null, d_main = null;
 
 // ===== common.uc =========================================================
 /*
@@ -485,7 +485,25 @@ sw__log_emit = function(level, msg) {
 		}
 	}
 
-	/* 兜底：stderr（procd 会把守护进程 stderr 收进 syslog） */
+	/* 兜底：logger 直接写 syslog（子进程没连 ubus 时也能进 logread），同时 printf 到 stderr */
+	try {
+		let tag = "smartwan";
+		let esc = msg;
+		let tmp = "";
+
+		for (let i = 0; i < length(esc); i++) {
+			let ch = substr(esc, i, 1);
+
+			if (ch == "'")
+				tmp = tmp + "'\\''";
+			else
+				tmp = tmp + ch;
+		}
+
+		esc = tmp;
+		sw_run("logger -t " + tag + " -p daemon." + lv + " '" + esc + "'", 5);
+	} catch (e) { }
+
 	try { printf("[smartwan] %s: %s\n", lv, msg); } catch (e) { }
 };
 
@@ -2279,30 +2297,30 @@ sw__model_settings = function(m, cursor) {
 
 	dns["mode"] = dm;
 
-	let servers = sw__uci_list(s, "dns_servers", [ "223.5.5.5", "119.29.29.29" ]);
+	let servers = sw__uci_list(s, "dns_servers", [
+		"https://doh.pub/dns-query",
+		"https://dns.alidns.com/resolve"
+	]);
 	let srv = [];
 
 	for (let i = 0; i < length(servers); i++) {
-		let one = servers[i];
-		let ip = null;
+		let one = sw__trim(servers[i]);
 
-		try { ip = sw__norm_v4(one); } catch (e) { ip = null; }
+		if (length(one) == 0)
+			continue;
 
-		if (ip == null) {
-			try { ip = sw__norm_v6(one); } catch (e) { ip = null; }
-		}
-
-		if (ip == null) {
-			sw_logx("dns", "warn", sprintf("settings.dns_servers 里的 '%s' 不是合法 IP，已忽略", one));
+		/* DoH 端点：必须是 https:// 开头的 URL 前缀（不含 ?name/type 参数） */
+		if (substr(one, 0, 8) != "https://") {
+			sw_logx("dns", "warn", sprintf("settings.dns_servers 里的 '%s' 不是 https:// 开头的 DoH 端点，已忽略", one));
 			continue;
 		}
 
-		sw__push(srv, ip);
+		sw__push(srv, one);
 	}
 
 	if (length(srv) == 0) {
-		sw__push(srv, "223.5.5.5");
-		sw__push(srv, "119.29.29.29");
+		sw__push(srv, "https://doh.pub/dns-query");
+		sw__push(srv, "https://dns.alidns.com/resolve");
 	}
 
 	dns["servers"] = srv;
@@ -12082,11 +12100,7 @@ let SDS = {
 };
 
 const SDS_CACHE_PATH = "/var/run/smartwan/dns.json";
-const SDS_DEFAULT_SERVERS = [ "223.5.5.5", "119.29.29.29" ];
-
-/* 注意：ucode 没有前向引用，常量必须声明在用到它的函数**之前**，否则函数里是 null
- * （真机踩过：SDS_NSLOOKUP 漏声明 -> 命令变成 "timeout 10 null" -> code=127）。 */
-const SDS_NSLOOKUP = "nslookup";
+const SDS_DEFAULT_SERVERS = [ "https://doh.pub/dns-query", "https://dns.alidns.com/resolve" ];
 
 /* 单次查询超时（秒）与整轮预算（秒）。
  * 真机踩过：上游不可达时 nslookup 会一直等到超时，6 个域名 x 2 种记录 x 10 秒 ≈ 2 分钟，
@@ -12111,12 +12125,11 @@ const SDS_BATCH_IN = "/tmp/sw_dns_batch.in";
 /*
  * 批量并发解析之外的「逐个重试」额度（域名数）。
  *
- * 为什么必须有额度：逐个重试是「多上游 × A/AAAA × 换线路」，单个域名最坏能拖十几秒。
- * 批量失败几十个域名时若全部逐个重试，单轮会阻塞主循环几十秒 ——
- * 真机实测这期间 ubus（含 LuCI 页面）全部超时，守护进程看起来像挂了。
- * 批次已经用主上游查过一遍，这里只给少数「值得再试」的名额。
+ * 用户要求**不限额**：批量没拿到的域名全部逐个重试，但每个域名对每个上游只查 1 次
+ * （DoH，不换线路、不重复），都查不到就拉入排除名单。
+ * 时间上由 SDS_ROUND_BUDGET（600 秒安全值）兜底，防止异常时永久卡住主循环。
  */
-const SDS_RETRY_BUDGET = 5;
+const SDS_RETRY_BUDGET = 100000;
 
 /* 单次查询超时（秒）：上游不可达时 nslookup 会一直等到超时，必须硬限 */
 const SDS_QUERY_TIMEOUT = 2;
@@ -12128,71 +12141,6 @@ const SDS_QUERY_TIMEOUT = 2;
  * 这里保留一个极大的安全值，仅用于防止异常情况（上游全黑洞时）永久卡住。
  */
 const SDS_ROUND_BUDGET = 600;
-
-/* 上游连续失败 SDS_BAD_LIMIT 次后进入退避：SDS_BAD_COOLDOWN 秒内不再尝试。
- * 否则上游全死时每轮都要把「域名 × 记录 × 超时」等一遍，守护进程会长时间不响应 ubus。 */
-const SDS_BAD_LIMIT = 2;
-const SDS_BAD_COOLDOWN = 120;
-
-sds_bad_count = function(srv) {
-	let c = (type(SDS["bad"]) == "object") ? SDS["bad"][srv] : null;
-
-	return (type(c) == "int") ? c : 0;
-};
-
-sds_bad_mark = function(srv, ok) {
-	if (type(SDS["bad"]) != "object")
-		SDS["bad"] = { };
-
-	if (type(SDS["bad_at"]) != "object")
-		SDS["bad_at"] = { };
-
-	if (ok == true) {
-		SDS["bad"][srv] = 0;
-
-		return;
-	}
-
-	SDS["bad"][srv] = sds_bad_count(srv) + 1;
-	SDS["bad_at"][srv] = time();
-};
-
-/* 这个上游是否处于退避期（连续失败且还没到冷却时间） */
-sds_cooling = function(srv) {
-	if (sds_bad_count(srv) < SDS_BAD_LIMIT)
-		return false;
-
-	let at = (type(SDS["bad_at"]) == "object") ? SDS["bad_at"][srv] : null;
-
-	if (type(at) != "int")
-		return false;
-
-	return ((time() - at) < SDS_BAD_COOLDOWN);
-};
-
-/* 按「连续失败次数」升序排上游：健康的先试，死掉的最后试（仍保留兜底机会） */
-sds_servers_ordered = function(conf) {
-	let src = (type(conf["servers"]) == "array") ? conf["servers"] : [];
-	let out = [];
-
-	for (let i = 0; i < length(src); i++)
-		out[i] = src[i];
-
-	/* 插入排序：上游通常只有 1~4 个 */
-	for (let i = 1; i < length(out); i++) {
-		let cur = out[i];
-		let j = i - 1;
-
-		while (j >= 0 && sds_bad_count(out[j]) > sds_bad_count(cur)) {
-			out[j + 1] = out[j];
-			j = j - 1;
-		}
-
-		out[j + 1] = cur;
-	}
-
-	return out;
-};
 
 /* 取数组前 n 个元素（common.uc 没有 slice 辅助） */
 sds_head = function(arr, n) {
@@ -12407,36 +12355,54 @@ sds_strip_port = function(v) {
  *   Address: 59.82.43.234
  * 带端口的那一行是服务器自身地址，必须跳过。
  */
-sds_nslookup = function(domain, server, want6) {
+/* DoH 查询（DNS over HTTPS）：走 HTTPS 443，绕开代理/劫持对 UDP 53 的干扰 */
+sds_doh_query = function(domain, server, want6) {
 	let out = [];
-	let cmd = SDS_NSLOOKUP + (want6 ? " -query=aaaa " : " ") + domain + " " + server;
+	let qtype = want6 ? "AAAA" : "A";
+	let url = server + "?name=" + domain + "&type=" + qtype;
 	let r = null;
 
-	try { r = sw_run(cmd, SDS_QUERY_TIMEOUT); } catch (e) { r = null; }
+	try {
+		r = sw_run("curl -s --max-time " + SDS_QUERY_TIMEOUT
+		           + " -H 'accept: application/dns-json' '" + url + "'",
+		           SDS_QUERY_TIMEOUT + 3);
+	}
+	catch (e) { r = null; }
 
 	if (type(r) != "object" || type(r.out) != "string")
 		return out;
 
-	let lines = split(r.out, "\n");
+	let doc = null;
+
+	try { doc = json(r.out); } catch (e) { doc = null; }
+
+	if (type(doc) != "object" || int(doc["Status"]) != 0)
+		return out;
+
+	let ans = doc["Answer"];
+
+	if (type(ans) != "array")
+		return out;
+
 	let seen = {};
 
-	for (let i = 0; i < length(lines); i++) {
-		let l = trim(lines[i]);
+	for (let i = 0; i < length(ans); i++) {
+		let a = ans[i];
 
-		if (substr(l, 0, 8) != "Address:")
+		if (type(a) != "object" || int(a["type"]) != (want6 ? 28 : 1))
 			continue;
 
-		let raw = trim(substr(l, 8));
+		let data = a["data"];
 
-		/* 带端口 = 服务器自身地址（"223.5.5.5:53"），不是应答 */
-		if (sds_strip_port(raw) != raw)
+		if (type(data) != "string")
 			continue;
 
 		let ip = null;
 
 		try {
-			ip = want6 ? sw__norm_v6(raw) : sw__norm_v4(raw);
-		} catch (e) { ip = null; }
+			ip = want6 ? sw__norm_v6(data) : sw__norm_v4(data);
+		}
+		catch (e) { ip = null; }
 
 		if (ip == null || seen[ip] == true)
 			continue;
@@ -12633,24 +12599,13 @@ sds_group_by_egress = function(m) {
  * 逐域名串行解析在单轮 8 秒预算里只能覆盖 8~10 个。批量并发后一轮就能覆盖全部，
  * 只有「批量也没拿到」的少数域名才落到下面的逐个重试（多上游 + 换线路）。
  */
-sds_batch_resolve = function(domains, conf, m) {
+sds_batch_resolve = function(domains, srv, conf, m) {
 	let out = {};
 
 	if (type(domains) != "array" || length(domains) == 0)
 		return out;
 
-	/* 只用第一个不在退避中的上游：批量阶段不做多上游重试，失败留给逐个重试 */
-	let servers = sds_servers_ordered(conf);
-	let srv = null;
-
-	for (let i = 0; i < length(servers); i++) {
-		if (sds_cooling(servers[i]) != true) {
-			srv = servers[i];
-			break;
-		}
-	}
-
-	if (srv == null)
+	if (type(srv) != "string" || length(srv) == 0)
 		return out;
 
 	/* 去重后的待解析域名 */
@@ -12854,33 +12809,19 @@ sds_resolve = function(domain, conf) {
 		         at: c["at"], ok: c["ok"], error: c["error"], stale: c["stale"] };
 	}
 
-	let servers = sds_servers_ordered(conf);
-	let live = [];
+	/* 每个上游只查一次（A + AAAA 各一次，DoH）；不做退避、不换线路重试。
+	 * 都查不到就返回失败，由上层拉入排除名单。 */
+	let servers = conf["servers"];
 
 	for (let i = 0; i < length(servers); i++) {
-		if (sds_cooling(servers[i]) != true)
-			sw__push(live, servers[i]);
-	}
-
-	if (length(live) == 0) {
-		res["error"] = sprintf("全部上游都在退避中（连续失败 %d 次以上，%d 秒后重试）",
-		                       SDS_BAD_LIMIT, SDS_BAD_COOLDOWN);
-
-		return res;
-	}
-
-	for (let i = 0; i < length(live); i++) {
-		let srv = live[i];
-		let a = sds_nslookup(domain, srv, false);
-		let b = sds_nslookup(domain, srv, true);
+		let srv = servers[i];
+		let a = sds_doh_query(domain, srv, false);
+		let b = sds_doh_query(domain, srv, true);
 
 		if (length(a) == 0 && length(b) == 0) {
-			sds_bad_mark(srv, false);
 			res["error"] = "上游 " + srv + " 没有返回地址";
 			continue;
 		}
-
-		sds_bad_mark(srv, true);
 
 		res["v4"] = a;
 		res["v6"] = b;
@@ -13039,122 +12980,6 @@ sds_switch_guard_mark = function(mark) {
 };
 
 /*
- * 带故障转移的解析：先按当前线路试所有上游，全失败则换线路再试。
- * t0 是整轮开始时间，用于预算控制。
- */
-sds_resolve_failover = function(domain, conf, m, t0) {
-	let res = sds_resolve(domain, conf);
-
-	if (res["ok"] == true)
-		return res;
-
-	/* 预算已用完就不再换线路了 */
-	if ((time() - t0) >= SDS_ROUND_BUDGET)
-		return res;
-
-	let lines = sds_online_lines(m);
-
-	if (length(lines) <= 1)
-		return res;
-
-	/* 构造尝试顺序：上次成功的线路优先，其余按调度顺序 */
-	let order = [];
-	let cur_line = (type(conf["line"]) == "string") ? conf["line"] : "auto";
-
-	/* 找到当前 guard 用的线路 */
-	let cur_name = null;
-
-	if (cur_line != "auto" && cur_line != "none") {
-		cur_name = cur_line;
-	}
-	else if (SDS.line_ok != null) {
-		cur_name = SDS.line_ok;
-	}
-	else if (length(lines) > 0) {
-		cur_name = lines[0]["name"];
-	}
-
-	/* 上次成功的线路排第一 */
-	if (SDS.line_ok != null) {
-		for (let i = 0; i < length(lines); i++) {
-			if (lines[i]["name"] == SDS.line_ok && lines[i]["name"] != cur_name) {
-				sw__push(order, lines[i]);
-				break;
-			}
-		}
-	}
-
-	/* 其余线路（跳过当前线路） */
-	for (let i = 0; i < length(lines); i++) {
-		if (lines[i]["name"] != cur_name) {
-			let dup = false;
-
-			for (let j = 0; j < length(order); j++)
-				if (order[j]["name"] == lines[i]["name"])
-					dup = true;
-
-			if (!dup)
-				sw__push(order, lines[i]);
-		}
-	}
-
-	for (let i = 0; i < length(order); i++) {
-		if ((time() - t0) >= SDS_ROUND_BUDGET)
-			break;
-
-		let ln = order[i];
-
-		sw_logx("dns", "info", sprintf("自建解析故障转移：%s 在当前线路全部失败，尝试线路 %s（mark %s）",
-		                       domain, ln["name"], sw_hexstr(ln["mark"])));
-
-		if (sds_switch_guard_mark(ln["mark"]) != true) {
-			sw_logx("dns", "warn", sprintf("自建解析故障转移：切换 guard 到线路 %s 失败", ln["name"]));
-			continue;
-		}
-
-		/* 换线路后重置上游退避（不同线路可能通不同的上游） */
-		let saved_bad = SDS.bad;
-		let saved_bad_at = SDS.bad_at;
-
-		SDS.bad = {};
-		SDS.bad_at = {};
-
-		let r2 = sds_resolve(domain, conf);
-
-		/* 恢复退避状态（只保留新线路的结果） */
-		if (r2["ok"] == true) {
-			SDS.line_ok = ln["name"];
-			SDS.line_bad[ln["name"]] = 0;
-
-			sw_logx("dns", "notice", sprintf("自建解析故障转移成功：%s → 线路 %s，上游 %s",
-			                       domain, ln["name"], (r2["server"] != null) ? r2["server"] : "?"));
-
-			return r2;
-		}
-
-		/* 这条线路也失败了，恢复原来的退避状态 */
-		SDS.bad = saved_bad;
-		SDS.bad_at = saved_bad_at;
-
-		let bc = (type(SDS.line_bad[ln["name"]]) == "int") ? SDS.line_bad[ln["name"]] : 0;
-
-		SDS.line_bad[ln["name"]] = bc + 1;
-	}
-
-	/* 所有线路都失败了，恢复原来的 guard mark */
-	if (cur_name != null) {
-		for (let i = 0; i < length(lines); i++) {
-			if (lines[i]["name"] == cur_name) {
-				sds_switch_guard_mark(lines[i]["mark"]);
-				break;
-			}
-		}
-	}
-
-	return res;
-};
-
-/*
  * 过滤掉不能作为分流目标的地址：
  *   - FakeIP 段（代理伪造的地址）
  *   - 私网 / 回环 / 链路本地 / 保留段
@@ -13194,6 +13019,44 @@ sds_filter_addrs = function(addrs, want6, m) {
 };
 
 /* 需要解析的域名：策略 dst_domain；mode=own 时加上线路探测目标里的域名 */
+/* 排除名单：查不到的域名持久化，之后每轮查询前先剔除，避免反复白查（如机场已下线的 uuid 节点域名） */
+const SDS_EXCLUDE_PATH = "/etc/smartwan/dns_exclude.list";
+
+sds_exclude_load = function() {
+	let r = null;
+
+	try { r = sw_run("cat " + SDS_EXCLUDE_PATH + " 2>/dev/null", 5); } catch (e) { r = null; }
+
+	let out = {};
+
+	if (type(r) != "object" || type(r.out) != "string")
+		return out;
+
+	let lines = split(r.out, "\n");
+
+	for (let i = 0; i < length(lines); i++) {
+		let l = trim(lines[i]);
+
+		if (length(l) > 0)
+			out[l] = true;
+	}
+
+	return out;
+};
+
+sds_exclude_add = function(domain) {
+	if (type(domain) != "string" || length(domain) == 0)
+		return;
+
+	try { sw_run("echo '" + domain + "' >> " + SDS_EXCLUDE_PATH, 5); } catch (e) { }
+};
+
+sw_dns_exclude_clear = function() {
+	try { sw_run("rm -f " + SDS_EXCLUDE_PATH, 5); } catch (e) { return false; }
+
+	return true;
+};
+
 sds_targets = function(m, conf) {
 	let out = [];
 	let seen = {};
@@ -13597,6 +13460,19 @@ sds_refresh_impl = function(m, opts) {
 
 	let targets = sds_targets(m, conf);
 
+	/* 先按排除名单剔除：查不到的域名不再浪费本轮查询 */
+	let exclude = sds_exclude_load();
+	let filtered = [];
+
+	for (let ti = 0; ti < length(targets); ti++) {
+		if (exclude[targets[ti]["domain"]] == true)
+			continue;
+
+		sw__push(filtered, targets[ti]);
+	}
+
+	targets = filtered;
+
 	if (length(targets) == 0) {
 		res["skipped"] = true;
 		res["reason"] = "没有需要解析的域名";
@@ -13642,16 +13518,40 @@ sds_refresh_impl = function(m, opts) {
 	 * 只有「批量也没拿到」的少数域名才落到下面的逐个重试（多上游 + 换线路）。
 	 */
 	let batch = {};
+	let batch_names = [];
 
-	try {
-		let names = [];
+	for (let bi = 0; bi < length(targets); bi++)
+		sw__push(batch_names, targets[bi]["domain"]);
 
-		for (let bi = 0; bi < length(targets); bi++)
-			sw__push(names, targets[bi]["domain"]);
+	/* 多服务器并发轮询：每个 DoH 端点批量并发查一轮，上一轮没拿到的域名才进下一轮。
+	 * 这样「逐个重试」不再是串行 curl，而是每轮并发（dnsbatch 内部 16 并发）。 */
+	{
+		let servers = conf["servers"];
+		let pending = batch_names;
 
-		batch = sds_batch_resolve(names, conf, m);
+		for (let si = 0; si < length(servers); si++) {
+			if (length(pending) == 0)
+				break;
+
+			let r = {};
+
+			try { r = sds_batch_resolve(pending, servers[si], conf, m); } catch (e) { r = {}; }
+
+			for (let k in r) {
+				if (batch[k] == null)
+					batch[k] = r[k];
+			}
+
+			let still = [];
+
+			for (let bi = 0; bi < length(pending); bi++) {
+				if (batch[pending[bi]] == null)
+					sw__push(still, pending[bi]);
+			}
+
+			pending = still;
+		}
 	}
-	catch (e) { batch = {}; }
 
 	let batch_n = 0;
 
@@ -13682,7 +13582,7 @@ sds_refresh_impl = function(m, opts) {
 		}
 		else if (retry_n < SDS_RETRY_BUDGET) {
 			retry_n = retry_n + 1;
-			r = sds_resolve_failover(t["domain"], conf, m, t0);
+			r = sds_resolve(t["domain"], conf);
 
 			if ((time() - t0) >= SDS_ROUND_BUDGET) {
 				over_budget = true;
@@ -13720,13 +13620,16 @@ sds_refresh_impl = function(m, opts) {
 		}
 
 		if (r["ok"] != true) {
+			/* 本轮失败（无论是否有旧结果可沿用）都拉入排除名单，避免每轮反复重试同一个失效域名 */
+			sds_exclude_add(t["domain"]);
+
 			if (r["stale"] == true) {
-				sw_logx("dns", "warn", sprintf("自建解析失败，沿用上次结果：%s（上游 %s）%s",
+				sw_logx("dns", "warn", sprintf("自建解析失败，沿用上次结果并加入排除名单：%s（上游 %s）%s",
 				                      t["domain"], join(",", conf["servers"]),
 				                      (r["error"] != null) ? "：" + r["error"] : ""));
 			}
 			else {
-				sw_logx("dns", "warn", sprintf("自建解析失败：%s（上游 %s）%s",
+				sw_logx("dns", "warn", sprintf("自建解析失败并加入排除名单：%s（上游 %s）%s",
 				                      t["domain"], join(",", conf["servers"]),
 				                      (r["error"] != null) ? "：" + r["error"] : ""));
 			}
@@ -17948,6 +17851,22 @@ sw__pxy_obox_analyze = function(settings, our_mask, our_mask_str, ours_values, t
  *   dnsmasq ipset 段名冲突，并给出中文建议。
  */
 sw_proxy_audit = function(model) {
+	/* 文件缓存：30 秒内复用（daemon 的 audit 方法与 diag 子进程共享，避免重复审计） */
+	try {
+		let ct = sw__fs_read("/var/run/smartwan/audit.json");
+
+		if (type(ct) == "string" && length(ct) > 0) {
+			let cj = null;
+
+			try { cj = json(ct); } catch (e) { cj = null; }
+
+			if (type(cj) == "object" && cj["at"] != null && (time() - int(cj["at"])) < 30
+			    && type(cj["res"]) == "object")
+				return cj["res"];
+		}
+	}
+	catch (e) { }
+
 	let res = {
 		ok: true,
 		detected: [],
@@ -18405,6 +18324,14 @@ sw_proxy_audit = function(model) {
 		                       length(res["detected"]),
 		                       (res["summary"]["openbox"] == true)
 		                       ? "；Open-Box 在场，DNS 模式=" + res["summary"]["openbox_dns_mode"] : ""));
+
+		/* 写文件缓存（30 秒内复用） */
+	try {
+		let cj = { at: time(), res: res };
+
+		sw__fs_write("/var/run/smartwan/audit.json", sprintf("%J", cj));
+	}
+	catch (e) { }
 
 	return res;
 };
@@ -19129,13 +19056,14 @@ sw__diag_audit = function(out, audit) {
  *   把上面各段拼成一份纯文本。任何一段出错都不影响其它段（逐段 try/catch），
  *   保证"诊断工具本身不会因为某条命令缺失而整体失败"。
  */
-sw_diag = function() {
+sw_diag = function(m) {
 	let out = [];
 
-	/* 身份信息：mark/mask（来自 uci 模型，失败用 design.md 默认值） */
-	let m = null;
-
-	try { m = sw_model_load(); } catch (e) { m = null; }
+	/* 身份信息：mark/mask（来自 uci 模型，失败用 design.md 默认值）。
+	 * 优先用调用方传入的 model（daemon 缓存的 D.model），避免每次重新识别运营商（ipip curl 很慢）。 */
+	if (type(m) != "object") {
+		try { m = sw_model_load(); } catch (e) { m = null; }
+	}
 
 	let settings = (type(m) == "object" && type(m["settings"]) == "object") ? m["settings"] : {};
 	let base = sw_hex(settings["mark"]);
@@ -19994,12 +19922,9 @@ d_openbox_proc = function() {
 		out["at"] = (type(st["at"]) == "int") ? st["at"] : null;
 	}
 
-	/* 服务本身是否在跑（procd 管理的实例） */
-	let r = null;
-
-	try { r = sw_run("/bin/sh -c 'pidof openbox-detach-iface >/dev/null 2>&1 && echo yes'", 5); } catch (e) { r = null; }
-
-	out["service"] = (type(r) == "object" && type(r["out"]) == "string" && index(r["out"], "yes") >= 0);
+	/* 服务是否在跑：用状态文件 phase 判断（去掉 pidof fork/exec，减少 status 耗时） */
+	out["service"] = (type(st) == "object" && type(st["phase"]) == "string"
+	                  && length(st["phase"]) > 0 && st["phase"] != "disabled");
 
 	if (type(D.model) == "object" && type(D.model.settings) == "object")
 		out["enabled"] = (D.model.settings["openbox_detach_iface"] != false);
@@ -20148,6 +20073,10 @@ d_proxy_routes = function() {
 			}
 
 			if (dst == null)
+				continue;
+
+			/* DNS 请求不是「代理出站」，隐藏 53/853/5353 端口，避免明细被 DNS 刷屏 */
+			if (dport == "53" || dport == "853" || dport == "5353")
 				continue;
 
 			/*
@@ -20488,26 +20417,101 @@ d_counters = function() {
 	return out;
 };
 
+/* 后台解析子进程：加载 model → 解析 → 写集合 → 退出。用标记文件防并发。 */
+d_dns_child = function() {
+	let busy = '/var/run/smartwan/dns_refresh.busy';
+
+	try { sw_run('touch ' + busy, 5); } catch (e) { }
+
+	try {
+		let m = sw_model_load();
+
+		if (type(m) == 'object')
+			sw_dns_self_refresh(m, { force: true });
+	}
+	catch (e) { }
+
+	try { sw_run('rm -f ' + busy, 5); } catch (e) { }
+};
+
+/* 后台诊断子进程：生成诊断文本写结果文件（主循环不阻塞） */
+d_diag_child = function() {
+	let busy = '/var/run/smartwan/diag.busy';
+
+	try { sw_run('touch ' + busy, 5); } catch (e) { }
+
+	try {
+		let m = null;
+
+		try { m = sw_model_load(); } catch (e) { m = null; }
+
+		let text = null;
+
+		try { text = sw_diag(m); } catch (e) { text = null; }
+
+		if (type(text) == 'string' && length(text) > 0) {
+			try { sw__fs_write('/var/run/smartwan/diag.txt', text); } catch (e) { }
+			try { sw__fs_write('/var/run/smartwan/diag.meta', sprintf('%d', time())); } catch (e) { }
+		}
+	}
+	catch (e) { }
+
+	try { sw_run('rm -f ' + busy, 5); } catch (e) { }
+};
+
 /* 自建域名解析：解析策略域名 → 写真实 IP 进集合（不依赖代理插件/dnsmasq 视图）
  * force=true 忽略刷新周期（配置变更/手动触发）；返回 null 表示本版本没有这个能力。 */
 d_dns_tick = function(m, force) {
 	if (type(sw_dns_self_refresh) != 'function')
 		return null;
 
-	let src = (type(m) == 'object') ? m : D.model;
-	let out = null;
+	/* 周期判断：未到刷新周期且非 force 时，不 fork 子进程（避免每 30 秒白 fork 一次）。
+	 * 注意必须直接读文件：后台子进程写 dns.json，主进程的 SDS.last 内存缓存不会更新。 */
+	if (force != true) {
+		let at = 0;
 
-	try {
-		out = sw_dns_self_refresh(src, { force: force == true });
-	} catch (e) {
-		d_logc("dns", 'err', '自建解析异常：' + '' + e);
+		try {
+			let doc = sw_read_json("/var/run/smartwan/dns.json");
 
-		return null;
+			if (type(doc) == "object" && doc.at != null)
+				at = int(doc.at);
+		} catch (e) { }
+
+		let refresh = 300;
+
+		if (type(D.model) == 'object' && type(D.model.settings) == 'object'
+		    && type(D.model.settings.dns) == 'object'
+		    && type(D.model.settings.dns.refresh) == 'int')
+			refresh = D.model.settings.dns.refresh;
+
+		if (at > 0 && (time() - at) < refresh)
+			return { ok: true, skipped: true, reason: "未到刷新周期" };
 	}
 
-	D.last_dns_at = sw_mono();
+	/* 后台解析：popen 启动子进程，主循环不阻塞（子进程自己写集合/缓存）。
+	 * 标记文件防并发：子进程在跑时跳过本次触发。 */
+	let busy = '/var/run/smartwan/dns_refresh.busy';
+	let running = false;
 
-	return out;
+	try { running = sw__exec_quiet('test -f ' + busy, 3); } catch (e) { running = false; }
+
+	if (running)
+		return { ok: true, skipped: true, busy: true, reason: "后台解析已在进行" };
+
+	let p = null;
+
+	try { p = D_FS.popen('/usr/bin/ucode /usr/sbin/smartwand --dns-refresh >/dev/null 2>&1 &', 'r'); } catch (e) { p = null; }
+
+	if (p == null)
+		return null;
+
+	try { p.read('all'); } catch (e) { }
+	try { p.close(); } catch (e) { }
+
+	D.last_dns_at = sw_mono();
+	d_logc("dns", 'info', '已启动后台自建解析子进程（主循环不阻塞）');
+
+	return { ok: true, spawned: true };
 };
 
 d_dns_nftset = function() {
@@ -21191,8 +21195,12 @@ d_apply_inner = function(reason, opts) {
 	 *     必须在 nft 表建好之后（集合要先存在）。代理在场时这一步是域名策略能命中的关键：
 	 *     dnsmasq 那条路拿到的是 FakeIP，写进集合也匹配不到真实流量。
 	 *     解析失败只记日志，绝不影响本次下发结果。
+	 *
+	 *     注意：补 to-rule 的内部 reconfigure（reason=openbox-dns-resolved）不 force，
+	 *     否则会形成「解析出结果 → 补 reconfigure → force 再解析 → 结果又变 → 再补」的死循环。
 	 */
-	let dself = d_dns_tick(m, true);
+	let dns_force = (reason != "openbox-dns-resolved");
+	let dself = d_dns_tick(m, dns_force);
 
 	if (type(dself) == 'object' && dself.ok != true && type(dself.errors) == 'array') {
 		for (let i = 0; i < length(dself.errors) && i < 4; i++)
@@ -21521,13 +21529,20 @@ d_read_log = function(n, want) {
 
 swd_method_status = function(req, msg) {
 	msg = (type(msg) == 'object') ? msg : {};
+	let want0 = (type(msg.interface) == 'string' && length(msg.interface) > 0) ? msg.interface : null;
+
+	/* 缓存 3 秒：前端 3 秒轮询，几乎每次轮询都命中缓存，避免 status 全量重算（conntrack/health/openbox） */
+	if (want0 == null && D.status_cache != null && (sw_mono() - D.status_at) < 3)
+		return D.status_cache;
+
 	let m = D.model;
 
 	let snap = null;
 	try { snap = sw_health_status(); } catch (e) { snap = null; }
+
 	let hs = (type(snap) == 'object' && type(snap.ifaces) == 'object') ? snap.ifaces : {};
 
-	let want = (type(msg.interface) == 'string' && length(msg.interface) > 0) ? msg.interface : null;
+	let want = want0;
 
 	let scheduled = d_scheduled_names(m, snap);
 	let smap = {};
@@ -21611,6 +21626,12 @@ swd_method_status = function(req, msg) {
 	};
 
 	if (want != null && ifaces[want] == null) out.error = '未知线路: ' + want;
+
+	if (want == null) {
+		D.status_cache = out;
+		D.status_at = sw_mono();
+	}
+
 	return out;
 };
 
@@ -21668,14 +21689,13 @@ d_dns_public = function() {
 };
 
 /*
- * dns_status：detail 只返回摘要 + 前 N 条域名。
+ * dns_status：detail 返回摘要 + 域名明细。
  *
- * 原来直接把整个解析缓存（80+ 域名 × v4/v6 + 24 个集合的 bases）塞进 ubus，
- * 输出 57 KB，真机上这个调用要 17 秒 —— LuCI 页面直接卡死甚至超时。
- * 排查用的明细不需要全量：前 40 条 + 总数足够定位问题（真正要全量时看
- * /var/run/smartwan/dns.json 或 smartwan diag）。
+ * 早前全量（含 24 个集合的 bases）会 57 KB / 17 秒卡死；现在 detail 已精简为
+ * 每个域名只有 v4/v6/ok/stale/error/policy（不含 bases），130 个域名约十几 KB，
+ * 全量返回不再卡，所以这里不再截断（保留一个极大上限作保险）。
  */
-const D_DNS_DETAIL_MAX = 40;
+const D_DNS_DETAIL_MAX = 10000;
 
 d_dns_detail_slim = function(st) {
 	if (type(st) != 'object')
@@ -21744,6 +21764,15 @@ swd_method_dns_status = function(req, msg) {
 	out.detail = d_dns_detail_slim(st);
 
 	return out;
+};
+
+/* dns_exclude_clear：一键清空排除名单（下次解析会重新尝试这些域名） */
+swd_method_dns_exclude_clear = function(req, msg) {
+	let ok = false;
+
+	try { ok = (sw_dns_exclude_clear() == true); } catch (e) { ok = false; }
+
+	return { ok: ok };
 };
 
 /* dns_resolve：手动「立即解析」（强制忽略刷新周期） */
@@ -22339,15 +22368,30 @@ d_deps_spawn = function() {
 /* ---- GEO 数据就绪判断：没有数据就不允许启用插件 ---- */
 
 d_geo_ready = function() {
-	if (!D_MODS.geo)
-		return { ready: false, has_manifest: false, missing: [],
-		         errors: [ 'GEO 模块未载入（geo.uc）' ] };
+	let now2 = sw_mono();
 
+	if (D.geo_ready_cache != null && (now2 - D.geo_ready_at) < 30)
+		return D.geo_ready_cache;
+
+	let __georesult = null;
 	let g = null;
-	try { g = sw_geo_status(); } catch (e) { g = null; }
 
-	if (type(g) != 'object')
-		return { ready: false, has_manifest: false, missing: [], errors: [ 'GEO 状态不可用' ] };
+	if (!D_MODS.geo) {
+		__georesult = { ready: false, has_manifest: false, missing: [],
+		                errors: [ 'GEO 模块未载入（geo.uc）' ] };
+	}
+	else {
+		try { g = sw_geo_status(); } catch (e) { g = null; }
+
+		if (type(g) != 'object')
+			__georesult = { ready: false, has_manifest: false, missing: [], errors: [ 'GEO 状态不可用' ] };
+	}
+
+	if (__georesult != null) {
+		D.geo_ready_cache = __georesult;
+		D.geo_ready_at = sw_mono();
+		return __georesult;
+	}
 
 	let missing = (type(g.missing) == 'array') ? g.missing : [];
 	let has_manifest = true;
@@ -22357,7 +22401,7 @@ d_geo_ready = function() {
 		catch (e) { has_manifest = false; }
 	}
 
-	return {
+	let __geook = {
 		ready: (has_manifest && length(missing) == 0),
 		has_manifest: has_manifest,
 		missing: missing,
@@ -22366,6 +22410,11 @@ d_geo_ready = function() {
 		             ? g.last_update : null,
 		errors: (type(g.errors) == 'array') ? g.errors : []
 	};
+
+	D.geo_ready_cache = __geook;
+	D.geo_ready_at = sw_mono();
+
+	return __geook;
 };
 
 swd_method_deps_status = function(req, msg) {
@@ -22585,8 +22634,72 @@ swd_method_update_do = function(req, msg) {
 
 /* ---- v2: 代理兼容审计 ---- */
 
-swd_method_audit = function(req, msg) {
+/* 后台审计子进程：重新审计并写 audit.json（跨进程缓存） */
+d_audit_child = function() {
+	try {
+		let m = null;
+
+		try { m = sw_model_load(); } catch (e) { m = null; }
+
+		sw_proxy_audit(m);
+	}
+	catch (e) { }
+};
+
+/* 审计缓存：60 秒内复用；失效时立即返回旧值并后台刷新，绝不阻塞页面 */
+d_audit_cached = function() {
+	let now = sw_mono();
+
+	if (D.audit_cache != null && (now - D.audit_at) < 60)
+		return D.audit_cache;
+
+	/* 读文件缓存（30 秒内，可能刚被后台子进程刷新过） */
+	try {
+		let ct = sw__fs_read("/var/run/smartwan/audit.json");
+
+		if (type(ct) == "string" && length(ct) > 0) {
+			let cj = null;
+
+			try { cj = json(ct); } catch (e) { cj = null; }
+
+			if (type(cj) == "object" && cj["at"] != null && (time() - int(cj["at"])) < 30
+			    && type(cj["res"]) == "object") {
+				D.audit_cache = cj["res"];
+				D.audit_at = now;
+
+				return cj["res"];
+			}
+		}
+	}
+	catch (e) { }
+
+	/* 有旧缓存：立即返回 + 后台刷新（不阻塞） */
+	if (D.audit_cache != null) {
+		let p = null;
+
+		try { p = D_FS.popen('/usr/bin/ucode /usr/sbin/smartwand --audit-refresh >/dev/null 2>&1 &', 'r'); } catch (e) { p = null; }
+
+		if (p != null) {
+			try { p.read('all'); } catch (e) { }
+			try { p.close(); } catch (e) { }
+		}
+
+		D.audit_at = now;
+
+		return D.audit_cache;
+	}
+
+	/* 首次：同步审计 */
 	let r = D_MODS.proxy ? d_try1(sw_proxy_audit, D.model) : null;
+
+	D.audit_cache = r;
+	D.audit_at = now;
+
+	return r;
+};
+
+swd_method_audit = function(req, msg) {
+	let r = d_audit_cached();
 
 	if (type(r) != 'object') {
 		return { ok: false, detected: [], conflicts: [], advice: [],
@@ -22697,21 +22810,34 @@ swd_method_diag = function(req, msg) {
 	if (!D_MODS.diag)
 		return { text: '', errors: [ 'diag.uc 未载入（D_MODS.diag=false）' ] };
 
-	/* 这里必须自己 try/catch：d_try0 会把异常吞成 null，外部只能看到
-	   「未载入或缺失」这种误导性提示（曾经因为 diag.uc 调用了不存在的
-	   gethostname() 而长期整个诊断不可用）。 */
-	let text = null;
-	let err = null;
+	/* 读后台子进程生成的结果文件；有就直接返回（极速） */
+	let text = '';
 
-	try { text = sw_diag(); } catch (e) { err = '' + e; }
-
-	if (type(text) != 'string') {
-		if (err != null) d_logc("run", 'err', 'sw_diag() 执行失败：' + err);
-
-		return { text: '', errors: [ 'sw_diag() 执行失败：' + ((err != null) ? err : '返回值不是文本') ] };
+	if (D_FS != null) {
+		try { text = D_FS.readfile('/var/run/smartwan/diag.txt'); } catch (e) { text = ''; }
 	}
 
-	return { text: text, updated: d_now() };
+	if (type(text) == 'string' && length(text) > 0)
+		return { text: text, updated: d_now(), ready: true };
+
+	/* 没有结果：触发后台生成（popen 子进程，主循环不阻塞） */
+	let busy = '/var/run/smartwan/diag.busy';
+	let running = false;
+
+	try { running = sw__exec_quiet('test -f ' + busy, 3); } catch (e) { running = false; }
+
+	if (!running) {
+		let p = null;
+
+		try { p = D_FS.popen('/usr/bin/ucode /usr/sbin/smartwand --diag >/dev/null 2>&1 &', 'r'); } catch (e) { p = null; }
+
+		if (p != null) {
+			try { p.read('all'); } catch (e) { }
+			try { p.close(); } catch (e) { }
+		}
+	}
+
+	return { text: '', errors: [], generating: true };
 };
 
 /* ubus.publish() 的方法表项必须是 { args: {...}, call: function(req, msg) {...} }。
@@ -22790,6 +22916,7 @@ d_methods = function() {
 		rollback: d_method_wrap(swd_method_rollback, 'rollback', { ts: 'string' }),
 		dns_status: d_method_wrap(swd_method_dns_status, 'dns_status', {}),
 	dns_resolve: d_method_wrap(swd_method_dns_resolve, 'dns_resolve', {}),
+		dns_exclude_clear: d_method_wrap(swd_method_dns_exclude_clear, 'dns_exclude_clear', {}),
 	diag: d_method_wrap(swd_method_diag, 'diag', {}),
 		version: d_method_wrap(swd_method_version, 'version', {}),
 		update_check: d_method_wrap(swd_method_update_check, 'update_check', {}),
@@ -22972,16 +23099,33 @@ d_openbox_dns_replan = function() {
 	return false;
 };
 
-/* 心跳里的周期解析：成功后若订阅域名还没生成过 to-rule，补一次 reconfigure */
+/* 心跳里的周期解析：后台子进程完成后读缓存，订阅域名有新结果则补 to-rule */
 d_dns_tick_and_replan = function() {
-	let r = d_dns_tick(null, false);
+	/* 直接读文件（后台子进程写 dns.json，主进程内存缓存不会更新） */
+	let st = null;
 
-	if (type(r) == 'object' && length((type(r.domains) == 'array') ? r.domains : []) > 0) {
-		d_openbox_dns_observe(r);
-		d_openbox_dns_replan();
+	try { st = sw_read_json("/var/run/smartwan/dns.json"); } catch (e) { st = null; }
+
+	if (type(st) == 'object' && type(st.domains) == 'object') {
+		let arr = [];
+
+		for (let k in st.domains) {
+			let d = st.domains[k];
+
+			if (type(d) == 'object')
+				sw__push(arr, { domain: k,
+				                v4: (type(d.v4) == 'array') ? d.v4 : [],
+				                v6: (type(d.v6) == 'array') ? d.v6 : [] });
+		}
+
+		if (length(arr) > 0) {
+			d_openbox_dns_observe({ domains: arr });
+			d_openbox_dns_replan();
+		}
 	}
 
-	return r;
+	/* 周期触发后台解析（未到刷新周期会跳过） */
+	return d_dns_tick(null, false);
 };
 
 // ---------------------------------------------------------------------------
@@ -23071,6 +23215,50 @@ d_heartbeat_start = function() {
 // ---------------------------------------------------------------------------
 
 d_main = function() {
+	/* 子进程模式：--dns-refresh 只做一次解析后退出（后台解析，不阻塞主循环） */
+	let argv0 = (type(ARGV) == 'array') ? ARGV : [];
+	let dns_child = false;
+
+	for (let ai = 0; ai < length(argv0); ai++) {
+		if (argv0[ai] == '--dns-refresh') {
+			dns_child = true;
+			break;
+		}
+	}
+
+	if (dns_child) {
+		d_dns_child();
+		return;
+	}
+
+	let diag_child = false;
+
+	for (let ai2 = 0; ai2 < length(argv0); ai2++) {
+		if (argv0[ai2] == '--diag') {
+			diag_child = true;
+			break;
+		}
+	}
+
+	if (diag_child) {
+		d_diag_child();
+		return;
+	}
+
+	let audit_child = false;
+
+	for (let ai3 = 0; ai3 < length(argv0); ai3++) {
+		if (argv0[ai3] == '--audit-refresh') {
+			audit_child = true;
+			break;
+		}
+	}
+
+	if (audit_child) {
+		d_audit_child();
+		return;
+	}
+
 	if (D_FS == null) die('smartwand: 缺少 ucode-mod-fs，无法运行');
 	if (D_UBUS == null) die('smartwand: 缺少 ucode-mod-ubus，无法运行');
 	if (D_ULOOP == null) die('smartwand: 缺少 ucode-mod-uloop，无法运行');

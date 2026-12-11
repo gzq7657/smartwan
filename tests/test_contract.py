@@ -359,7 +359,8 @@ class TestSelfDNS(unittest.TestCase):
 
     def test_self_resolution_api_present(self):
         for fn in ["sw_dns_self_refresh", "sw_dns_self_status", "sw_dns_self_conf",
-                   "sds_nslookup", "sds_in_cidr", "sds_write_sets", "sdf_self_owns_sets"]:
+                   "sds_doh_query", "sds_exclude_load", "sds_exclude_add",
+                   "sds_in_cidr", "sds_write_sets", "sdf_self_owns_sets"]:
             self.assertIn("function " + fn, self.dns, f"dns.uc 缺少 {fn}")
 
     def test_constants_declared_before_use(self):
@@ -367,9 +368,9 @@ class TestSelfDNS(unittest.TestCase):
 
         真机踩过：SDS_NSLOOKUP 漏声明 -> nslookup 全失败 -> 6 个域名 0 个地址。
         """
-        decl = self.dns.index('const SDS_NSLOOKUP = "nslookup";')
-        use = self.dns.index("let cmd = SDS_NSLOOKUP")
-        self.assertLess(decl, use, "SDS_NSLOOKUP 的声明必须在用到它的函数之前")
+        decl = self.dns.index("const SDS_QUERY_TIMEOUT = 2;")
+        use = self.dns.index('--max-time " + SDS_QUERY_TIMEOUT')
+        self.assertLess(decl, use, "SDS_QUERY_TIMEOUT 的声明必须在 DoH 查询用到它之前")
 
     def test_self_mode_disables_dnsmasq_nftset(self):
         """self/own 模式必须让 sdf_desired() 返回空表，否则 FakeIP 会混进集合。"""
@@ -403,24 +404,24 @@ class TestSelfDNS(unittest.TestCase):
             m = re.search(r"^\s*option\s+%s\s+'([^']*)'" % key, self.cfg, re.M)
             self.assertIsNotNone(m, f"默认配置缺少 {key}")
             self.assertEqual(m.group(1), want, f"{key} 默认值应为 {want}")
-        self.assertIsNotNone(re.search(r"^\s*list\s+dns_servers\s+'223\.5\.5\.5'", self.cfg, re.M),
-                             "默认上游 DNS 应包含 223.5.5.5")
+        self.assertIsNotNone(re.search(r"^\s*list\s+dns_servers\s+'https://doh\.pub/dns-query'", self.cfg, re.M),
+                             "默认上游 DNS 应包含腾讯 DoH 端点")
 
-    def test_timeouts_and_backoff(self):
-        """上游全死时不能把守护进程卡死：单次查询超时、整轮预算、失败退避、沿用上次结果。"""
-        for token in ["SDS_QUERY_TIMEOUT", "SDS_ROUND_BUDGET", "SDS_BAD_LIMIT", "SDS_BAD_COOLDOWN"]:
+    def test_timeouts_and_exclude(self):
+        """上游全死时不能把守护进程卡死：单次查询超时、整轮预算、排除名单、沿用上次结果。"""
+        for token in ["SDS_QUERY_TIMEOUT", "SDS_ROUND_BUDGET", "SDS_EXCLUDE_PATH"]:
             self.assertIn("const " + token, self.dns, f"缺少常量 {token}")
-        self.assertIn("sds_cooling", self.dns)
-        self.assertIn("全部上游都在退避中", self.dns)
+        self.assertIn("sds_exclude_load", self.dns)
+        self.assertIn("sds_exclude_add", self.dns)
         self.assertIn("sds_prev_domain", self.dns)
         # 沿用上次结果时，stale 条目本身 ok=false，必须把 stale 也算作可用
         idx = self.dns.index("let prev = sds_prev_domain(t[\"domain\"]);")
         body = self.dns[idx:idx + 400]
         self.assertIn('prev["stale"] == true', body,
                       "沿用上次结果的条件必须接受 stale 条目，否则第二轮会把集合清空")
-        # 单次查询必须用常量而不是硬编码超时
-        idx2 = self.dns.index("function sds_nslookup")
-        self.assertIn("sw_run(cmd, SDS_QUERY_TIMEOUT)", self.dns[idx2:idx2 + 600])
+        # DoH 单次查询必须用常量而不是硬编码超时
+        idx2 = self.dns.index("function sds_doh_query")
+        self.assertIn('--max-time " + SDS_QUERY_TIMEOUT', self.dns[idx2:idx2 + 600])
 
     def test_log_category_dns(self):
         common = read(os.path.join(CORE, "common.uc"))

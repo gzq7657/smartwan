@@ -2237,8 +2237,8 @@ msgid "上游 DNS"
 msgstr "上游 DNS"
 
 #: htdocs/luci-static/resources/view/smartwan/settings.js
-msgid "按顺序尝试，第一个能返回地址的就用；默认 223.5.5.5 / 119.29.29.29。这里只能填 IP，填域名会被忽略。"
-msgstr "按顺序尝试，第一个能返回地址的就用；默认 223.5.5.5 / 119.29.29.29。这里只能填 IP，填域名会被忽略。"
+msgid "按顺序尝试，第一个能返回地址的就用；默认腾讯 / 阿里云两个国内 DoH。这里填 https:// 开头的 DoH 端点前缀（不含 ?name/type 参数）。"
+msgstr "按顺序尝试，第一个能返回地址的就用；默认腾讯 / 阿里云两个国内 DoH。这里填 https:// 开头的 DoH 端点前缀（不含 ?name/type 参数）。"
 
 #: htdocs/luci-static/resources/view/smartwan/settings.js
 msgid "重新解析周期（秒）"
@@ -2966,4 +2966,32 @@ msgstr "代理出站兜底线路（IPv6）"
 #: htdocs/luci-static/resources/view/smartwan/policies.js
 msgid "代理内核跟随策略路由"
 msgstr "代理内核跟随策略路由"
+
+#: htdocs/luci-static/resources/view/smartwan/overview.js
+msgid "版本与在线更新在最上面，其次才是运行依赖。数据来自 ubus 对象 smartwan，每 3 秒自动刷新。"
+msgstr "版本与在线更新在最上面，其次才是运行依赖。数据来自 ubus 对象 smartwan，每 3 秒自动刷新。"
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "上游 DoH DNS"
+msgstr "上游 DoH DNS"
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "清理排除名单"
+msgstr "清理排除名单"
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "一键清空自建解析的排除名单；下次解析会重新尝试这些域名。"
+msgstr "一键清空自建解析的排除名单；下次解析会重新尝试这些域名。"
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "排除名单已清理，下次解析会重新尝试"
+msgstr "排除名单已清理，下次解析会重新尝试"
+
+#: htdocs/luci-static/resources/view/smartwan/settings.js
+msgid "清理失败："
+msgstr "清理失败："
+
+#: htdocs/luci-static/resources/view/smartwan/tools.js
+msgid "正在生成诊断报告，请稍候…"
+msgstr "正在生成诊断报告，请稍候…"
 

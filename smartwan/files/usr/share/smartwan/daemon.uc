@@ -696,12 +696,9 @@ function d_openbox_proc() {
 		out["at"] = (type(st["at"]) == "int") ? st["at"] : null;
 	}
 
-	/* 服务本身是否在跑（procd 管理的实例） */
-	let r = null;
-
-	try { r = sw_run("/bin/sh -c 'pidof openbox-detach-iface >/dev/null 2>&1 && echo yes'", 5); } catch (e) { r = null; }
-
-	out["service"] = (type(r) == "object" && type(r["out"]) == "string" && index(r["out"], "yes") >= 0);
+	/* 服务是否在跑：用状态文件 phase 判断（去掉 pidof fork/exec，减少 status 耗时） */
+	out["service"] = (type(st) == "object" && type(st["phase"]) == "string"
+	                  && length(st["phase"]) > 0 && st["phase"] != "disabled");
 
 	if (type(D.model) == "object" && type(D.model.settings) == "object")
 		out["enabled"] = (D.model.settings["openbox_detach_iface"] != false);
@@ -850,6 +847,10 @@ function d_proxy_routes() {
 			}
 
 			if (dst == null)
+				continue;
+
+			/* DNS 请求不是「代理出站」，隐藏 53/853/5353 端口，避免明细被 DNS 刷屏 */
+			if (dport == "53" || dport == "853" || dport == "5353")
 				continue;
 
 			/*
@@ -1190,26 +1191,101 @@ function d_counters() {
 	return out;
 }
 
+/* 后台解析子进程：加载 model → 解析 → 写集合 → 退出。用标记文件防并发。 */
+function d_dns_child() {
+	let busy = '/var/run/smartwan/dns_refresh.busy';
+
+	try { sw_run('touch ' + busy, 5); } catch (e) { }
+
+	try {
+		let m = sw_model_load();
+
+		if (type(m) == 'object')
+			sw_dns_self_refresh(m, { force: true });
+	}
+	catch (e) { }
+
+	try { sw_run('rm -f ' + busy, 5); } catch (e) { }
+}
+
+/* 后台诊断子进程：生成诊断文本写结果文件（主循环不阻塞） */
+function d_diag_child() {
+	let busy = '/var/run/smartwan/diag.busy';
+
+	try { sw_run('touch ' + busy, 5); } catch (e) { }
+
+	try {
+		let m = null;
+
+		try { m = sw_model_load(); } catch (e) { m = null; }
+
+		let text = null;
+
+		try { text = sw_diag(m); } catch (e) { text = null; }
+
+		if (type(text) == 'string' && length(text) > 0) {
+			try { sw__fs_write('/var/run/smartwan/diag.txt', text); } catch (e) { }
+			try { sw__fs_write('/var/run/smartwan/diag.meta', sprintf('%d', time())); } catch (e) { }
+		}
+	}
+	catch (e) { }
+
+	try { sw_run('rm -f ' + busy, 5); } catch (e) { }
+}
+
 /* 自建域名解析：解析策略域名 → 写真实 IP 进集合（不依赖代理插件/dnsmasq 视图）
  * force=true 忽略刷新周期（配置变更/手动触发）；返回 null 表示本版本没有这个能力。 */
 function d_dns_tick(m, force) {
 	if (type(sw_dns_self_refresh) != 'function')
 		return null;
 
-	let src = (type(m) == 'object') ? m : D.model;
-	let out = null;
+	/* 周期判断：未到刷新周期且非 force 时，不 fork 子进程（避免每 30 秒白 fork 一次）。
+	 * 注意必须直接读文件：后台子进程写 dns.json，主进程的 SDS.last 内存缓存不会更新。 */
+	if (force != true) {
+		let at = 0;
 
-	try {
-		out = sw_dns_self_refresh(src, { force: force == true });
-	} catch (e) {
-		d_logc("dns", 'err', '自建解析异常：' + '' + e);
+		try {
+			let doc = sw_read_json("/var/run/smartwan/dns.json");
 
-		return null;
+			if (type(doc) == "object" && doc.at != null)
+				at = int(doc.at);
+		} catch (e) { }
+
+		let refresh = 300;
+
+		if (type(D.model) == 'object' && type(D.model.settings) == 'object'
+		    && type(D.model.settings.dns) == 'object'
+		    && type(D.model.settings.dns.refresh) == 'int')
+			refresh = D.model.settings.dns.refresh;
+
+		if (at > 0 && (time() - at) < refresh)
+			return { ok: true, skipped: true, reason: "未到刷新周期" };
 	}
 
-	D.last_dns_at = sw_mono();
+	/* 后台解析：popen 启动子进程，主循环不阻塞（子进程自己写集合/缓存）。
+	 * 标记文件防并发：子进程在跑时跳过本次触发。 */
+	let busy = '/var/run/smartwan/dns_refresh.busy';
+	let running = false;
 
-	return out;
+	try { running = sw__exec_quiet('test -f ' + busy, 3); } catch (e) { running = false; }
+
+	if (running)
+		return { ok: true, skipped: true, busy: true, reason: "后台解析已在进行" };
+
+	let p = null;
+
+	try { p = D_FS.popen('/usr/bin/ucode /usr/sbin/smartwand --dns-refresh >/dev/null 2>&1 &', 'r'); } catch (e) { p = null; }
+
+	if (p == null)
+		return null;
+
+	try { p.read('all'); } catch (e) { }
+	try { p.close(); } catch (e) { }
+
+	D.last_dns_at = sw_mono();
+	d_logc("dns", 'info', '已启动后台自建解析子进程（主循环不阻塞）');
+
+	return { ok: true, spawned: true };
 }
 
 function d_dns_nftset() {
@@ -1893,8 +1969,12 @@ function d_apply_inner(reason, opts) {
 	 *     必须在 nft 表建好之后（集合要先存在）。代理在场时这一步是域名策略能命中的关键：
 	 *     dnsmasq 那条路拿到的是 FakeIP，写进集合也匹配不到真实流量。
 	 *     解析失败只记日志，绝不影响本次下发结果。
+	 *
+	 *     注意：补 to-rule 的内部 reconfigure（reason=openbox-dns-resolved）不 force，
+	 *     否则会形成「解析出结果 → 补 reconfigure → force 再解析 → 结果又变 → 再补」的死循环。
 	 */
-	let dself = d_dns_tick(m, true);
+	let dns_force = (reason != "openbox-dns-resolved");
+	let dself = d_dns_tick(m, dns_force);
 
 	if (type(dself) == 'object' && dself.ok != true && type(dself.errors) == 'array') {
 		for (let i = 0; i < length(dself.errors) && i < 4; i++)
@@ -2223,13 +2303,20 @@ function d_read_log(n, want) {
 
 function swd_method_status(req, msg) {
 	msg = (type(msg) == 'object') ? msg : {};
+	let want0 = (type(msg.interface) == 'string' && length(msg.interface) > 0) ? msg.interface : null;
+
+	/* 缓存 3 秒：前端 3 秒轮询，几乎每次轮询都命中缓存，避免 status 全量重算（conntrack/health/openbox） */
+	if (want0 == null && D.status_cache != null && (sw_mono() - D.status_at) < 3)
+		return D.status_cache;
+
 	let m = D.model;
 
 	let snap = null;
 	try { snap = sw_health_status(); } catch (e) { snap = null; }
+
 	let hs = (type(snap) == 'object' && type(snap.ifaces) == 'object') ? snap.ifaces : {};
 
-	let want = (type(msg.interface) == 'string' && length(msg.interface) > 0) ? msg.interface : null;
+	let want = want0;
 
 	let scheduled = d_scheduled_names(m, snap);
 	let smap = {};
@@ -2313,6 +2400,12 @@ function swd_method_status(req, msg) {
 	};
 
 	if (want != null && ifaces[want] == null) out.error = '未知线路: ' + want;
+
+	if (want == null) {
+		D.status_cache = out;
+		D.status_at = sw_mono();
+	}
+
 	return out;
 }
 
@@ -2370,14 +2463,13 @@ function d_dns_public() {
 }
 
 /*
- * dns_status：detail 只返回摘要 + 前 N 条域名。
+ * dns_status：detail 返回摘要 + 域名明细。
  *
- * 原来直接把整个解析缓存（80+ 域名 × v4/v6 + 24 个集合的 bases）塞进 ubus，
- * 输出 57 KB，真机上这个调用要 17 秒 —— LuCI 页面直接卡死甚至超时。
- * 排查用的明细不需要全量：前 40 条 + 总数足够定位问题（真正要全量时看
- * /var/run/smartwan/dns.json 或 smartwan diag）。
+ * 早前全量（含 24 个集合的 bases）会 57 KB / 17 秒卡死；现在 detail 已精简为
+ * 每个域名只有 v4/v6/ok/stale/error/policy（不含 bases），130 个域名约十几 KB，
+ * 全量返回不再卡，所以这里不再截断（保留一个极大上限作保险）。
  */
-const D_DNS_DETAIL_MAX = 40;
+const D_DNS_DETAIL_MAX = 10000;
 
 function d_dns_detail_slim(st) {
 	if (type(st) != 'object')
@@ -2446,6 +2538,15 @@ function swd_method_dns_status(req, msg) {
 	out.detail = d_dns_detail_slim(st);
 
 	return out;
+}
+
+/* dns_exclude_clear：一键清空排除名单（下次解析会重新尝试这些域名） */
+function swd_method_dns_exclude_clear(req, msg) {
+	let ok = false;
+
+	try { ok = (sw_dns_exclude_clear() == true); } catch (e) { ok = false; }
+
+	return { ok: ok };
 }
 
 /* dns_resolve：手动「立即解析」（强制忽略刷新周期） */
@@ -3041,15 +3142,30 @@ function d_deps_spawn() {
 /* ---- GEO 数据就绪判断：没有数据就不允许启用插件 ---- */
 
 function d_geo_ready() {
-	if (!D_MODS.geo)
-		return { ready: false, has_manifest: false, missing: [],
-		         errors: [ 'GEO 模块未载入（geo.uc）' ] };
+	let now2 = sw_mono();
 
+	if (D.geo_ready_cache != null && (now2 - D.geo_ready_at) < 30)
+		return D.geo_ready_cache;
+
+	let __georesult = null;
 	let g = null;
-	try { g = sw_geo_status(); } catch (e) { g = null; }
 
-	if (type(g) != 'object')
-		return { ready: false, has_manifest: false, missing: [], errors: [ 'GEO 状态不可用' ] };
+	if (!D_MODS.geo) {
+		__georesult = { ready: false, has_manifest: false, missing: [],
+		                errors: [ 'GEO 模块未载入（geo.uc）' ] };
+	}
+	else {
+		try { g = sw_geo_status(); } catch (e) { g = null; }
+
+		if (type(g) != 'object')
+			__georesult = { ready: false, has_manifest: false, missing: [], errors: [ 'GEO 状态不可用' ] };
+	}
+
+	if (__georesult != null) {
+		D.geo_ready_cache = __georesult;
+		D.geo_ready_at = sw_mono();
+		return __georesult;
+	}
 
 	let missing = (type(g.missing) == 'array') ? g.missing : [];
 	let has_manifest = true;
@@ -3059,7 +3175,7 @@ function d_geo_ready() {
 		catch (e) { has_manifest = false; }
 	}
 
-	return {
+	let __geook = {
 		ready: (has_manifest && length(missing) == 0),
 		has_manifest: has_manifest,
 		missing: missing,
@@ -3068,6 +3184,11 @@ function d_geo_ready() {
 		             ? g.last_update : null,
 		errors: (type(g.errors) == 'array') ? g.errors : []
 	};
+
+	D.geo_ready_cache = __geook;
+	D.geo_ready_at = sw_mono();
+
+	return __geook;
 }
 
 function swd_method_deps_status(req, msg) {
@@ -3287,8 +3408,72 @@ function swd_method_update_do(req, msg) {
 
 /* ---- v2: 代理兼容审计 ---- */
 
-function swd_method_audit(req, msg) {
+/* 后台审计子进程：重新审计并写 audit.json（跨进程缓存） */
+function d_audit_child() {
+	try {
+		let m = null;
+
+		try { m = sw_model_load(); } catch (e) { m = null; }
+
+		sw_proxy_audit(m);
+	}
+	catch (e) { }
+}
+
+/* 审计缓存：60 秒内复用；失效时立即返回旧值并后台刷新，绝不阻塞页面 */
+function d_audit_cached() {
+	let now = sw_mono();
+
+	if (D.audit_cache != null && (now - D.audit_at) < 60)
+		return D.audit_cache;
+
+	/* 读文件缓存（30 秒内，可能刚被后台子进程刷新过） */
+	try {
+		let ct = sw__fs_read("/var/run/smartwan/audit.json");
+
+		if (type(ct) == "string" && length(ct) > 0) {
+			let cj = null;
+
+			try { cj = json(ct); } catch (e) { cj = null; }
+
+			if (type(cj) == "object" && cj["at"] != null && (time() - int(cj["at"])) < 30
+			    && type(cj["res"]) == "object") {
+				D.audit_cache = cj["res"];
+				D.audit_at = now;
+
+				return cj["res"];
+			}
+		}
+	}
+	catch (e) { }
+
+	/* 有旧缓存：立即返回 + 后台刷新（不阻塞） */
+	if (D.audit_cache != null) {
+		let p = null;
+
+		try { p = D_FS.popen('/usr/bin/ucode /usr/sbin/smartwand --audit-refresh >/dev/null 2>&1 &', 'r'); } catch (e) { p = null; }
+
+		if (p != null) {
+			try { p.read('all'); } catch (e) { }
+			try { p.close(); } catch (e) { }
+		}
+
+		D.audit_at = now;
+
+		return D.audit_cache;
+	}
+
+	/* 首次：同步审计 */
 	let r = D_MODS.proxy ? d_try1(sw_proxy_audit, D.model) : null;
+
+	D.audit_cache = r;
+	D.audit_at = now;
+
+	return r;
+}
+
+function swd_method_audit(req, msg) {
+	let r = d_audit_cached();
 
 	if (type(r) != 'object') {
 		return { ok: false, detected: [], conflicts: [], advice: [],
@@ -3399,21 +3584,34 @@ function swd_method_diag(req, msg) {
 	if (!D_MODS.diag)
 		return { text: '', errors: [ 'diag.uc 未载入（D_MODS.diag=false）' ] };
 
-	/* 这里必须自己 try/catch：d_try0 会把异常吞成 null，外部只能看到
-	   「未载入或缺失」这种误导性提示（曾经因为 diag.uc 调用了不存在的
-	   gethostname() 而长期整个诊断不可用）。 */
-	let text = null;
-	let err = null;
+	/* 读后台子进程生成的结果文件；有就直接返回（极速） */
+	let text = '';
 
-	try { text = sw_diag(); } catch (e) { err = '' + e; }
-
-	if (type(text) != 'string') {
-		if (err != null) d_logc("run", 'err', 'sw_diag() 执行失败：' + err);
-
-		return { text: '', errors: [ 'sw_diag() 执行失败：' + ((err != null) ? err : '返回值不是文本') ] };
+	if (D_FS != null) {
+		try { text = D_FS.readfile('/var/run/smartwan/diag.txt'); } catch (e) { text = ''; }
 	}
 
-	return { text: text, updated: d_now() };
+	if (type(text) == 'string' && length(text) > 0)
+		return { text: text, updated: d_now(), ready: true };
+
+	/* 没有结果：触发后台生成（popen 子进程，主循环不阻塞） */
+	let busy = '/var/run/smartwan/diag.busy';
+	let running = false;
+
+	try { running = sw__exec_quiet('test -f ' + busy, 3); } catch (e) { running = false; }
+
+	if (!running) {
+		let p = null;
+
+		try { p = D_FS.popen('/usr/bin/ucode /usr/sbin/smartwand --diag >/dev/null 2>&1 &', 'r'); } catch (e) { p = null; }
+
+		if (p != null) {
+			try { p.read('all'); } catch (e) { }
+			try { p.close(); } catch (e) { }
+		}
+	}
+
+	return { text: '', errors: [], generating: true };
 }
 
 /* ubus.publish() 的方法表项必须是 { args: {...}, call: function(req, msg) {...} }。
@@ -3492,6 +3690,7 @@ function d_methods() {
 		rollback: d_method_wrap(swd_method_rollback, 'rollback', { ts: 'string' }),
 		dns_status: d_method_wrap(swd_method_dns_status, 'dns_status', {}),
 	dns_resolve: d_method_wrap(swd_method_dns_resolve, 'dns_resolve', {}),
+		dns_exclude_clear: d_method_wrap(swd_method_dns_exclude_clear, 'dns_exclude_clear', {}),
 	diag: d_method_wrap(swd_method_diag, 'diag', {}),
 		version: d_method_wrap(swd_method_version, 'version', {}),
 		update_check: d_method_wrap(swd_method_update_check, 'update_check', {}),
@@ -3674,16 +3873,33 @@ function d_openbox_dns_replan() {
 	return false;
 }
 
-/* 心跳里的周期解析：成功后若订阅域名还没生成过 to-rule，补一次 reconfigure */
+/* 心跳里的周期解析：后台子进程完成后读缓存，订阅域名有新结果则补 to-rule */
 function d_dns_tick_and_replan() {
-	let r = d_dns_tick(null, false);
+	/* 直接读文件（后台子进程写 dns.json，主进程内存缓存不会更新） */
+	let st = null;
 
-	if (type(r) == 'object' && length((type(r.domains) == 'array') ? r.domains : []) > 0) {
-		d_openbox_dns_observe(r);
-		d_openbox_dns_replan();
+	try { st = sw_read_json("/var/run/smartwan/dns.json"); } catch (e) { st = null; }
+
+	if (type(st) == 'object' && type(st.domains) == 'object') {
+		let arr = [];
+
+		for (let k in st.domains) {
+			let d = st.domains[k];
+
+			if (type(d) == 'object')
+				sw__push(arr, { domain: k,
+				                v4: (type(d.v4) == 'array') ? d.v4 : [],
+				                v6: (type(d.v6) == 'array') ? d.v6 : [] });
+		}
+
+		if (length(arr) > 0) {
+			d_openbox_dns_observe({ domains: arr });
+			d_openbox_dns_replan();
+		}
 	}
 
-	return r;
+	/* 周期触发后台解析（未到刷新周期会跳过） */
+	return d_dns_tick(null, false);
 }
 
 // ---------------------------------------------------------------------------
@@ -3773,6 +3989,50 @@ function d_heartbeat_start() {
 // ---------------------------------------------------------------------------
 
 function d_main() {
+	/* 子进程模式：--dns-refresh 只做一次解析后退出（后台解析，不阻塞主循环） */
+	let argv0 = (type(ARGV) == 'array') ? ARGV : [];
+	let dns_child = false;
+
+	for (let ai = 0; ai < length(argv0); ai++) {
+		if (argv0[ai] == '--dns-refresh') {
+			dns_child = true;
+			break;
+		}
+	}
+
+	if (dns_child) {
+		d_dns_child();
+		return;
+	}
+
+	let diag_child = false;
+
+	for (let ai2 = 0; ai2 < length(argv0); ai2++) {
+		if (argv0[ai2] == '--diag') {
+			diag_child = true;
+			break;
+		}
+	}
+
+	if (diag_child) {
+		d_diag_child();
+		return;
+	}
+
+	let audit_child = false;
+
+	for (let ai3 = 0; ai3 < length(argv0); ai3++) {
+		if (argv0[ai3] == '--audit-refresh') {
+			audit_child = true;
+			break;
+		}
+	}
+
+	if (audit_child) {
+		d_audit_child();
+		return;
+	}
+
 	if (D_FS == null) die('smartwand: 缺少 ucode-mod-fs，无法运行');
 	if (D_UBUS == null) die('smartwand: 缺少 ucode-mod-ubus，无法运行');
 	if (D_ULOOP == null) die('smartwand: 缺少 ucode-mod-uloop，无法运行');

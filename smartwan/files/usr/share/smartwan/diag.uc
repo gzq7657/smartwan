@@ -717,13 +717,14 @@ function sw__diag_audit(out, audit) {
  *   把上面各段拼成一份纯文本。任何一段出错都不影响其它段（逐段 try/catch），
  *   保证"诊断工具本身不会因为某条命令缺失而整体失败"。
  */
-function sw_diag() {
+function sw_diag(m) {
 	let out = [];
 
-	/* 身份信息：mark/mask（来自 uci 模型，失败用 design.md 默认值） */
-	let m = null;
-
-	try { m = sw_model_load(); } catch (e) { m = null; }
+	/* 身份信息：mark/mask（来自 uci 模型，失败用 design.md 默认值）。
+	 * 优先用调用方传入的 model（daemon 缓存的 D.model），避免每次重新识别运营商（ipip curl 很慢）。 */
+	if (type(m) != "object") {
+		try { m = sw_model_load(); } catch (e) { m = null; }
+	}
 
 	let settings = (type(m) == "object" && type(m["settings"]) == "object") ? m["settings"] : {};
 	let base = sw_hex(settings["mark"]);

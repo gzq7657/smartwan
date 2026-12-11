@@ -375,7 +375,25 @@ function sw__log_emit(level, msg) {
 		}
 	}
 
-	/* 兜底：stderr（procd 会把守护进程 stderr 收进 syslog） */
+	/* 兜底：logger 直接写 syslog（子进程没连 ubus 时也能进 logread），同时 printf 到 stderr */
+	try {
+		let tag = "smartwan";
+		let esc = msg;
+		let tmp = "";
+
+		for (let i = 0; i < length(esc); i++) {
+			let ch = substr(esc, i, 1);
+
+			if (ch == "'")
+				tmp = tmp + "'\\''";
+			else
+				tmp = tmp + ch;
+		}
+
+		esc = tmp;
+		sw_run("logger -t " + tag + " -p daemon." + lv + " '" + esc + "'", 5);
+	} catch (e) { }
+
 	try { printf("[smartwan] %s: %s\n", lv, msg); } catch (e) { }
 }
 

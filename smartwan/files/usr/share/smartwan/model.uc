@@ -692,30 +692,30 @@ function sw__model_settings(m, cursor) {
 
 	dns["mode"] = dm;
 
-	let servers = sw__uci_list(s, "dns_servers", [ "223.5.5.5", "119.29.29.29" ]);
+	let servers = sw__uci_list(s, "dns_servers", [
+		"https://doh.pub/dns-query",
+		"https://dns.alidns.com/resolve"
+	]);
 	let srv = [];
 
 	for (let i = 0; i < length(servers); i++) {
-		let one = servers[i];
-		let ip = null;
+		let one = sw__trim(servers[i]);
 
-		try { ip = sw__norm_v4(one); } catch (e) { ip = null; }
+		if (length(one) == 0)
+			continue;
 
-		if (ip == null) {
-			try { ip = sw__norm_v6(one); } catch (e) { ip = null; }
-		}
-
-		if (ip == null) {
-			sw_logx("dns", "warn", sprintf("settings.dns_servers 里的 '%s' 不是合法 IP，已忽略", one));
+		/* DoH 端点：必须是 https:// 开头的 URL 前缀（不含 ?name/type 参数） */
+		if (substr(one, 0, 8) != "https://") {
+			sw_logx("dns", "warn", sprintf("settings.dns_servers 里的 '%s' 不是 https:// 开头的 DoH 端点，已忽略", one));
 			continue;
 		}
 
-		sw__push(srv, ip);
+		sw__push(srv, one);
 	}
 
 	if (length(srv) == 0) {
-		sw__push(srv, "223.5.5.5");
-		sw__push(srv, "119.29.29.29");
+		sw__push(srv, "https://doh.pub/dns-query");
+		sw__push(srv, "https://dns.alidns.com/resolve");
 	}
 
 	dns["servers"] = srv;

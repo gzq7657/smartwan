@@ -1,5 +1,5 @@
 #!/bin/sh
-# smartwan-dnsbatch —— 并发批量 DNS 解析（A + AAAA）
+# smartwan-dnsbatch —— 并发批量 DNS 解析（A + AAAA，走 DoH）
 #
 # 用法:
 #   smartwan-dnsbatch <上游DNS> [并发数] < 域名列表
@@ -19,13 +19,8 @@
 #   本机 BusyBox v1.37 的 xargs 只有 -0 -o -r -t -p -E -I -n -s -x。
 #   所以并发用 POSIX 的「后台启动 + 分组 wait」实现，不依赖 GNU xargs。
 #
-# 仍然走本插件的 dns_guard:
-#   nslookup 发出的包 mark=0，会命中 nft 的 dns_guard 规则而被自动打上「当前线路」
-#   的 mark，因此解析结果来自选定线路，不会被其它线路污染。
-#
-# 关于排除「上游自身地址」:
-#   nslookup 输出里第一条 Address 是上游 DNS 自己的地址（形如 223.5.5.5:53 或
-#   [2606:4700::1111]:53），必须排除，否则会被当成应答地址写进集合。
+# 查询一律走 DoH（DNS over HTTPS，443 端口），绕开代理/劫持对 UDP 53 的干扰。
+# 上游是 DoH 端点 IP：1.1.1.1 / 223.5.5.5 等都支持 https://<ip>/dns-query。
 
 if [ "$1" = "--one" ]; then
 	shift
@@ -36,29 +31,24 @@ if [ "$1" = "--one" ]; then
 	[ -n "$ty" ] || ty=both
 
 	s="$SW_DNSBATCH_SRV"
-	ns="$SW_DNSBATCH_NS"
-	[ -n "$ns" ] || ns=nslookup
 
-	# 从 nslookup 输出里挑出真正的应答地址：跳过上游自身地址（带 :53 的那条）
-	addr() {
-		"$ns" "$@" 2>/dev/null | awk -v s="$s" '
-			/^Address:[ \t]*/ {
-				x = $2
-				if (x == s ":53")      next
-				if (x == "[" s "]:53") next
-				print x
-			}'
+	# DoH 查询：解析 application/dns-json，取 Answer[].data，再按地址族过滤
+	doh() {
+		qt="$1"
+		curl -s --max-time 5 -H 'accept: application/dns-json' \
+			"$s?name=$d&type=$qt" 2>/dev/null \
+			| jsonfilter -e '@.Answer[*].data' 2>/dev/null
 	}
 
 	a=""
 	q=""
 
 	if [ "$ty" = "a" ] || [ "$ty" = "both" ]; then
-		a=$(addr "$d" "$s"             | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | tr '\n' ' ')
+		a=$(doh A | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | tr '\n' ' ')
 	fi
 
 	if [ "$ty" = "aaaa" ] || [ "$ty" = "both" ]; then
-		q=$(addr -query=aaaa "$d" "$s" | grep ':'                                | tr '\n' ' ')
+		q=$(doh AAAA | grep ':' | tr '\n' ' ')
 	fi
 
 	printf '%s|%s|%s\n' "$d" "$a" "$q"
@@ -82,9 +72,8 @@ esac
 [ "$conc" -lt 1 ] && conc=1
 
 SW_DNSBATCH_SRV="$srv"
-SW_DNSBATCH_NS="${NSLOOKUP:-nslookup}"
 SW_DNSBATCH_TYPE="$ty"
-export SW_DNSBATCH_SRV SW_DNSBATCH_NS SW_DNSBATCH_TYPE
+export SW_DNSBATCH_SRV SW_DNSBATCH_TYPE
 
 self="$0"
 [ -f "$self" ] || self=/usr/sbin/smartwan-dnsbatch

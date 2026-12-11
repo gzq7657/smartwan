@@ -28,6 +28,7 @@
 					"deps_install",
 					"dns_status",
 					"dns_resolve",
+					"dns_exclude_clear",
 					"restart",
 				"reset_config",
 				"openbox_status",
@@ -58,6 +59,7 @@
 					"update_do",
 					"deps_install",
 					"dns_resolve",
+					"dns_exclude_clear",
 					"openbox_sync"
 				],
 				"uci": [

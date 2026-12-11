@@ -78,6 +78,12 @@ var callRestart = rpc.declare({
 	reject: true
 });
 
+var callDnsExcludeClear = rpc.declare({
+	object: 'smartwan',
+	method: 'dns_exclude_clear',
+	reject: true
+});
+
 function safe(promise, fallback) {
 	return Promise.resolve(promise).then(function(res) {
 		return res;
@@ -275,10 +281,21 @@ return L.view.extend({
 		o.default = 'self';
 		o.rmempty = false;
 
-		o = s.option(form.DynamicList, 'dns_servers', _('上游 DNS'),
-			_('按顺序尝试，第一个能返回地址的就用；默认 223.5.5.5 / 119.29.29.29。这里只能填 IP，填域名会被忽略。'));
-		o.datatype = 'ipaddr';
-		o.placeholder = '223.5.5.5';
+		o = s.option(form.DynamicList, 'dns_servers', _('上游 DoH DNS'),
+			_('按顺序尝试，第一个能返回地址的就用；默认腾讯 / 阿里云两个国内 DoH。这里填 https:// 开头的 DoH 端点前缀（不含 ?name/type 参数）。'));
+		o.datatype = 'string';
+		o.placeholder = 'https://doh.pub/dns-query';
+
+		o = s.option(form.Button, '_dns_exclude_clear', _('清理排除名单'),
+			_('一键清空自建解析的排除名单；下次解析会重新尝试这些域名。'));
+		o.inputstyle = 'reset';
+		o.onclick = function(ev) {
+			return callDnsExcludeClear().then(function() {
+				self.notify(_('排除名单已清理，下次解析会重新尝试'), 'info');
+			}).catch(function(err) {
+				self.notify(_('清理失败：') + errText(err), 'danger');
+			});
+		};
 
 		o = s.option(form.Value, 'dns_refresh', _('重新解析周期（秒）'),
 			_('守护进程每 30 秒检查一次，真正重新解析由这个周期决定；范围 60-86400。'));

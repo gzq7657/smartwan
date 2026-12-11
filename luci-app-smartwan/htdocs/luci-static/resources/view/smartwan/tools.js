@@ -258,6 +258,12 @@ return view.extend({
 		this.updateSnapshotView();
 		this.updateDiagView();
 
+		/* 后台生成中则自动轮询，直到拿到诊断文本 */
+		if (this.diag && this.diag.generating === true) {
+			this.diagPolling = true;
+			this.pollDiag();
+		}
+
 		return E('div', {}, [
 			E('div', { 'class': 'cbi-map' }, [
 				E('h2', {}, [ _('工具与诊断') ]),
@@ -451,7 +457,9 @@ return view.extend({
 		else if (this.diag && this.diag.text != null)
 			text = String(this.diag.text);
 
-		if (!text && !this.diag)
+		if (this.diag && this.diag.generating === true)
+			text = _('正在生成诊断报告，请稍候…');
+		else if (!text && !this.diag)
 			text = _('无法获取诊断信息：smartwand 可能未运行，或 ubus 方法 diag 不可用。');
 
 		if (this.diagNode)
@@ -466,23 +474,44 @@ return view.extend({
 		if (this.diagBtn)
 			this.diagBtn.disabled = true;
 
-		return Promise.all([
-			safe(callDiag(), null),
-			safe(callStatus(), null)
-		]).then(function(res) {
-			self.diag = res[0];
-			self.status = res[1];
-			self.updateDiagView();
+		/* 后台生成：触发一次，然后轮询直到 ready（不阻塞页面） */
+		this.diagPolling = true;
+		this.pollDiag();
 
-			if (!res[0])
-				self.notify(_('诊断失败：ubus 方法 diag 不可用'), 'danger');
-			else
+		return Promise.resolve();
+	},
+
+	pollDiag: function() {
+		var self = this;
+
+		return safe(callDiag(), null).then(function(res) {
+			if (res && res.ready === true) {
+				self.diag = res;
+				self.diagPolling = false;
+				self.updateDiagView();
+
+				if (self.diagBtn)
+					self.diagBtn.disabled = false;
+
 				self.notify(_('诊断信息已刷新'), 'info');
+				return;
+			}
+
+			if (self.diagPolling) {
+				self.diag = res;
+				self.updateDiagView();
+
+				window.setTimeout(function() {
+					self.pollDiag();
+				}, 1500);
+			}
 		}).catch(function(err) {
-			self.notify(_('诊断失败：') + errText(err), 'danger');
-		}).then(function() {
+			self.diagPolling = false;
+
 			if (self.diagBtn)
 				self.diagBtn.disabled = false;
+
+			self.notify(_('诊断失败：') + errText(err), 'danger');
 		});
 	},
 
