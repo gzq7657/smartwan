@@ -2,6 +2,13 @@
 
 版本号规则：`PKG_VERSION-PKG_RELEASE`（例：`1.0.1-1`）；Git 提交信息里写作 `v1.0.1-r1`。
 
+## v1.2.2-r3（2026-12-11）
+
+**修复 V4 线路运营商识别失败**
+
+* 修复 `swo_resolve4` 仍引用已删除的 `sds_nslookup`，导致 myip.ipip.net 解析失败、ipip 实测不可用，CGNAT 的 IPv4 线路识别不出运营商；改用 `sds_doh_query`（DoH）解析。
+* 新增防回归测试：任何模块都不得再引用 `sds_nslookup`。
+
 ## v1.2.2-r2（2026-12-11）
 
 **修复 CI 冒烟测试失败（GEO 门禁误判）**

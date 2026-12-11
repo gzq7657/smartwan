@@ -357,6 +357,15 @@ class TestSelfDNS(unittest.TestCase):
         self.dns = read(os.path.join(CORE, "dns.uc"))
         self.cfg = read(CFG)
 
+    def test_no_stale_nslookup_reference(self):
+        """sds_nslookup 已被 DoH 替代；任何模块再引用它会导致 ipip 解析静默失败、
+        CGNAT 的 IPv4 线路识别不出运营商（真机回归过）。"""
+        for mod in ["dns.uc", "model.uc", "geo.uc", "route.uc", "nft.uc",
+                    "daemon.uc", "openbox.uc", "health.uc", "proxy.uc", "diag.uc",
+                    "txn.uc", "snapshot.uc", "common.uc"]:
+            code = read(os.path.join(CORE, mod))
+            self.assertNotIn("sds_nslookup", code, f"{mod} 仍引用已删除的 sds_nslookup")
+
     def test_self_resolution_api_present(self):
         for fn in ["sw_dns_self_refresh", "sw_dns_self_status", "sw_dns_self_conf",
                    "sds_doh_query", "sds_exclude_load", "sds_exclude_add",

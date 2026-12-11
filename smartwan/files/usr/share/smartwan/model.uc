@@ -1926,7 +1926,7 @@ function swo_org_code(txt) {
 
 /* 解析探测接口的 A 记录：用自建解析的上游（settings.dns.servers），不经过可能被污染的 dnsmasq */
 function swo_resolve4(m) {
-	let srv = "223.5.5.5";
+	let srv = "https://doh.pub/dns-query";
 
 	if (type(m) == "object" && type(m["settings"]) == "object" && type(m["settings"]["dns"]) == "object") {
 		let sv = m["settings"]["dns"]["servers"];
@@ -1937,7 +1937,7 @@ function swo_resolve4(m) {
 
 	let got = [];
 
-	try { got = sds_nslookup(SWO_HOST, srv, false); } catch (e) { got = []; }
+	try { got = sds_doh_query(SWO_HOST, srv, false); } catch (e) { got = []; }
 
 	if (type(got) != "array")
 		return null;
