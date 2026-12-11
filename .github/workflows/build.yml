@@ -275,7 +275,9 @@ jobs:
 
       - name: 安装 qemu / 镜像工具
         run: |
-          sudo apt-get update
+          # 容错：runner 自带的第三方源（Microsoft 等）偶尔 403/未签名会拖垮 apt update
+          sudo rm -f /etc/apt/sources.list.d/*microsoft* 2>/dev/null || true
+          sudo apt-get update || true
           sudo apt-get install -y --no-install-recommends \
             qemu-system-x86 qemu-utils zstd curl ca-certificates e2fsprogs
 
