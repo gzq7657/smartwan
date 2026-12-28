@@ -270,7 +270,7 @@ config ipset 'smartwan_d_p1'
 
 | | `fast` | `secured`（随包默认） |
 |---|---|---|
-| 线路下线/切换时 | 立即 `conntrack -D -m <mark>` 清掉该线路的旧会话（失败回退 `conntrack -F` 全清） | 不清理，让旧会话自然结束 |
+| 线路下线时 | 仅用 `conntrack -D --mark <mark>/<mask>` 清理该线路的旧会话，失败不扩大范围 | 不清理，让旧会话自然结束 |
 | 体验 | 秒级“重连”，网页/视频会断一下 | 已建立连接（下载、直播、游戏、SSH）不中断 |
 | 风险 | 大流量切换时短时丢包、部分应用报错 | 旧会话仍走已失效的出口，可能"卡住"到超时（默认几十秒~几分钟） |
 | 适合 | 出口频繁抖动、以短连接为主（网页、API） | 家宽/PPPoE 抖动、有长连接业务（默认） |
@@ -286,8 +286,7 @@ ubus call smartwan reconfigure
 单条线路还可以用 `option flush_conntrack '0'` 精细关闭清理。
 临时只走某条线：`ubus call smartwan switch '{"interface":"wan2"}'`（reconfigure/重启后失效）。
 
-> ⚠️ 代码兜底默认值是 `fast`（design.md 3.1），但**随包安装的配置**里显式写了 `secured`。
-> 若你手工删掉了这个 option，重启后会变成 `fast`。
+> 随包配置和省略 `switch_mode` 时的默认值均为 `secured`。
 
 ---
 
@@ -354,7 +353,7 @@ ip -6 route show table 100
 # ---- 会话层 ----
 conntrack -L -m 0x11000                       # 看某条线路（mark）的会话
 conntrack -L | grep -c ESTABLISHED
-conntrack -D -m 0x11000                       # 手工清某线路会话（switch_mode=fast 等价）
+smartwan flush wan2                           # 按实际线路名清理该线路的会话
 
 # ---- 控制面 ----
 ubus call smartwan status                     # 全量运行态

@@ -20,7 +20,7 @@
  *   sw_route_status(network)      -> { up, dev, src4, gw4, src6, gw6 }
  *   sw_route_apply(m, status)     -> { applied:[record...], errors:[...], rule_priority:N }
  *   sw_route_cleanup(applied)     -> { removed:[...], errors:[...] }
- *   sw_route_flush_conntrack(mark)-> { ok, mode:"mark"|"all", errors:[...] }
+ *   sw_route_flush_conntrack(mark, mask) -> { ok, mode:"mark", errors:[...] }
  *
  * applied 记录形状（同时也是 applied.json.ifaces 的值）：
  *   { name, network, index, mark:"0x10000", mask:"0xff0000", table:100, prio:100,
@@ -1346,49 +1346,35 @@ function sw_route_cleanup(applied) {
 /* ------------------------------------------------------------------ conntrack */
 
 /*
- * sw_route_flush_conntrack(mark)
- *   design 4.3：switch_mode=fast 时按 mark 清会话，失败回退全清。
- *   mark 可为整数或 "0x11000"；为空/0 时直接全清。
+ * 只允许按线路标记及掩码删除。零匹配、命令失败或配置不明都不得扩大范围。
+ * conntrack 的输出可能包含会话明细，不能写入日志或返回给调用方。
  */
-function sw_route_flush_conntrack(mark) {
-	let res = { ok: false, mode: null, errors: [] };
+function sw_route_flush_conntrack(mark, mask) {
+	let invalid = { ok: false, mode: "mark", errors: ["线路标记或掩码无效，已跳过清理"] };
+	if ((type(mark) != "int" && type(mark) != "string") ||
+	    (type(mask) != "int" && type(mask) != "string"))
+		return invalid;
+
 	let val = sw_hex(mark);
-	let markstr = null;
+	let bits = sw_hex(mask);
+	if (type(val) != "int" || type(bits) != "int" ||
+	    val <= 0 || val > 0xffffffff || bits <= 0 || bits > 0xffffffff)
+		return invalid;
 
-	if (val != null && val > 0)
-		markstr = sw_hexstr(val);
+	/* sw__model_mask_covers 只检查低 31 位，单独检查最高位。 */
+	if ((val >= 0x80000000 && bits < 0x80000000) || !sw__model_mask_covers(bits, val))
+		return invalid;
 
-	if (markstr != null) {
-		let r = sw_run("conntrack -D --mark " + markstr, 20);
+	/* 线路编号使用 i * 0x1000，掩码必须区分全部 16 个编号。 */
+	if (!sw__model_mask_covers(bits, 0xf000))
+		return invalid;
 
-		if (r["code"] == 0) {
-			res["ok"] = true;
-			res["mode"] = "mark";
+	let selector = sw_hexstr(val) + "/" + sw_hexstr(bits);
+	let r = null;
+	try { r = sw_run("conntrack -D --mark " + selector, 20); } catch (e) { r = null; }
 
-			sw_logx("balance", "info", "已清理 mark " + markstr + " 的会话");
+	if (type(r) == "object" && type(r["code"]) == "int" && r["code"] == 0)
+		return { ok: true, mode: "mark", errors: [] };
 
-			return res;
-		}
-
-		sw_logx("balance", "warn", sprintf("按 mark %s 清理会话失败(code %d)：%s，回退全清",
-		                       markstr, r["code"], sw__trim(r["out"])));
-	}
-
-	let r2 = sw_run("conntrack -F", 30);
-
-	if (r2["code"] == 0) {
-		res["ok"] = true;
-		res["mode"] = "all";
-
-		sw_logx("balance", "notice", "已全量清理 conntrack 会话");
-
-		return res;
-	}
-
-	let msg = sprintf("清理会话失败(code %d)：%s", r2["code"], sw__trim(r2["out"]));
-
-	sw_logx("policy", "err", msg);
-	sw__push(res["errors"], msg);
-
-	return res;
+	return { ok: false, mode: "mark", errors: ["未匹配会话或定向清理失败，未扩大清理范围"] };
 }

@@ -25,7 +25,7 @@
 | `mark` | hex | `0x10000` | `0x0`–`0xffffffff`，建议 ≥ `0x10000` | fwmark 基址。落在 bit16 起以避开 fw4 占用的 mark 位 |
 | `mark_mask` | hex | `0xff0000` | 必须覆盖 `mark + 15 * 0x1000` 的范围 | fwmark 掩码；线路 i 的 mark = `mark + i * 0x1000` |
 | `table_start` | int | `100` | `1`–`2^31-1`，建议 `100`–`1000` | 路由表号基址；线路 i 使用 `table_start + i`，`ip rule ... priority` 同值 |
-| `switch_mode` | enum | `fast` | `fast` / `secured` | 切线路/下线时的旧会话处理：`fast` 立即 flush 旧连接（**会断已建立连接**）；`secured` 保留旧会话直到自然结束 |
+| `switch_mode` | enum | `secured` | `fast` / `secured` | `fast` 在线路下线时按标记清理该线路旧连接（**会断已建立连接**），`secured` 保留旧会话直到自然结束 |
 | `sticky` | int | `600` | `0`–`86400`（秒） | 会话保持时长，用于 UDP 类 conntrack 兜底设置与 UI 提示；`balance.sticky=0` 时沿用此值 |
 | `default_target` | enum | `balance` | `balance` / `main` | 未命中任何策略时的动作：`balance`=参与多线调度；`main`=走主路由表（不进 smartwan 选线） |
 
@@ -47,9 +47,7 @@ v2 追加（design-v2 2.1）：
 > `mode='failover'` 与 `balance.mode='failover'` 是两个不同的东西：
 > 前者关掉「GEO 分流 + 运营商优先」整套逻辑（只留故障切换），后者只是默认选线策略为「只用最优线」。
 
-> ⚠️ 注意 `switch_mode` 的两处默认值不同：**代码兜底默认值**是 `fast`（design.md 3.1），
-> 而**随包安装的 `/etc/config/smartwan`** 显式写了 `secured`（design.md 第 10 节的推荐值）。
-> 全新安装的实际生效值是配置文件的 `secured`。升级/重置时若删掉该 option，会退回 `fast`。
+> 随包配置使用 `secured`。省略 `switch_mode` 或填写无效值时，模型也会使用 `secured`。
 
 ---
 
@@ -86,7 +84,7 @@ v2 追加（design-v2 2.1）：
 | `loss_fail` | int | `40` | `0`–`100`（%） | 丢包率超过此值判为质量差（需 `quality_check=1`） |
 | `loss_recover` | int | `10` | `0`–`100`（%） | 丢包率低于此值判为恢复；应 ≤ `loss_fail` |
 | `quality_check` | bool | `0` | `0` / `1` | 是否启用延迟/丢包打分（关闭时只看连通性） |
-| `flush_conntrack` | bool | `1` | `0` / `1` | 该线路下线时是否 flush 其会话（按 mark 精确清理，失败回退全清） |
+| `flush_conntrack` | bool | `1` | `0` / `1` | `fast` 模式下是否自动按该线路的 mark/mask 清理会话 |
 
 v2 追加（design-v2 2.2）：
 
@@ -240,9 +238,12 @@ ubus call smartwan probe '{"interface":"wan2"}'
 # 临时只走某条线路（reconfigure / 重启后失效）
 ubus call smartwan switch '{"interface":"wan2"}'
 
-# 按 mark 清某条线路的 conntrack（switch_mode=fast 的等价手工操作）
+# 手动按 mark/mask 清理指定线路的会话
 ubus call smartwan flush '{"interface":"wan2"}'
 ```
+
+手动调用不受 `switch_mode` 和 `flush_conntrack` 限制。省略 `interface`（如 `smartwan flush` 或 `ubus call smartwan flush '{}'`）会逐条处理所有已启用线路。显式传入空串或未知线路名会报错。
+返回值 `flushed` 是命令成功的线路数。未匹配导致的非零退出、命令异常和无效标记均不计入成功，也不会触发全表清理。
 
 v2 追加的操作（GEO / 审计 / 快照 / 诊断）：
 
