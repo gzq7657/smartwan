@@ -53,7 +53,7 @@
 | `mark` | hex | `0x10000` | fwmark 基址（十六进制字符串） |
 | `mark_mask` | hex | `0xff0000` | fwmark 掩码 |
 | `table_start` | int | `100` | 路由表号基址 |
-| `switch_mode` | enum | `fast` | `fast`=切线路时立即 flush 旧连接；`secured`=保留旧会话直到自然结束（随包默认配置为 `secured`） |
+| `switch_mode` | enum | `secured` | `fast` 在线路下线时按标记清理旧连接，`secured` 保留旧会话直到自然结束 |
 | `sticky` | int | `600` | 会话保持秒数（用于 UDP 类 conntrack 兜底设置，提示 UI） |
 | `default_target` | enum | `balance` | 未命中策略时的动作：`balance` / `main`（走主表） |
 
@@ -182,7 +182,7 @@ ip -6 rule add fwmark <mark>/<mask> table <T> priority <T>
 - 接口无默认路由（未拨上号）→ 不下发，标记 `state=down`。
 - 清理：对比 `/var/run/smartwan/applied.json` 的旧表号，`ip rule del` + `ip route flush table` + `table` 置空。
 - 切线路/下线时的会话处理：
-  - `switch_mode=fast`：`conntrack -D --mark <mark>`（失败则 `conntrack -F`）
+  - `switch_mode=fast` 且线路启用 `flush_conntrack` 时，仅执行 `conntrack -D --mark <mark>/<mask>`。标记或掩码无效时跳过，失败不扩大范围。
   - `switch_mode=secured`：不 flush，让旧会话自然消亡（源 IP 已变化的会话会被内核回退，注意记录日志）
 
 ### 4.4 域名分流
@@ -322,7 +322,7 @@ function sw_model_policy_targets(m)      // 校验 target，返回归一化后�
 function sw_route_status(network)        // ubus 查询 -> { up, dev, src4, gw4, src6, gw6 }
 function sw_route_apply(m, status)       // 幂等下发 ip route / ip rule；返回 { applied:[...], errors:[] }
 function sw_route_cleanup(applied)       // 清理不再需要的规则/表
-function sw_route_flush_conntrack(mark)  // 按 mark 清 conntrack，失败回退全清
+function sw_route_flush_conntrack(mark, mask)  // 只清理指定线路标记匹配的会话
 ```
 
 **nft.uc**
@@ -354,7 +354,7 @@ function sw_health_stop()
 | `interfaces` | — | `{ ifaces:[...] }`（uci 定义 + 运行态） |
 | `reconfigure` | — | `{ ok, errors }`（重读 uci、全量重下发） |
 | `switch` | `{ interface }` | `{ ok }` 临时只走该线路（`override`；`reconfigure`/重启后清除） |
-| `flush` | `{ interface? }` | `{ ok, flushed }` |
+| `flush` | `{ interface? }` | `{ ok, flushed, errors }`，省略 interface 时逐条清理已启用线路 |
 | `probe` | `{ interface }` | 单次探测明细（同 5.1 JSON） |
 | `notify` | `{ action, interface }` | `{ ok }`（hotplug 事件；`action` = ifup/ifdown） |
 | `log` | `{ lines? }` | `{ lines:[...] }`（最近 N 行日志） |

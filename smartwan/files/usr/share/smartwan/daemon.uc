@@ -2080,12 +2080,14 @@ function swd_on_health_change(name, old_state, new_state) {
 			try { mode = '' + m.settings.switch_mode; } catch (e) { mode = 'secured'; }
 
 			if (mode == 'fast') {
+				let result = null;
 				try {
-					sw_route_flush_conntrack(ifc.mark);
-					d_logc("balance", 'notice', '线路 ' + name + ' 下线，已清理其会话（switch_mode=fast）');
-				} catch (e) {
-					d_logc("balance", 'warn', '清理线路 ' + name + ' 会话失败: ' + '' + e);
-				}
+					result = sw_route_flush_conntrack(ifc.mark, m.settings.mark_mask);
+				} catch (e) { result = null; }
+				if (type(result) == 'object' && result.ok == true)
+					d_logc("balance", 'notice', '线路 ' + name + ' 下线，已定向清理其会话（switch_mode=fast）');
+				else
+					d_logc("balance", 'warn', '线路 ' + name + ' 未匹配会话或定向清理失败，未扩大清理范围');
 			} else {
 				d_logc("balance", 'info', '线路 ' + name + ' 下线，保留既有会话（switch_mode=secured）');
 			}
@@ -2767,12 +2769,18 @@ function swd_method_switch(req, msg) {
 }
 
 function swd_method_flush(req, msg) {
-	msg = (type(msg) == 'object') ? msg : {};
+	if (type(msg) != 'object')
+		return { ok: false, flushed: 0, errors: [ '清理参数无效' ] };
+	let target_given = false;
+	for (let key in msg)
+		if (key == 'interface') target_given = true;
 	let m = D.model;
 	let errors = [];
 	let targets = [];
 
-	if (type(msg.interface) == 'string' && length(msg.interface) > 0) {
+	if (target_given) {
+		if (type(msg.interface) != 'string' || length(msg.interface) == 0)
+			return { ok: false, flushed: 0, errors: [ '线路参数无效' ] };
 		targets[length(targets)] = msg.interface;
 	} else {
 		let ifl = (m != null && type(m.ifaces) == 'array') ? m.ifaces : [];
@@ -2790,15 +2798,17 @@ function swd_method_flush(req, msg) {
 		let ifc = null;
 		try { ifc = (m != null) ? sw_model_iface(m, name) : null; } catch (e) { ifc = null; }
 		if (type(ifc) != 'object') {
-			errors[length(errors)] = '未知线路: ' + name;
+			errors[length(errors)] = '未知线路，未清理会话';
 			continue;
 		}
+		let result = null;
 		try {
-			sw_route_flush_conntrack(ifc.mark);
+			result = sw_route_flush_conntrack(ifc.mark, m.settings.mark_mask);
+		} catch (e) { result = null; }
+		if (type(result) == 'object' && result.ok == true)
 			flushed++;
-		} catch (e) {
-			errors[length(errors)] = name + ': ' + '' + e;
-		}
+		else
+			errors[length(errors)] = name + ' 未匹配会话或定向清理失败，未扩大清理范围';
 	}
 
 	if (length(targets) == 0) errors[length(errors)] = '没有可清理的线路';
