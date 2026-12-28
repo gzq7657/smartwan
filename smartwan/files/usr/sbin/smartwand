@@ -9658,7 +9658,7 @@ sw__nft_geo_setname = function(geoq, fam) {
  *   proxy   -> proxy_mark 为 0 时只 return（交给代理插件自己的规则）；
  *              否则打 proxy_mark（design-v2 2.1 / 3.4）
  *   <线路>  -> meta mark set <mark> ct mark set meta mark return
- *   balance -> mode=router 时 jump sched；failover 时内联固定调度规则
+ *   balance -> mode=router 时 goto sched；failover 时内联固定调度规则
  */
 sw__nft_target_stmts = function(ctx, p, fam, markstr) {
 	let kind = p["kind"];
@@ -9711,13 +9711,9 @@ sw__nft_target_stmts = function(ctx, p, fam, markstr) {
 
 	/* balance */
 	if (ctx["router"]) {
-		/*
-		 * jump 是终结语句：后面**不能**再跟 return。
-		 * 真机踩到：nft 报 "Statement after terminal statement has no effect"，
-		 * 整个 ruleset 应用失败 —— 结果是这条 balance 策略的集合与规则全都没建起来，
-		 * 而且其它策略看起来也一起失效（因为事务整体失败并回滚）。
-		 */
-		sw__push(stmts, "jump sched");
+		/* 首次命中即停。用 jump 时，sched 返回后还会继续匹配后续策略，
+		 * 甚至在链尾再次调度。goto 不保留返回此链的位置。 */
+		sw__push(stmts, "goto sched");
 		return stmts;
 	}
 
