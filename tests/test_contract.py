@@ -238,6 +238,19 @@ class TestNftInvariants(unittest.TestCase):
         self.assertLess(idx_local, idx_ct_restore, "本机地址豁免必须在 ct mark 恢复之前")
         self.assertLess(idx_nonmember, idx_ct_restore, "非成员设备豁免必须在 ct mark 恢复之前")
 
+    def test_balance_policy_stops_after_scheduler(self):
+        """优先级高的 balance 命中后，不能再执行后面的固定出口或默认调度。"""
+        start = self.code.index("function sw__nft_target_stmts(")
+        target = self.code[start:self.code.index("\n}", start)]
+        self.assertRegex(target, r'if \(ctx\["router"\]\) \{\s*'
+                                 r'sw__push\(stmts, "goto sched"\);\s*return stmts;\s*\}')
+        self.assertNotIn('"jump sched"', target)
+        self.assertIn('ctx["inline"]', target, "failover 仍应使用内联规则")
+
+        start = self.code.index("function sw__nft_chain_lines(")
+        chain = self.code[start:self.code.index("\n}", start)]
+        self.assertLess(chain.index("sw__nft_policy_lines("), chain.index('"jump sched"'))
+
     def test_sched_incremental_does_not_redeclare_chain(self):
         gen = re.search(r"function sw__nft_generate_sched.*?\n\}", self.code, re.S)
         self.assertIsNotNone(gen, "找不到 sched 增量生成函数")

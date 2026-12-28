@@ -207,7 +207,8 @@ chain sched {                      # 无 hook，仅被 pre/out 跳转
 }
 ```
 
-- `pre` / `out` 的默认分支改为 `jump sched`。
+- 在 `settings.mode=router` 下，显式 `target=balance` 策略用 `goto sched`，调度结束后跳过同一链中的后续策略。`pre` / `out` 链尾的默认分支仍用 `jump sched`。
+- 当 `settings.default_target=main`、`balance.enabled=0` 或没有可用线路时，`sched` 直接返回。已命中的 `balance` 策略同样停止匹配，不再为该包选线。
 - **健康状态变化**：只 `flush chain inet smartwan sched` 再用 `nft -f` 追加新规则（毫秒级，不触碰 GEO 大集合）。
 - **配置变化 / GEO 更新**：全量 `nft -f ruleset.nft`（含 include）。
 
@@ -342,7 +343,7 @@ CLI 追加：`smartwan geo status|update|reload`、`smartwan audit`、`smartwan 
 | D5 | `settings.mode=failover` 下 `balance.mode=operator` 的语义 | **明示不生效**：failover 不生成 GEO 分流、不做运营商优先；写在 `split.js` 说明、README、config-reference、deploy | 文档 + UI |
 | D6 | 探测同步阻塞 uloop | **接受**，但约束参数：每 tick 只探 1 条线路，建议 `timeout ≤ 3`、`count ≤ 2`；写入 deploy/troubleshooting | 文档 |
 
-> 说明：D1 的降级语义是「走主路由表（直连）」。若更希望「回落默认调度」，把降级动作从 `return` 改成 `jump sched return` 即可（`nft.uc` 一行）。
+> 说明：D1 的降级语义是「走主路由表（直连）」。具体线路离线时保持 `return`。
 ---
 
 ## 9. 与 Open-Box 共存（liandu2024/Open-Box，2026-12 核实的实现事实）
@@ -480,7 +481,7 @@ Error: Statement after terminal statement has no effect
 
 **原因**：生成的是 `jump sched` 后面再跟 `return`。
 
-**约定**：`jump` / `return` / `drop` / `accept` 之后不要再 push 语句。
+**约定**：`jump` / `goto` / `return` / `drop` / `accept` 之后不要再 push 语句。`jump` 只终结本条规则，目标链返回后会从下一条规则继续匹配。
 
 ### 11.3 策略的地址族必选二选一，不支持「双栈」
 
@@ -708,7 +709,7 @@ nft 链按策略 `priority` 升序匹配，**命中即停**；未命中走 `defa
 | target | 走线 | 说明 |
 |---|---|---|
 | 具体线路（wan1 等） | 固定打该线路 mark → 线路表 | `family` 限定 v4/v6；`both` 指向单栈线路自动剔除不兼容族 |
-| balance | `jump sched` → 按族随机/加权 | v4 只调度 v4 线路、v6 只调度 v6 线路（分族已修） |
+| balance | `router` 模式用 `goto sched`，`failover` 模式内联选线 | 调度条件见 §3.2，命中后不再匹配后续策略 |
 | main | `return` | 走主路由表 |
 | block | `drop` | 丢弃 |
 | proxy | 交给代理插件 | 打 `proxy_mark` 或直接 return |
