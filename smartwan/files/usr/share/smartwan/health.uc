@@ -19,8 +19,8 @@
 //   * 每 tick 只探测一条到期线路，round-robin 轮转，避免同步 popen 长时间阻塞 uloop
 //   * score ∈ [0, down+up]，初始 down+up（在线）；只有"对外状态"变化才回调主进程重新下发
 //   * quality_check=1 时用 latency_recover/loss_recover 与 latency_fail/loss_fail 做双阈值滞回：
-//       优于 recover → 成功；劣于 fail → 失败；中间区间 → 分数保持（degraded）
-//   * connecting / disconnecting 是内部过渡相位，对外统一映射为 offline（尚未完全可用）
+//       优于 recover → 成功；劣于 fail → 失败；中间区间 → 保持可用性并中断连续计数
+//   * connecting 是内部恢复相位，对外仍为 offline；上下线都要满足连续轮数
 
 let SHF_FS = null;
 let SHF_ULOOP = null;
@@ -186,12 +186,17 @@ function shf_rec_params(rec, iface) {
 	rec.reliability = shf_int(iface.reliability, 1);
 	if (rec.reliability < 1) rec.reliability = 1;
 
+	let last_up = rec.up, last_down = rec.down;
 	rec.up = shf_int(iface.up, 3);
 	if (rec.up < 1) rec.up = 1;
 	rec.down = shf_int(iface.down, 3);
 	if (rec.down < 1) rec.down = 1;
 	rec.max = rec.up + rec.down;
-	if (!shf_is_num(rec.score) || rec.score > rec.max) rec.score = rec.max;
+	// 保留同一组阈值下的连续轮数；修改阈值时只重置计数，不改变可用性。
+	if (!shf_is_num(rec.score) || last_up != rec.up || last_down != rec.down) {
+		if (rec.phase == 'connecting') rec.phase = 'offline';
+		rec.score = (rec.phase == 'offline') ? 0 : rec.max;
+	}
 
 	rec.interval = shf_int(iface.interval, 10);
 	if (rec.interval < 1) rec.interval = 1;
@@ -236,7 +241,7 @@ function shf_record_new(m, iface) {
 		up: 3,
 		down: 3,
 		max: 6,
-		score: 6,
+		score: null,
 		interval: 10,
 		failure_interval: 3,
 		recovery_interval: 5,
@@ -543,7 +548,7 @@ function shf_interval(rec) {
 	return secs;
 }
 
-// 判定本轮属于 success / fail / hold（hold = 质量滞回区间，分数不变）
+// 判定本轮属于 success / fail / hold（hold = 质量滞回区间，可用性不变）
 function shf_verdict(rec, agg) {
 	let ok = (type(agg) == 'object') && (agg.ok_count >= rec.reliability);
 	if (!ok) return { verdict: 'fail', ok: false, bad_quality: false };
@@ -577,23 +582,25 @@ function shf_apply_round(rec, agg) {
 	rec.probes = (type(agg) == 'object' && type(agg.results) == 'array') ? agg.results : [];
 	rec.sample_time = time();
 
-	if (v.verdict == 'success') {
-		rec.score = rec.score + 1;
-		if (rec.score > rec.max) rec.score = rec.max;
-		if (rec.score > rec.up) rec.phase = 'online';
-		else if (rec.score == rec.up) rec.phase = 'connecting';
-		else rec.phase = 'offline';
-	} else if (v.verdict == 'fail') {
-		rec.score = rec.score - 1;
-		if (rec.score < 0) rec.score = 0;
-		if (rec.score > rec.up) rec.phase = 'online';
-		else if (rec.score == rec.up) rec.phase = 'disconnecting';
-		else rec.phase = 'offline';
+	// 在线侧从满分累计连续失败，离线侧从零累计连续成功。
+	// 每次切换都重置到另一端，防止短暂故障后一次成功就回切。
+	if (old == 'offline') {
+		rec.score = (v.verdict == 'success') ? rec.score + 1 : 0;
+		if (rec.score >= rec.up) {
+			rec.score = rec.max;
+			rec.phase = 'online';
+		} else {
+			rec.phase = rec.score > 0 ? 'connecting' : 'offline';
+		}
 	} else {
-		// hold：分数保持，但质量已变差
-		if (rec.score > rec.up) rec.phase = 'degraded';
+		rec.score = (v.verdict == 'fail') ? rec.score - 1 : rec.max;
+		if (rec.score <= rec.up) {
+			rec.score = 0;
+			rec.phase = 'offline';
+		} else {
+			rec.phase = v.bad_quality ? 'degraded' : 'online';
+		}
 	}
-	if (rec.phase == 'online' && v.bad_quality) rec.phase = 'degraded';
 
 	let now = shf_ext_state(rec);
 	if (now != old) {

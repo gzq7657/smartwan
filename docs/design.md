@@ -244,12 +244,12 @@ smartwan-probe [options] <target>...
 ### 5.2 打分状态机（`health.uc`）
 
 ```
-每轮：probe → 若 ok_count >= reliability 则 success，否则 fail
-quality_check=1 时：success 还要满足 rtt_avg <= latency_fail 且 loss <= loss_fail
-score ∈ [0, down+up]，初值 down+up（在线）
-fail  : score--,  score==up → disconnecting ; score<up → offline
-success: score++,  score==up → connecting   ; score>up → online
-间隔：normal→interval, 失败态→failure_interval, 恢复中→recovery_interval
+探测目标成功数低于 reliability 时判为 fail。
+开启质量检查时，任一指标超过失败阈值判为 fail，全部达到恢复条件判为 success，其余为 hold。
+在线从满分 down+up 开始，每轮 fail 减一，连续 down 轮后转 offline 并清零。
+离线从零开始，每轮 success 加一，连续 up 轮后转 online 并恢复满分。
+hold 不改变线路的可用性。非连续的结果会中断当前的失败或恢复计数。
+探测间隔为在线 interval、离线 failure_interval、恢复中 recovery_interval。
 ```
 状态：`online` / `degraded`（质量差但仍通）/ `offline` / `disabled`（接口不存在/未启用/无默认路由）。
 任一对外状态变化 → 回调主进程 `sw_on_state_change(name, old, new)` → 重新生成 nft + 重下发路由（+ 可选 flush conntrack）。
